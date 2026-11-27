@@ -1,10 +1,17 @@
-//! Secrets kept in the system keyring through the freedesktop Secret
-//! Service (or the Secret portal inside a sandbox), behind a trait so the
-//! credential store can be tested without a real keyring.
+//! Secrets kept in the system keyring, behind a trait so the credential
+//! store can be tested without a real keyring:
+//!
+//! - Linux: the freedesktop Secret Service (or the Secret portal inside a
+//!   sandbox).
+//! - Windows: generic credentials of the Credential Manager, per user
+//!   (`CredWriteW`; target `ferricast/airplay/<kind>/<id>`).
+//! - macOS: generic passwords in the login Keychain (service
+//!   `ferricast AirPlay`, account `<kind>/<id>`).
 
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 /// Attributes identifying a keyring item.
 #[cfg_attr(
@@ -26,14 +33,16 @@ pub(crate) enum SecretEntry<'a> {
     Password { device_id: &'a str },
 }
 
-#[cfg_attr(
-    not(target_os = "linux"),
-    allow(
-        dead_code,
-        reason = "only the Secret Service client (Linux) and the tests read them"
-    )
-)]
 impl SecretEntry<'_> {
+    /// A human-readable name for the item (Secret Service label,
+    /// Credential Manager comment).
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "windows")),
+        allow(
+            dead_code,
+            reason = "only the Secret Service and Credential Manager clients name items"
+        )
+    )]
     fn label(self) -> String {
         match self {
             Self::IdentitySeed { .. } => "ferricast AirPlay pairing key".to_owned(),
@@ -42,6 +51,13 @@ impl SecretEntry<'_> {
     }
 
     /// Attributes that identify the keyring item.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(
+            dead_code,
+            reason = "only the Secret Service client (Linux) and the tests read them"
+        )
+    )]
     fn attributes(self) -> Attributes {
         let mut attributes = vec![("application", "ferricast".to_owned())];
         match self {
@@ -56,6 +72,23 @@ impl SecretEntry<'_> {
         }
         attributes
     }
+
+    /// The item's name in a keyring that names items by one string
+    /// (Credential Manager targets, Keychain accounts):
+    /// `identity-seed/<pairing id>`, `password/<device id>`.
+    #[cfg_attr(
+        not(any(target_os = "windows", target_os = "macos", test)),
+        allow(
+            dead_code,
+            reason = "only the Credential Manager and Keychain clients name items by one string"
+        )
+    )]
+    fn key(self) -> String {
+        match self {
+            Self::IdentitySeed { pairing_id } => format!("identity-seed/{pairing_id}"),
+            Self::Password { device_id } => format!("password/{device_id}"),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -65,10 +98,10 @@ pub(crate) enum SecretError {
     Unavailable(String),
     /// The keyring is there but refused or failed the request.
     #[cfg_attr(
-        not(target_os = "linux"),
+        not(any(target_os = "linux", target_os = "windows", target_os = "macos")),
         allow(
             dead_code,
-            reason = "only the Secret Service client (Linux) fails requests"
+            reason = "only the keyring clients (Linux, Windows, macOS) fail requests"
         )
     )]
     #[error("keyring request failed: {0}")]
@@ -88,13 +121,208 @@ pub(crate) trait SecretBackend: Send + Sync + fmt::Debug {
     fn delete<'a>(&'a self, entry: SecretEntry<'a>) -> SecretFuture<'a, ()>;
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) use self::freedesktop::SystemKeyring;
+/// The platform's keyring client. Elsewhere there is none: secrets are
+/// not kept, as without a Secret Service.
+pub(crate) fn system_keyring() -> Arc<dyn SecretBackend> {
+    #[cfg(target_os = "linux")]
+    let keyring = freedesktop::SystemKeyring::default();
+    #[cfg(target_os = "windows")]
+    let keyring = credential_manager::SystemKeyring;
+    #[cfg(target_os = "macos")]
+    let keyring = keychain::SystemKeyring;
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    let keyring = NoKeyring;
+    Arc::new(keyring)
+}
 
-/// No system keyring client outside Linux: secrets are not kept, as
-/// without a Secret Service.
-#[cfg(not(target_os = "linux"))]
-pub(crate) type SystemKeyring = NoKeyring;
+/// The Windows Credential Manager: one generic credential per secret, in
+/// the user's vault (DPAPI-encrypted, roams with the profile only when
+/// the domain allows it).
+#[cfg(target_os = "windows")]
+mod credential_manager {
+    use windows::Win32::Foundation::ERROR_NOT_FOUND;
+    use windows::Win32::Security::Credentials::{
+        CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW,
+        CredFree, CredReadW, CredWriteW,
+    };
+    use windows::core::{HSTRING, PWSTR};
+
+    use super::{SecretBackend, SecretEntry, SecretError, SecretFuture};
+
+    /// The Credential Manager of the signed-in user. Its calls are local
+    /// and do not prompt, so they run on the calling task.
+    #[derive(Debug)]
+    pub(crate) struct SystemKeyring;
+
+    /// `ferricast/airplay/identity-seed/<pairing id>`.
+    fn target(entry: SecretEntry<'_>) -> HSTRING {
+        HSTRING::from(format!("ferricast/airplay/{}", entry.key()))
+    }
+
+    fn failed(what: &str, error: &windows::core::Error) -> SecretError {
+        SecretError::Request(format!("{what}: {error}"))
+    }
+
+    fn not_found(error: &windows::core::Error) -> bool {
+        error.code() == ERROR_NOT_FOUND.to_hresult()
+    }
+
+    fn load(entry: SecretEntry<'_>) -> Result<Option<Vec<u8>>, SecretError> {
+        let target = target(entry);
+        let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: `target` is a NUL-terminated wide string that outlives
+        // the call; `credential` is a valid out-pointer.
+        let read = unsafe { CredReadW(&target, CRED_TYPE_GENERIC, None, &raw mut credential) };
+        match read {
+            Ok(()) => {}
+            Err(error) if not_found(&error) => return Ok(None),
+            Err(error) => return Err(failed("CredReadW", &error)),
+        }
+        if credential.is_null() {
+            return Ok(None);
+        }
+        // SAFETY: CredReadW succeeded: `credential` points at a
+        // CREDENTIALW whose blob holds `CredentialBlobSize` bytes; both
+        // stay valid until the CredFree below, after the copy.
+        let secret = unsafe {
+            let found = &*credential;
+            let secret = if found.CredentialBlob.is_null() {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(found.CredentialBlob, found.CredentialBlobSize as usize)
+                    .to_vec()
+            };
+            CredFree(credential.cast_const().cast());
+            secret
+        };
+        Ok(Some(secret))
+    }
+
+    fn store(entry: SecretEntry<'_>, secret: &[u8]) -> Result<(), SecretError> {
+        let target = target(entry);
+        let comment = HSTRING::from(entry.label());
+        let size = u32::try_from(secret.len())
+            .map_err(|_| SecretError::Request("the secret is too large".into()))?;
+        let mut blob = secret.to_vec();
+        let credential = CREDENTIALW {
+            Flags: CRED_FLAGS(0),
+            Type: CRED_TYPE_GENERIC,
+            TargetName: PWSTR(target.as_ptr().cast_mut()),
+            Comment: PWSTR(comment.as_ptr().cast_mut()),
+            CredentialBlobSize: size,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            ..CREDENTIALW::default()
+        };
+        // SAFETY: every pointer in `credential` (target, comment, blob)
+        // points into a value alive for the whole call; CredWriteW only
+        // reads them and replaces any credential of that target.
+        unsafe { CredWriteW(&raw const credential, 0) }.map_err(|e| failed("CredWriteW", &e))
+    }
+
+    fn delete(entry: SecretEntry<'_>) -> Result<(), SecretError> {
+        let target = target(entry);
+        // SAFETY: `target` is a NUL-terminated wide string that outlives
+        // the call.
+        match unsafe { CredDeleteW(&target, CRED_TYPE_GENERIC, None) } {
+            Err(error) if !not_found(&error) => Err(failed("CredDeleteW", &error)),
+            Ok(()) | Err(_) => Ok(()),
+        }
+    }
+
+    impl SecretBackend for SystemKeyring {
+        fn load<'a>(&'a self, entry: SecretEntry<'a>) -> SecretFuture<'a, Option<Vec<u8>>> {
+            let result = load(entry);
+            Box::pin(async move { result })
+        }
+
+        fn store<'a>(&'a self, entry: SecretEntry<'a>, secret: &'a [u8]) -> SecretFuture<'a, ()> {
+            let result = store(entry, secret);
+            Box::pin(async move { result })
+        }
+
+        fn delete<'a>(&'a self, entry: SecretEntry<'a>) -> SecretFuture<'a, ()> {
+            let result = delete(entry);
+            if let Err(error) = &result {
+                tracing::warn!(%error, ?entry, "cannot remove a secret from the Credential Manager");
+            }
+            Box::pin(async move { result })
+        }
+    }
+}
+
+/// The macOS login Keychain: one generic password per secret.
+#[cfg(target_os = "macos")]
+mod keychain {
+    use security_framework::base::Error;
+    use security_framework::passwords;
+
+    use super::{SecretBackend, SecretEntry, SecretError, SecretFuture};
+
+    /// The Keychain item service every ferricast secret is filed under.
+    const SERVICE: &str = "ferricast AirPlay";
+    /// `errSecItemNotFound`.
+    const ITEM_NOT_FOUND: i32 = -25300;
+
+    /// The signed-in user's default (login) Keychain. A locked Keychain
+    /// or an access prompt blocks, so requests run on the blocking pool.
+    #[derive(Debug)]
+    pub(crate) struct SystemKeyring;
+
+    fn failed(what: &str, error: Error) -> SecretError {
+        SecretError::Request(format!("{what}: {error}"))
+    }
+
+    async fn blocking<T: Send + 'static>(
+        job: impl FnOnce() -> Result<T, SecretError> + Send + 'static,
+    ) -> Result<T, SecretError> {
+        tokio::task::spawn_blocking(job)
+            .await
+            .map_err(|error| SecretError::Request(format!("Keychain request: {error}")))?
+    }
+
+    impl SecretBackend for SystemKeyring {
+        fn load<'a>(&'a self, entry: SecretEntry<'a>) -> SecretFuture<'a, Option<Vec<u8>>> {
+            let account = entry.key();
+            Box::pin(blocking(move || {
+                match passwords::get_generic_password(SERVICE, &account) {
+                    Ok(secret) => Ok(Some(secret)),
+                    Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
+                    Err(error) => Err(failed("SecItemCopyMatching", error)),
+                }
+            }))
+        }
+
+        fn store<'a>(&'a self, entry: SecretEntry<'a>, secret: &'a [u8]) -> SecretFuture<'a, ()> {
+            let account = entry.key();
+            let secret = secret.to_vec();
+            Box::pin(blocking(move || {
+                passwords::set_generic_password(SERVICE, &account, &secret)
+                    .map_err(|error| failed("SecItemAdd", error))
+            }))
+        }
+
+        fn delete<'a>(&'a self, entry: SecretEntry<'a>) -> SecretFuture<'a, ()> {
+            let account = entry.key();
+            Box::pin(async move {
+                let result =
+                    blocking(
+                        move || match passwords::delete_generic_password(SERVICE, &account) {
+                            Err(error) if error.code() != ITEM_NOT_FOUND => {
+                                Err(failed("SecItemDelete", error))
+                            }
+                            Ok(()) | Err(_) => Ok(()),
+                        },
+                    )
+                    .await;
+                if let Err(error) = &result {
+                    tracing::warn!(%error, ?entry, "cannot remove a secret from the Keychain");
+                }
+                result
+            })
+        }
+    }
+}
 
 /// The freedesktop Secret Service (or Secret portal) client.
 #[cfg(target_os = "linux")]
@@ -276,5 +504,36 @@ pub(crate) mod testing {
                 .remove(&entry.attributes());
             Box::pin(async { Ok(()) })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SecretEntry;
+
+    #[test]
+    fn single_string_keyrings_name_each_secret_apart() {
+        let seed = SecretEntry::IdentitySeed { pairing_id: "ABC" };
+        let password = SecretEntry::Password { device_id: "ABC" };
+        assert_eq!(seed.key(), "identity-seed/ABC");
+        assert_eq!(password.key(), "password/ABC");
+    }
+
+    /// Writes, reads and removes one item of the real keyring:
+    /// `cargo test -p ferricast-airplay -- --ignored system_keyring`.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "writes to the user's keyring"]
+    async fn the_system_keyring_round_trips() {
+        let keyring = super::system_keyring();
+        let entry = SecretEntry::Password {
+            device_id: "ferricast-keyring-self-test",
+        };
+        keyring.store(entry, b"first").await.unwrap();
+        keyring.store(entry, b"second").await.unwrap();
+        assert_eq!(keyring.load(entry).await.unwrap(), Some(b"second".to_vec()));
+        keyring.delete(entry).await.unwrap();
+        assert_eq!(keyring.load(entry).await.unwrap(), None);
+        keyring.delete(entry).await.unwrap();
     }
 }

@@ -1,7 +1,8 @@
 //! Persistent pairing credentials.
 //!
 //! Non-secret data lives in JSON files under `$XDG_DATA_HOME/ferricast/airplay/`
-//! (default `~/.local/share/ferricast/airplay/`), created with mode 0600:
+//! (default `~/.local/share/ferricast/airplay/`; on Windows
+//! `%APPDATA%\ferricast\airplay\`), created with mode 0600 on Unix:
 //!
 //! * `identity.json` — this sender's HomeKit pairing identifier (a UUID
 //!   string) and the MAC-style device id used by legacy pairing.
@@ -12,7 +13,8 @@
 //!   access password.
 //!
 //! Secrets — the Ed25519 seed of this sender's pairing key and accepted
-//! receiver passwords — go to the system keyring ([`secret`]). Files
+//! receiver passwords — go to the system keyring ([`secret`]: the Secret
+//! Service, the Windows Credential Manager or the macOS Keychain). Files
 //! written by earlier versions held them in clear text; reading such a file
 //! moves the secret into the keyring and rewrites the file without it.
 
@@ -30,7 +32,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
-use self::secret::{SecretBackend, SecretEntry, SecretError, SystemKeyring};
+use self::secret::{SecretBackend, SecretEntry, SecretError};
 
 /// Set once the "identity seed kept in a file" warning was logged, so a
 /// keyring-less session is told once rather than on every connection.
@@ -141,7 +143,7 @@ impl Default for CredentialStore {
             .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from));
         Self {
             dir: base.map(|b| b.join("ferricast").join("airplay")),
-            secrets: Arc::new(SystemKeyring::default()),
+            secrets: secret::system_keyring(),
         }
     }
 }
@@ -168,7 +170,7 @@ impl CredentialStore {
     pub fn in_dir(dir: &Path) -> Self {
         Self {
             dir: Some(dir.to_path_buf()),
-            secrets: Arc::new(SystemKeyring::default()),
+            secrets: secret::system_keyring(),
         }
     }
 

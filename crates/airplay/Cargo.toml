@@ -39,11 +39,20 @@ chacha20poly1305 = "0.10"
 ferricast-fairplay = { workspace = true, optional = true }
 md-5 = "0.10"
 
-# Secret Service / Secret portal client for pairing secrets (freedesktop,
-# so Linux only). 0.6 is the newest release on zbus 5, which the rest of
-# the workspace already uses.
+# Pairing secrets go to the platform keyring (`src/store/secret.rs`).
+# Linux: the Secret Service / Secret portal client. 0.6 is the newest
+# release on zbus 5, which the rest of the workspace already uses.
 [target.'cfg(target_os = "linux")'.dependencies]
 oo7 = { version = "0.6", default-features = false, features = ["tokio", "native_crypto"] }
+
+# macOS: generic passwords in the login Keychain (`SecItem*`); none of
+# the TLS parts (the default features).
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "3.7", default-features = false }
+
+# Windows: generic credentials in the Credential Manager (`CredWriteW`).
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full", "test-util"] }
