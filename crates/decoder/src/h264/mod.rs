@@ -18,25 +18,25 @@
 //! breaks playback (see [`ferricast_codec::SelectingVideoDecoder`]).
 //! `FERRICAST_H264_DECODE_BACKEND` overrides automatic selection.
 
-#[cfg(feature = "vaapi-decode")]
+#[cfg(vaapi_decode)]
 mod dpb;
 #[cfg(feature = "openh264-decode")]
 mod openh264_impl;
-#[cfg(feature = "vaapi-decode")]
+#[cfg(vaapi_decode)]
 mod slice;
-#[cfg(feature = "vaapi-decode")]
+#[cfg(vaapi_decode)]
 mod vaapi_impl;
 
-#[cfg(any(feature = "vaapi-decode", feature = "openh264-decode"))]
+#[cfg(any(vaapi_decode, feature = "openh264-decode"))]
 use ferricast_codec::Candidate;
 use ferricast_codec::VideoDecoderRegistry;
 use ferricast_codec::bitstream::NalSyntax;
-#[cfg(any(feature = "vaapi-decode", feature = "openh264-decode"))]
+#[cfg(any(vaapi_decode, feature = "openh264-decode"))]
 use ferricast_core::Acceleration;
-#[cfg(feature = "vaapi-decode")]
+#[cfg(vaapi_decode)]
 use ferricast_core::DecoderConfig;
 use ferricast_core::{BackendId, Codec, CodecTarget};
-#[cfg(feature = "vaapi-decode")]
+#[cfg(vaapi_decode)]
 use ferricast_core::{CodecError, Operation};
 
 #[cfg(all(
@@ -46,7 +46,7 @@ use ferricast_core::{CodecError, Operation};
 pub use crate::nvdec::NvdecH264Decoder;
 #[cfg(feature = "openh264-decode")]
 pub use openh264_impl::OpenH264Decoder;
-#[cfg(feature = "vaapi-decode")]
+#[cfg(vaapi_decode)]
 pub use vaapi_impl::{VaapiH264Decoder, VaapiH264Error};
 
 ferricast_codec::video_decoder_facade! {
@@ -58,7 +58,7 @@ ferricast_codec::video_decoder_facade! {
 fn registry() -> VideoDecoderRegistry {
     let registry = VideoDecoderRegistry::new(CodecTarget::decode(Codec::H264));
     let registry = crate::facades::nvdec(registry, Codec::H264);
-    #[cfg(feature = "vaapi-decode")]
+    #[cfg(vaapi_decode)]
     let registry = registry.candidate(
         Candidate::new(
             BackendId::Vaapi,
@@ -71,6 +71,12 @@ fn registry() -> VideoDecoderRegistry {
             },
         )
         .on_gpu(ferricast_core::GpuAffinity::Any),
+    );
+    #[cfg(all(not(vaapi_decode), feature = "vaapi-decode"))]
+    let registry = registry.elsewhere(
+        BackendId::Vaapi,
+        "ferricast-decoder/vaapi-decode",
+        "only on Linux",
     );
     #[cfg(not(feature = "vaapi-decode"))]
     let registry = registry.missing(BackendId::Vaapi, "ferricast-decoder/vaapi-decode");

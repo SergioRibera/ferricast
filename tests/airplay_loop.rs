@@ -6,7 +6,13 @@
 //! reports), FairPlay `fp-setup` and `ekey` decryption, the mirroring and
 //! audio streams, decoding, and `TEARDOWN`.
 
-#![cfg(all(feature = "airplay", feature = "openh264", feature = "fdk-aac"))]
+// libx264 (the `openh264` feature's encoder) is not built on Windows or Apple platforms.
+#![cfg(all(
+    feature = "airplay",
+    feature = "openh264",
+    feature = "fdk-aac",
+    not(any(target_os = "windows", target_os = "macos", target_os = "ios"))
+))]
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

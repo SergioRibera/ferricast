@@ -685,7 +685,11 @@ async fn refuses_youtube_playlists_and_bad_bodies() {
 
 /// Mirrors a test pattern from ferricast's own AirPlay sender until the
 /// receiver drops the session; returns how many frames went out.
-#[cfg(all(feature = "openh264", feature = "fdk-aac"))]
+#[cfg(all(
+    feature = "openh264",
+    feature = "fdk-aac",
+    not(any(target_os = "windows", target_os = "macos", target_os = "ios"))
+))]
 async fn mirror_until_dropped(
     addr: SocketAddr,
 ) -> (tokio::task::JoinHandle<u32>, mpsc::Receiver<()>) {
@@ -788,7 +792,11 @@ async fn mirror_until_dropped(
 
 /// A `/play` takes the receiver from a mirroring sender, and a new
 /// mirroring session takes it back from the video.
-#[cfg(all(feature = "openh264", feature = "fdk-aac"))]
+#[cfg(all(
+    feature = "openh264",
+    feature = "fdk-aac",
+    not(any(target_os = "windows", target_os = "macos", target_os = "ios"))
+))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn video_and_mirroring_replace_each_other() {
     let dir = tempfile::tempdir().unwrap();

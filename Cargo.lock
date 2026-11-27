@@ -3621,6 +3621,8 @@ version = "0.1.1-alpha.7"
 dependencies = [
  "ashpd 0.14.3",
  "async-io",
+ "block2 0.6.2",
+ "dispatch2",
  "drm",
  "drm-fourcc",
  "flume 0.11.1",
@@ -3630,6 +3632,15 @@ dependencies = [
  "istmo-macros",
  "istmo-media",
  "libspa",
+ "objc2 0.6.4",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-io-surface",
+ "objc2-screen-capture-kit",
  "oneshot",
  "pipewire",
  "pollster",
@@ -3638,6 +3649,10 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "windows 0.62.2",
+ "windows-collections",
+ "windows-core 0.62.2",
+ "windows-future",
  "x11rb 0.14.0",
 ]
 
@@ -4732,6 +4747,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.2",
+ "libc",
  "objc2 0.6.4",
  "objc2-core-foundation",
 ]
@@ -4790,6 +4806,23 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
+]
+
+[[package]]
+name = "objc2-screen-capture-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74b7c5390f477482f001bc354d6571a70db7e4f8d5288e860c45521fbce11394"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "dispatch2",
+ "libc",
+ "objc2 0.6.4",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

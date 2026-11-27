@@ -11,19 +11,19 @@
 mod software_impl;
 #[cfg(feature = "hevc-decode")]
 mod timestamps;
-#[cfg(feature = "vaapi-hevc-decode")]
+#[cfg(vaapi_hevc_decode)]
 mod vaapi_impl;
 
-#[cfg(any(feature = "vaapi-hevc-decode", feature = "hevc-decode"))]
+#[cfg(any(vaapi_hevc_decode, feature = "hevc-decode"))]
 use ferricast_codec::Candidate;
 use ferricast_codec::VideoDecoderRegistry;
 use ferricast_codec::bitstream::NalSyntax;
-#[cfg(any(feature = "vaapi-hevc-decode", feature = "hevc-decode"))]
+#[cfg(any(vaapi_hevc_decode, feature = "hevc-decode"))]
 use ferricast_core::Acceleration;
-#[cfg(feature = "vaapi-hevc-decode")]
+#[cfg(vaapi_hevc_decode)]
 use ferricast_core::DecoderConfig;
 use ferricast_core::{BackendId, Codec, CodecTarget};
-#[cfg(feature = "vaapi-hevc-decode")]
+#[cfg(vaapi_hevc_decode)]
 use ferricast_core::{CodecError, Operation};
 
 #[cfg(all(
@@ -33,7 +33,7 @@ use ferricast_core::{CodecError, Operation};
 pub use crate::nvdec::NvdecH265Decoder;
 #[cfg(feature = "hevc-decode")]
 pub use software_impl::SoftwareH265Decoder;
-#[cfg(feature = "vaapi-hevc-decode")]
+#[cfg(vaapi_hevc_decode)]
 pub use vaapi_impl::VaapiH265Decoder;
 
 ferricast_codec::video_decoder_facade! {
@@ -45,7 +45,7 @@ ferricast_codec::video_decoder_facade! {
 fn registry() -> VideoDecoderRegistry {
     let registry = VideoDecoderRegistry::new(CodecTarget::decode(Codec::H265));
     let registry = crate::facades::nvdec(registry, Codec::H265);
-    #[cfg(feature = "vaapi-hevc-decode")]
+    #[cfg(vaapi_hevc_decode)]
     let registry = registry.candidate(
         Candidate::new(
             BackendId::Vaapi,
@@ -59,6 +59,12 @@ fn registry() -> VideoDecoderRegistry {
         )
         .opt_in()
         .on_gpu(ferricast_core::GpuAffinity::Any),
+    );
+    #[cfg(all(not(vaapi_hevc_decode), feature = "vaapi-hevc-decode"))]
+    let registry = registry.elsewhere(
+        BackendId::Vaapi,
+        "ferricast-decoder/vaapi-hevc-decode",
+        "only on Linux",
     );
     #[cfg(not(feature = "vaapi-hevc-decode"))]
     let registry = registry.missing(BackendId::Vaapi, "ferricast-decoder/vaapi-hevc-decode");

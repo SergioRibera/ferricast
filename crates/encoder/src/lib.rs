@@ -13,12 +13,12 @@ pub mod aac;
 ))]
 mod audio_clock;
 #[cfg(any(
-    feature = "vaapi",
+    vaapi,
     all(feature = "nvenc", any(target_os = "linux", target_os = "windows"))
 ))]
 mod config_ext;
 mod frame_view;
-#[cfg(feature = "vaapi")]
+#[cfg(vaapi)]
 mod gop;
 pub mod h264;
 pub mod h265;
@@ -35,7 +35,7 @@ pub mod nvenc;
 // VA-API plumbing the H.264 and HEVC encoders share (render node, VPP).
 pub mod opus;
 mod platform;
-#[cfg(feature = "vaapi")]
+#[cfg(vaapi)]
 #[allow(
     unsafe_code,
     reason = "vaQueryVideoProcPipelineCaps; the block carries a SAFETY comment"
@@ -80,7 +80,7 @@ pub fn orients_gpu_frames(config: &ferricast_core::EncoderConfig) -> bool {
             ferricast_codec::cuda::CudaDevice::for_config(config, ferricast_core::BackendId::Nvenc)
                 .is_ok_and(nvenc::orients_gpu_frames_on)
         }
-        #[cfg(feature = "vaapi")]
+        #[cfg(vaapi)]
         Some(ferricast_core::BackendId::Vaapi) => vaapi::orients_gpu_frames(config),
         _ => false,
     }

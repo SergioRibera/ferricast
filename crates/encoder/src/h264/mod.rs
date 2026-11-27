@@ -17,34 +17,34 @@
 
 // Helper modules used only by the VA-API backend today. Gated so a
 // no-vaapi build doesn't compile them just to drop dead code.
-#[cfg(feature = "vaapi")]
+#[cfg(vaapi)]
 mod bitstream;
-#[cfg(feature = "vaapi")]
+#[cfg(vaapi)]
 mod headers;
-#[cfg(feature = "vaapi")]
+#[cfg(vaapi)]
 pub(crate) mod yuv;
 
-#[cfg(feature = "vaapi")]
+#[cfg(vaapi)]
 mod vaapi_impl;
-#[cfg(feature = "x264")]
+#[cfg(x264)]
 mod x264_impl;
 
-#[cfg(any(feature = "vaapi", feature = "x264"))]
+#[cfg(any(vaapi, x264))]
 use ferricast_codec::Candidate;
 use ferricast_codec::VideoEncoderRegistry;
-#[cfg(any(feature = "vaapi", feature = "x264"))]
+#[cfg(any(vaapi, x264))]
 use ferricast_core::Acceleration;
-#[cfg(feature = "vaapi")]
+#[cfg(vaapi)]
 use ferricast_core::CodecError;
-#[cfg(feature = "vaapi")]
+#[cfg(vaapi)]
 use ferricast_core::EncoderConfig;
 use ferricast_core::{BackendId, Codec, CodecTarget};
 
 #[cfg(all(feature = "nvenc", any(target_os = "linux", target_os = "windows")))]
 pub use crate::nvenc::NvencH264Encoder;
-#[cfg(feature = "vaapi")]
+#[cfg(vaapi)]
 pub use vaapi_impl::VaapiH264Encoder;
-#[cfg(feature = "x264")]
+#[cfg(x264)]
 pub use x264_impl::X264Encoder;
 
 ferricast_codec::video_encoder_facade! {
@@ -56,7 +56,7 @@ ferricast_codec::video_encoder_facade! {
 fn registry() -> VideoEncoderRegistry {
     let registry = VideoEncoderRegistry::new(CodecTarget::encode(Codec::H264));
     let registry = crate::nvenc(registry, Codec::H264);
-    #[cfg(feature = "vaapi")]
+    #[cfg(vaapi)]
     let registry = registry.candidate(
         Candidate::new(
             BackendId::Vaapi,
@@ -80,15 +80,23 @@ fn registry() -> VideoEncoderRegistry {
         })
         .on_gpu(ferricast_core::GpuAffinity::NotNvidia),
     );
+    #[cfg(all(not(vaapi), feature = "vaapi"))]
+    let registry = registry.elsewhere(BackendId::Vaapi, "ferricast-encoder/vaapi", "only on Linux");
     #[cfg(not(feature = "vaapi"))]
     let registry = registry.missing(BackendId::Vaapi, "ferricast-encoder/vaapi");
     let registry = crate::platform::video(registry);
-    #[cfg(feature = "x264")]
+    #[cfg(x264)]
     let registry = registry.candidate(Candidate::new(
         BackendId::X264,
         Acceleration::Software,
         ferricast_codec::open_video_encoder::<X264Encoder>,
     ));
+    #[cfg(all(not(x264), feature = "x264"))]
+    let registry = registry.elsewhere(
+        BackendId::X264,
+        "ferricast-encoder/x264",
+        "not on Windows or Apple platforms",
+    );
     #[cfg(not(feature = "x264"))]
     let registry = registry.missing(BackendId::X264, "ferricast-encoder/x264");
     registry
