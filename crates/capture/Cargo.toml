@@ -13,8 +13,9 @@ async-trait = { workspace = true }
 
 # Pre-release: an exact pin, since `0.1` would not match `0.1.1-alpha.7`.
 # Every capture backend (wlr-screencopy, ext-image-copy, X11, portal +
-# PipeWire, PipeWire audio) lives in the plugin; on platforms it has no
-# backend for, it answers `NoBackendCompiled`.
+# PipeWire, PipeWire audio; WGC, DXGI, GDI, WASAPI; ScreenCaptureKit) lives
+# in the plugin; on platforms it has no backend for, it answers
+# `NoBackendCompiled`.
 istmo-core = "=0.1.1-alpha.7"
 istmo-screen-capture = "=0.1.1-alpha.7"
 # Drives the plugin's futures from synchronous constructors (the
@@ -36,6 +37,16 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 ash = "0.38"
 libc = "0.2.183"
+
+# The platform surfaces the encoders take directly (`D3d11Texture`,
+# `PixelBuffer`), so Windows and macOS frames reach them without a copy.
+[target.'cfg(target_os = "windows")'.dependencies]
+ferricast-codec = { workspace = true, features = ["media-foundation"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ferricast-codec = { workspace = true, features = ["videotoolbox"] }
+objc2-core-foundation = "0.3"
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBuffer", "CVImageBuffer", "CVPixelBuffer"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

@@ -179,6 +179,9 @@ impl NativeSourceEnumerator {
         let plugin = Plugin::get().map_err(backend_error)?;
         let request = ScreenshotRequest::of(SourceSelector::Id(source.id.clone()))
             .formats(FormatRequest::cpu());
+        // The Windows and macOS backends are not in the plugin's `Auto`.
+        #[cfg(not(target_os = "linux"))]
+        let request = request.backend(crate::video::default_backend());
         let image = plugin
             .client()
             .screenshot_cpu(request, PixelLayout::default())

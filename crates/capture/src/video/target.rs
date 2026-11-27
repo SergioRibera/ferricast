@@ -8,7 +8,8 @@ use istmo_screen_capture::{
 use tracing::warn;
 
 /// The environment variable that pins the capture backend
-/// (`wlr-screencopy`, `ext-image-copy`, `x11`, `portal`; `wayland-direct`
+/// (`wlr-screencopy`, `ext-image-copy`, `x11`, `portal`, `wgc`, `dxgi`,
+/// `gdi`, `sck`; `wayland-direct`
 /// and `pipewire` are the older names of the Wayland and portal paths).
 pub const BACKEND_ENV_VAR: &str = "FERRICAST_CAPTURE";
 
@@ -64,12 +65,7 @@ impl Target {
         session: Session,
     ) -> Result<Self> {
         let ask = pinned.is_none() && session == Session::Wayland;
-        let backend = pinned.unwrap_or_else(|| {
-            BackendSelection::Auto(AutoSelect {
-                prefer: AutoPreference::ZeroCopy,
-                exclude: Vec::new(),
-            })
-        });
+        let backend = pinned.unwrap_or_else(default_backend);
         if backend == BackendSelection::Fixed(BackendId::LinuxPortal) {
             let kind = match source {
                 CaptureSource::FullScreen { .. } => SourceKind::Monitor,
@@ -105,7 +101,12 @@ impl Target {
                     backend,
                 })
             }
-            CaptureSource::Window { identifier: None } => Ok(Self::portal(SourceKind::Window)),
+            CaptureSource::Window { identifier: None } if cfg!(target_os = "linux") => {
+                Ok(Self::portal(SourceKind::Window))
+            }
+            CaptureSource::Window { identifier: None } => Err(FerricastError::Capture(
+                "capture: name the window to capture (there is no window picker here)".into(),
+            )),
             CaptureSource::Window {
                 identifier: Some(identifier),
             } => {
@@ -162,7 +163,29 @@ impl Target {
     /// dialog: only for a direct capture the user did not pin to a
     /// backend (a pinned backend's failure is the answer).
     pub(crate) const fn falls_back_to_portal(&self, pinned: bool) -> bool {
-        !pinned && !self.is_picker()
+        cfg!(target_os = "linux") && !pinned && !self.is_picker()
+    }
+}
+
+/// The backends tried when none is pinned. The Windows and macOS backends
+/// stay out of the plugin's `Auto` until they have passed on real
+/// hardware, so they are named: on Windows WGC (zero-copy textures, every
+/// source), then DXGI (monitors, one copy), then GDI (CPU); on macOS
+/// `ScreenCaptureKit`.
+pub(crate) fn default_backend() -> BackendSelection {
+    if cfg!(target_os = "windows") {
+        BackendSelection::Ordered(vec![
+            BackendId::WindowsWgc,
+            BackendId::WindowsDxgi,
+            BackendId::WindowsGdi,
+        ])
+    } else if cfg!(target_os = "macos") {
+        BackendSelection::Fixed(BackendId::MacosSck)
+    } else {
+        BackendSelection::Auto(AutoSelect {
+            prefer: AutoPreference::ZeroCopy,
+            exclude: Vec::new(),
+        })
     }
 }
 
@@ -199,10 +222,14 @@ pub(crate) fn pinned_backend() -> Option<BackendSelection> {
         "ext-image-copy" => fixed(BackendId::LinuxExtImageCopy),
         "x11" => fixed(BackendId::LinuxX11),
         "pipewire" | "portal" => fixed(BackendId::LinuxPortal),
+        "wgc" => fixed(BackendId::WindowsWgc),
+        "dxgi" => fixed(BackendId::WindowsDxgi),
+        "gdi" => fixed(BackendId::WindowsGdi),
+        "sck" | "screencapturekit" => fixed(BackendId::MacosSck),
         other => {
             warn!(
                 "{BACKEND_ENV_VAR}={other:?} names no capture backend \
-                 (wlr-screencopy, ext-image-copy, x11, portal); choosing automatically"
+                 (wlr-screencopy, ext-image-copy, x11, portal, wgc, dxgi, gdi, sck); choosing automatically"
             );
             None
         }

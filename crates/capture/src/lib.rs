@@ -3,12 +3,16 @@
 //!
 //! The plugin owns every capture backend: wlr-screencopy and
 //! ext-image-copy on Wayland (GBM DMA-BUFs, no dialog), X11, the
-//! xdg-desktop-portal with PipeWire, and PipeWire audio. This crate maps
-//! its frames onto ferricast's types without copying pixels:
+//! xdg-desktop-portal with PipeWire, and PipeWire audio on Linux;
+//! Windows.Graphics.Capture, DXGI Desktop Duplication, GDI and WASAPI
+//! loopback on Windows; `ScreenCaptureKit` on macOS. This crate maps its
+//! frames onto ferricast's types without copying pixels:
 //!
 //! - [`NativeCapture`]: [`ferricast_core::ScreenCapture`], DMA-BUFs as
-//!   `GpuFrame`s with a Vulkan readback importer attached, shared memory
-//!   as [`ferricast_core::RawFrame`]s.
+//!   `GpuFrame`s with a Vulkan readback importer attached, D3D11
+//!   textures (Windows) and NV12 `CVPixelBuffer`s (macOS) as
+//!   `CapturedFrame::Native` surfaces the platform encoders take as they
+//!   are, shared memory as [`ferricast_core::RawFrame`]s.
 //! - [`NativeAudioCapture`]: [`ferricast_core::AudioCapture`], S16 PCM.
 //! - [`auto_enumerator`]: [`ferricast_core::SourceEnumerator`] for
 //!   in-process pickers, with thumbnails.

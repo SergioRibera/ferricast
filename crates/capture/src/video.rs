@@ -2,6 +2,8 @@
 
 mod formats;
 mod frames;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod native;
 mod target;
 
 #[cfg(target_os = "linux")]
@@ -21,6 +23,8 @@ use tracing::{debug, info, warn};
 use self::formats::{Formats, Readable};
 use self::frames::FrameMapper;
 pub use self::target::BACKEND_ENV_VAR;
+#[cfg(not(target_os = "linux"))]
+pub(crate) use self::target::default_backend;
 use self::target::{Session, Target, pinned_backend};
 use crate::plugin::{Plugin, capture_error};
 #[cfg(target_os = "linux")]
