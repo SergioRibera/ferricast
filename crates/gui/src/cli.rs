@@ -7,9 +7,12 @@
 //!    window and publish the D-Bus service in the same process.
 //! 2. **Daemon-only** (`--background`) — same daemon, no window.
 //!    Optionally auto-start a stream via `--device` / `--source`.
-//! 3. **Client** (any subcommand) — talk to an already-running
-//!    daemon over D-Bus. Fails with a clear message if nothing
-//!    owns the bus name.
+//! 3. **Client** (any other subcommand) — talk to an already-running
+//!    daemon over D-Bus (Linux only). Fails with a clear message if
+//!    nothing owns the bus name.
+//! 4. **In-process** (`discover`, `cast`) — discovery and a screen cast
+//!    run in this process, no daemon: the command-line path on Windows
+//!    and macOS, where the D-Bus service does not run.
 
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -151,6 +154,37 @@ pub enum Command {
         /// Write the PNG to this path. Defaults to stdout (binary).
         #[arg(short, long)]
         output: Option<std::path::PathBuf>,
+    },
+
+    /// Look for receivers (Chromecast, `AirPlay`) on the LAN for a few
+    /// seconds and list them. Runs in this process: no daemon needed, on
+    /// every platform.
+    Discover {
+        /// How long to look.
+        #[arg(long, default_value_t = 5)]
+        seconds: u64,
+    },
+
+    /// Cast a monitor to a receiver from this process (no daemon, every
+    /// platform) until Ctrl-C, the receiver stops it, or `--seconds`.
+    Cast {
+        /// UUID or part of the receiver's name (any case), as
+        /// `discover` lists it.
+        #[arg(value_name = "DEVICE")]
+        device: String,
+        /// Monitor id from `monitors` (Linux) or the self-test; the
+        /// primary monitor when omitted.
+        #[arg(long)]
+        monitor: Option<String>,
+        /// Send the system sound too.
+        #[arg(long)]
+        audio: bool,
+        /// Stop after this many seconds.
+        #[arg(long)]
+        seconds: Option<u64>,
+        /// How long to look for the receiver.
+        #[arg(long, default_value_t = 15)]
+        discover_seconds: u64,
     },
 
     /// Print the D-Bus introspection XML for the daemon's

@@ -174,7 +174,7 @@ async fn resolve_source(
     }
 }
 
-fn monitor_to_dto(m: ferricast::MonitorInfo) -> MonitorInfoDto {
+pub(crate) fn monitor_to_dto(m: ferricast::MonitorInfo) -> MonitorInfoDto {
     MonitorInfoDto {
         id: m.id,
         name: m.name,
@@ -200,7 +200,7 @@ fn clamp_thumbnail_box(max_w: u32, max_h: u32) -> (u32, u32) {
     (max_w.clamp(1, HARD_CAP), max_h.clamp(1, HARD_CAP))
 }
 
-fn window_to_dto(w: ferricast::WindowInfo) -> WindowInfoDto {
+pub(crate) fn window_to_dto(w: ferricast::WindowInfo) -> WindowInfoDto {
     let (has_geometry, x, y, width, height) = match w.geometry {
         Some(g) => (true, g.x, g.y, g.width, g.height),
         None => (false, 0, 0, 0, 0),
