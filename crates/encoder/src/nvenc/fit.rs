@@ -53,7 +53,8 @@ pub(super) struct GpuFit {
 
 struct Ready {
     converter: Converter,
-    stream: Stream,
+    /// Shared with the mappings of Direct3D 11 textures, unmapped on it.
+    stream: Arc<Stream>,
     /// Recorded after the kernels; NVENC's stream waits for it.
     done: Event,
     pool: Option<FramePool>,
@@ -66,7 +67,7 @@ impl GpuFit {
         if self.ready.is_none() {
             self.ready = Some(Box::new(Ready {
                 converter: Converter::new(context)?,
-                stream: Stream::new(context)?,
+                stream: Arc::new(Stream::new(context)?),
                 done: Event::new(context)?,
                 pool: None,
                 staging: None,
@@ -106,6 +107,9 @@ struct Session {
 struct Source {
     size: FrameSize,
     orientation: Orientation,
+    /// The part of the picture to fit (a window inside a capture
+    /// texture); `None` for all of it.
+    crop: Option<Rect>,
 }
 
 impl From<FrameSize> for Source {
@@ -113,6 +117,7 @@ impl From<FrameSize> for Source {
         Self {
             size,
             orientation: Orientation::IDENTITY,
+            crop: None,
         }
     }
 }
@@ -120,9 +125,10 @@ impl From<FrameSize> for Source {
 impl Source {
     /// The size once turned: what is letterboxed into the session.
     fn oriented(self) -> FrameSize {
-        let size = self
-            .orientation
-            .oriented_size(Size::new(self.size.width, self.size.height));
+        let visible = self
+            .crop
+            .map_or(Size::new(self.size.width, self.size.height), Rect::size);
+        let size = self.orientation.oriented_size(visible);
         FrameSize::new(size.width, size.height)
     }
 }
@@ -157,7 +163,12 @@ impl Ready {
             .ok_or_else(|| Error::Unsupported("the output pool".into()))?;
         let buffer = pool.acquire()?;
         let placement = source.oriented().letterbox_in(canvas);
-        let geometry = Geometry::new(Size::new(source.size.width, source.size.height), size)
+        let geometry = Geometry::new(Size::new(source.size.width, source.size.height), size);
+        let geometry = match source.crop {
+            Some(crop) => geometry.with_crop(crop),
+            None => geometry,
+        };
+        let geometry = geometry
             .with_orientation(source.orientation)
             .with_placement(Rect::new(
                 placement.x,
@@ -418,6 +429,62 @@ impl<C: NvencCodec> NvencEncoder<C> {
         encoded
     }
 
+    /// Fits a Direct3D 11 capture texture (BGRA / RGBA, mapped into CUDA)
+    /// into the session and encodes it: the picture never leaves the GPU.
+    #[cfg(all(target_os = "windows", feature = "media-foundation"))]
+    pub(super) fn fit_d3d11(
+        &mut self,
+        texture: &ferricast_codec::mf::D3d11Texture,
+        options: FrameOptions,
+    ) -> Result<(), Error> {
+        let result = self.fit_d3d11_inner(texture, options);
+        self.fit.report(result)
+    }
+
+    #[cfg(all(target_os = "windows", feature = "media-foundation"))]
+    fn fit_d3d11_inner(
+        &mut self,
+        texture: &ferricast_codec::mf::D3d11Texture,
+        options: FrameOptions,
+    ) -> Result<(), Error> {
+        let session = self.fit_target()?;
+        if matches!(session.format, OutputFormat::Nv12(_))
+            && rgb_matrix(self.requested.colour).is_none()
+        {
+            return Err(Error::Unsupported(format!(
+                "RGB converted with {:?}",
+                self.requested.colour.matrix
+            )));
+        }
+        let order = rgb_order(texture.format())?;
+        let (width, height) = texture.size();
+        let visible = texture.visible();
+        let source = Source {
+            size: FrameSize::new(width, height),
+            orientation: Orientation::IDENTITY,
+            crop: Some(Rect::new(
+                visible.x,
+                visible.y,
+                visible.width,
+                visible.height,
+            )),
+        };
+        let fit = self.fit.ready(self.encoder.context())?;
+        let resource = self.d3d11.resource(self.encoder.context(), texture)?;
+        let stream = Arc::clone(&fit.stream);
+        let mapped = resource.map(&stream, texture.subresource(), width, height)?;
+        let input = KernelInput::Array {
+            array: mapped.array(),
+            order,
+        };
+        // The mapping orders the kernels after the texture's Direct3D
+        // writes; no event to wait for.
+        let encoded = fit.encode(&mut self.encoder, input, source, None, session, options);
+        // The unmap is queued on the fit stream, after the kernels.
+        drop(mapped);
+        encoded
+    }
+
     /// Fits a DMA-BUF capture picture (imported into CUDA through the
     /// zero-copy path's importer) into the session and encodes it.
     #[cfg(target_os = "linux")]
@@ -452,6 +519,7 @@ impl<C: NvencCodec> NvencEncoder<C> {
         let source = Source {
             size: FrameSize::new(frame.width, frame.height),
             orientation: kernel_orientation(frame.orientation),
+            crop: None,
         };
         let fit = self.fit.ready(self.encoder.context())?;
         self.zero_copy

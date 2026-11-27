@@ -399,6 +399,9 @@ pub struct NvencEncoder<C: NvencCodec> {
     device: CudaDevice,
     #[cfg(target_os = "linux")]
     zero_copy: zero_copy::State,
+    /// Direct3D 11 capture textures registered with CUDA (Windows).
+    #[cfg(all(target_os = "windows", feature = "media-foundation"))]
+    d3d11: d3d11_input::State,
     input: Input,
     /// The configuration the session was opened for (bitrate kept in
     /// sync with live retargets).
@@ -461,6 +464,8 @@ impl<C: NvencCodec> NvencEncoder<C> {
             device,
             #[cfg(target_os = "linux")]
             zero_copy: zero_copy::State::default(),
+            #[cfg(all(target_os = "windows", feature = "media-foundation"))]
+            d3d11: d3d11_input::State::default(),
             input: session.input,
             requested: config,
             frame_count: 0,
@@ -491,6 +496,9 @@ impl<C: NvencCodec> NvencEncoder<C> {
         }
         #[cfg(target_os = "linux")]
         let imports = std::mem::take(&mut self.zero_copy);
+        // Registrations of the old context; a refusal is re-tried.
+        #[cfg(all(target_os = "windows", feature = "media-foundation"))]
+        drop(std::mem::take(&mut self.d3d11));
         let applied = if rebuild || released.is_err() || self.encoder.context().is_lost() {
             // A lost context is replaced: `cuda::context` hands out a new
             // one once the old one is marked lost.
@@ -549,6 +557,15 @@ impl<C: NvencCodec> NvencEncoder<C> {
                 Ok(None)
             }
             CapturedFrame::Native(native) => {
+                // A Direct3D 11 capture texture, mapped into CUDA and fitted
+                // there (the kernels read it in place).
+                #[cfg(all(target_os = "windows", feature = "media-foundation"))]
+                if let Some(texture) = native.surface::<ferricast_codec::mf::D3d11Texture>()
+                    && !self.d3d11.refused()
+                    && self.fit_d3d11(texture, options).is_ok()
+                {
+                    return Ok(Some(CapturedFrame::Native(native)));
+                }
                 let (width, height) = self.size();
                 let same_gpu = |surface: &CudaSurface| {
                     surface.frame().buffer().context().device() == self.encoder.context().device()
@@ -782,6 +799,89 @@ impl<C: NvencCodec> VideoEncoder for NvencEncoder<C> {
 
     fn request_keyframe(&mut self) {
         self.pending_keyframe = true;
+    }
+}
+
+/// Direct3D 11 capture textures mapped into CUDA (Windows): each texture
+/// of the capture pool is registered once and kept, so a frame costs a
+/// map, the fit kernels and an unmap.
+#[cfg(all(target_os = "windows", feature = "media-foundation"))]
+pub(crate) mod d3d11_input {
+    use std::sync::Arc;
+
+    use ferricast_codec::cuda::nvcodec::cuda::Context;
+    use ferricast_codec::cuda::nvcodec::d3d11::D3d11Resource;
+    use ferricast_codec::mf::D3d11Texture;
+    use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+    use windows::core::Interface as _;
+
+    use super::fit::Error;
+
+    /// Textures kept registered at once; past this the least recently
+    /// used one is dropped (a capture pool holds a handful).
+    const MAX_TEXTURES: usize = 16;
+
+    /// One registered texture, held so its pointer stays its own. Fields
+    /// drop in order: the registration goes before the texture.
+    struct Entry {
+        resource: D3d11Resource,
+        texture: ID3D11Texture2D,
+    }
+
+    /// The registrations of one encoder's CUDA context.
+    #[derive(Default)]
+    pub(crate) struct State {
+        /// Least recently used first.
+        entries: Vec<Entry>,
+        /// CUDA refused a texture (another adapter's, no interop): every
+        /// later one is read back without retrying.
+        refused: bool,
+    }
+
+    impl State {
+        /// Whether D3D11 textures are read back instead.
+        pub(crate) const fn refused(&self) -> bool {
+            self.refused
+        }
+
+        /// `texture`'s registration with `context`, made on first use.
+        pub(super) fn resource(
+            &mut self,
+            context: &Arc<Context>,
+            texture: &D3d11Texture,
+        ) -> Result<&mut D3d11Resource, Error> {
+            let wanted = texture.texture();
+            if let Some(index) = self.entries.iter().position(|entry| {
+                entry.texture == *wanted && Arc::ptr_eq(entry.resource.context(), context)
+            }) {
+                let entry = self.entries.remove(index);
+                self.entries.push(entry);
+            } else {
+                // SAFETY: `wanted` is a live texture, and the entry made
+                // below holds a reference to it until after the
+                // registration is dropped (`Entry`'s field order).
+                let registered = unsafe { D3d11Resource::register(context, wanted.as_raw()) };
+                let resource = match registered {
+                    Ok(resource) => resource,
+                    Err(error) => {
+                        tracing::warn!(%error, "NVENC: CUDA cannot map the capture's D3D11 textures; they are read back");
+                        self.refused = true;
+                        return Err(error.into());
+                    }
+                };
+                if self.entries.len() >= MAX_TEXTURES {
+                    self.entries.remove(0);
+                }
+                self.entries.push(Entry {
+                    resource,
+                    texture: wanted.clone(),
+                });
+            }
+            self.entries
+                .last_mut()
+                .map(|entry| &mut entry.resource)
+                .ok_or_else(|| Error::Unsupported("a D3D11 registration".into()))
+        }
     }
 }
 
