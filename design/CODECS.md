@@ -600,3 +600,65 @@ pipeline from the first frame).
 Superseded known gaps of "NVIDIA" above: encoder selection now prefers a
 backend on the capture's GPU (`Auto`); rotated captures reach VA-API's VPP
 with their orientation; the CUDA device follows the GPU preference.
+
+## Windows and macOS capture into the encoders
+
+- Capture (`ferricast-capture`) names the platform backends, which the
+  istmo plugin keeps out of its `Auto` until they pass on real hardware:
+  Windows `Ordered[WGC, DXGI, GDI]`, macOS `Fixed(SCK)`.
+  `FERRICAST_CAPTURE=wgc|dxgi|gdi|sck` pins one;
+  `FERRICAST_CAPTURE_MEMORY=cpu` asks for CPU frames instead of surfaces.
+- Tiers: Windows D3D11 BGRA (WGC pool texture, no copy; DXGI's pool copy
+  allowed), then CPU; macOS NV12 `CVPixelBuffer`, then CPU.
+- Frames: a `D3d11Frame` becomes `CapturedFrame::Native` over
+  `mf::D3d11Texture::leased` (the content rectangle as its visible area,
+  the plugin buffer as its lease: the WGC frame stays open until the
+  last clone drops); an `IoSurfaceFrame` becomes `apple::PixelBuffer::leased`.
+  DXGI's rotated outputs are read back and turned on the CPU. CPU frames
+  are cropped to `FrameMeta::content_rect`. Timestamps stay `wall_us`.
+  Damage is not carried: no ferricast frame type has it.
+- Monitor ids: the connector, unless two listed monitors share one
+  (Wine reports `Internal-1` for all), then the plugin id.
+- Media Foundation: textures in the session's input format go in as
+  they are; BGRA / RGBA textures of any size go through `mf::Converter`
+  (`ID3D11VideoProcessor` blit on the capture device: BT.709 / BT.601,
+  limited / full from the session, scale + letterbox in one pass; a
+  texture the processor cannot view is first copied on the GPU into one
+  it can). Outputs rotate over 8 NV12 textures
+  (`RENDER_TARGET | VIDEO_ENCODER`, `RENDER_TARGET` alone where refused).
+  A failed conversion reads every later texture back.
+- NVENC: a D3D11 texture is registered once with CUDA
+  (`cuGraphicsD3D11RegisterResource`, read-only, `nvcodec::d3d11`), mapped
+  per frame on the GPU fit's stream (the map orders it after the
+  Direct3D writes, the unmap orders later Direct3D work after the
+  kernels) and fitted by the image kernels (crop = visible area) into
+  the pooled NV12 / RGB picture NVENC encodes. 16 registrations, LRU. A
+  texture CUDA refuses (another adapter's) turns the path off for the
+  session: frames are read back. NT handles (`D3d11Frame::shared_handle`)
+  are not used: the plugin's device already sits on the capture
+  adapter, and a cross-adapter copy would need `GpuPreference::Same(Luid)`
+  on the capture side.
+- `D3d11Texture::readbacks()` counts textures read back to the CPU,
+  process-wide (the self-test's zero-copy check).
+- Probe verdicts are kept per (backend, acceleration, job): Media
+  Foundation's hardware and software candidates share a backend id, and a
+  missing hardware MFT hid the software one.
+- Build: VA-API is Linux-only, libx264 off Windows and Apple (Media
+  Foundation / VideoToolbox software H.264 replace it), the Secret Service
+  keyring Linux-only (AirPlay secrets are not kept elsewhere yet). The
+  GUI publishes its D-Bus service on Linux only; elsewhere the picker
+  lists from the in-process enumerator, and `discover` / `cast` run in
+  process on every platform.
+- Self-test: `cargo run --release --example selftest` captures each
+  monitor, encodes with NVENC, the other hardware encoders and software,
+  captures loopback audio and writes `ferricast_win_report.txt`.
+- Verified: builds and lints for `x86_64-pc-windows-msvc` (whole
+  workspace) and `aarch64-apple-darwin` (capture, codec, core, encoder);
+  the self-test and `discover` run under Wine (GDI capture fails there,
+  no H.264 MFT, WASAPI loopback works; the window panics in winit's
+  software fallback under Wine). Not run on Windows or a Mac: the
+  D3D11 video processor path, CUDA D3D11 interop, WGC frames into MF,
+  and VideoToolbox from ScreenCaptureKit surfaces are untested.
+- GPU preference on Windows: no adapter enumeration yet (no sysfs), so
+  preferences other than the default have no effect; NVENC opens on
+  CUDA device 0.
