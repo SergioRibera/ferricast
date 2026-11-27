@@ -136,7 +136,9 @@ impl Default for CredentialStore {
         let base = std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            // Windows has neither: the roaming application data folder.
+            .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from));
         Self {
             dir: base.map(|b| b.join("ferricast").join("airplay")),
             secrets: Arc::new(SystemKeyring::default()),

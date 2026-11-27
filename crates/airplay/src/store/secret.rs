@@ -5,19 +5,15 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::time::Duration;
-
-use tokio::sync::OnceCell;
-use tracing::{debug, warn};
-
-/// Upper bound for reaching the Secret Service. D-Bus activation of a
-/// missing service can otherwise stall a connection attempt for ~25 s.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Upper bound for one keyring request. Generous because unlocking a
-/// locked collection waits for the user to answer the unlock prompt.
-const REQUEST_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// Attributes identifying a keyring item.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "only the Secret Service client (Linux) and the tests read them"
+    )
+)]
 type Attributes = Vec<(&'static str, String)>;
 
 /// A secret the credential store keeps in the keyring.
@@ -30,6 +26,13 @@ pub(crate) enum SecretEntry<'a> {
     Password { device_id: &'a str },
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "only the Secret Service client (Linux) and the tests read them"
+    )
+)]
 impl SecretEntry<'_> {
     fn label(self) -> String {
         match self {
@@ -61,6 +64,13 @@ pub(crate) enum SecretError {
     #[error("no system keyring available: {0}")]
     Unavailable(String),
     /// The keyring is there but refused or failed the request.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(
+            dead_code,
+            reason = "only the Secret Service client (Linux) fails requests"
+        )
+    )]
     #[error("keyring request failed: {0}")]
     Request(String),
 }
@@ -78,96 +88,126 @@ pub(crate) trait SecretBackend: Send + Sync + fmt::Debug {
     fn delete<'a>(&'a self, entry: SecretEntry<'a>) -> SecretFuture<'a, ()>;
 }
 
-/// The system keyring, connected on first use. A failed connection is
-/// remembered so a keyring-less session pays the timeout once.
-#[derive(Default)]
-pub(crate) struct SystemKeyring {
-    keyring: OnceCell<Option<oo7::Keyring>>,
-}
+#[cfg(target_os = "linux")]
+pub(crate) use self::freedesktop::SystemKeyring;
 
-impl fmt::Debug for SystemKeyring {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SystemKeyring")
-            .field("connected", &self.keyring.get().map(Option::is_some))
-            .finish()
-    }
-}
+/// No system keyring client outside Linux: secrets are not kept, as
+/// without a Secret Service.
+#[cfg(not(target_os = "linux"))]
+pub(crate) type SystemKeyring = NoKeyring;
 
-impl SystemKeyring {
-    async fn keyring(&self) -> Result<&oo7::Keyring, SecretError> {
-        self.keyring
-            .get_or_init(|| async {
-                match tokio::time::timeout(CONNECT_TIMEOUT, oo7::Keyring::new()).await {
-                    Ok(Ok(keyring)) => Some(keyring),
-                    Ok(Err(e)) => {
-                        debug!(error = %e, "cannot open the system keyring");
-                        None
-                    }
-                    Err(_) => {
-                        debug!("timed out opening the system keyring");
-                        None
-                    }
-                }
-            })
-            .await
-            .as_ref()
-            .ok_or_else(|| SecretError::Unavailable("no Secret Service on the session bus".into()))
+/// The freedesktop Secret Service (or Secret portal) client.
+#[cfg(target_os = "linux")]
+mod freedesktop {
+    use std::fmt;
+    use std::future::Future;
+    use std::time::Duration;
+
+    use tokio::sync::OnceCell;
+    use tracing::{debug, warn};
+
+    use super::{SecretBackend, SecretEntry, SecretError, SecretFuture};
+
+    /// Upper bound for reaching the Secret Service. D-Bus activation of a
+    /// missing service can otherwise stall a connection attempt for ~25 s.
+    const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    /// Upper bound for one keyring request. Generous because unlocking a
+    /// locked collection waits for the user to answer the unlock prompt.
+    const REQUEST_TIMEOUT: Duration = Duration::from_mins(1);
+
+    /// The system keyring, connected on first use. A failed connection is
+    /// remembered so a keyring-less session pays the timeout once.
+    #[derive(Default)]
+    pub(crate) struct SystemKeyring {
+        keyring: OnceCell<Option<oo7::Keyring>>,
     }
 
-    async fn request<T>(
-        &self,
-        what: &str,
-        op: impl Future<Output = oo7::Result<T>>,
-    ) -> Result<T, SecretError> {
-        match tokio::time::timeout(REQUEST_TIMEOUT, op).await {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(e)) => Err(SecretError::Request(format!("{what}: {e}"))),
-            Err(_) => Err(SecretError::Request(format!("{what}: timed out"))),
+    impl fmt::Debug for SystemKeyring {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("SystemKeyring")
+                .field("connected", &self.keyring.get().map(Option::is_some))
+                .finish()
         }
     }
-}
 
-impl SecretBackend for SystemKeyring {
-    fn load<'a>(&'a self, entry: SecretEntry<'a>) -> SecretFuture<'a, Option<Vec<u8>>> {
-        Box::pin(async move {
-            let keyring = self.keyring().await?;
-            let items = self
-                .request("search", keyring.search_items(&entry.attributes()))
-                .await?;
-            let Some(item) = items.first() else {
-                return Ok(None);
-            };
-            if self.request("lock state", item.is_locked()).await? {
-                self.request("unlock", item.unlock()).await?;
+    impl SystemKeyring {
+        async fn keyring(&self) -> Result<&oo7::Keyring, SecretError> {
+            self.keyring
+                .get_or_init(|| async {
+                    match tokio::time::timeout(CONNECT_TIMEOUT, oo7::Keyring::new()).await {
+                        Ok(Ok(keyring)) => Some(keyring),
+                        Ok(Err(e)) => {
+                            debug!(error = %e, "cannot open the system keyring");
+                            None
+                        }
+                        Err(_) => {
+                            debug!("timed out opening the system keyring");
+                            None
+                        }
+                    }
+                })
+                .await
+                .as_ref()
+                .ok_or_else(|| {
+                    SecretError::Unavailable("no Secret Service on the session bus".into())
+                })
+        }
+
+        async fn request<T>(
+            &self,
+            what: &str,
+            op: impl Future<Output = oo7::Result<T>>,
+        ) -> Result<T, SecretError> {
+            match tokio::time::timeout(REQUEST_TIMEOUT, op).await {
+                Ok(Ok(value)) => Ok(value),
+                Ok(Err(e)) => Err(SecretError::Request(format!("{what}: {e}"))),
+                Err(_) => Err(SecretError::Request(format!("{what}: timed out"))),
             }
-            let secret = self.request("read secret", item.secret()).await?;
-            Ok(Some(secret.as_bytes().to_vec()))
-        })
+        }
     }
 
-    fn store<'a>(&'a self, entry: SecretEntry<'a>, secret: &'a [u8]) -> SecretFuture<'a, ()> {
-        Box::pin(async move {
-            let keyring = self.keyring().await?;
-            self.request("unlock", keyring.unlock()).await?;
-            self.request(
-                "store secret",
-                keyring.create_item(&entry.label(), &entry.attributes(), secret, true),
-            )
-            .await
-        })
-    }
+    impl SecretBackend for SystemKeyring {
+        fn load<'a>(&'a self, entry: SecretEntry<'a>) -> SecretFuture<'a, Option<Vec<u8>>> {
+            Box::pin(async move {
+                let keyring = self.keyring().await?;
+                let items = self
+                    .request("search", keyring.search_items(&entry.attributes()))
+                    .await?;
+                let Some(item) = items.first() else {
+                    return Ok(None);
+                };
+                if self.request("lock state", item.is_locked()).await? {
+                    self.request("unlock", item.unlock()).await?;
+                }
+                let secret = self.request("read secret", item.secret()).await?;
+                Ok(Some(secret.as_bytes().to_vec()))
+            })
+        }
 
-    fn delete<'a>(&'a self, entry: SecretEntry<'a>) -> SecretFuture<'a, ()> {
-        Box::pin(async move {
-            let keyring = self.keyring().await?;
-            let result = self
-                .request("delete secret", keyring.delete(&entry.attributes()))
-                .await;
-            if let Err(e) = &result {
-                warn!(error = %e, ?entry, "cannot remove a secret from the keyring");
-            }
-            result
-        })
+        fn store<'a>(&'a self, entry: SecretEntry<'a>, secret: &'a [u8]) -> SecretFuture<'a, ()> {
+            Box::pin(async move {
+                let keyring = self.keyring().await?;
+                self.request("unlock", keyring.unlock()).await?;
+                self.request(
+                    "store secret",
+                    keyring.create_item(&entry.label(), &entry.attributes(), secret, true),
+                )
+                .await
+            })
+        }
+
+        fn delete<'a>(&'a self, entry: SecretEntry<'a>) -> SecretFuture<'a, ()> {
+            Box::pin(async move {
+                let keyring = self.keyring().await?;
+                let result = self
+                    .request("delete secret", keyring.delete(&entry.attributes()))
+                    .await;
+                if let Err(e) = &result {
+                    warn!(error = %e, ?entry, "cannot remove a secret from the keyring");
+                }
+                result
+            })
+        }
     }
 }
 
