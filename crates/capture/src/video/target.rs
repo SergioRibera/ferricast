@@ -263,10 +263,7 @@ mod tests {
     }
 
     fn auto() -> BackendSelection {
-        BackendSelection::Auto(AutoSelect {
-            prefer: AutoPreference::ZeroCopy,
-            exclude: Vec::new(),
-        })
+        default_backend()
     }
 
     #[test]
@@ -325,6 +322,8 @@ mod tests {
         assert_eq!(target.selection().0, SourceSelector::PrimaryMonitor);
     }
 
+    // The portal and the toplevel-list pickers exist on Linux only.
+    #[cfg(target_os = "linux")]
     #[test]
     fn windows_listed_only_go_through_their_picker() {
         let listed = [
@@ -415,6 +414,8 @@ mod tests {
         assert!(by_identifier(WindowIdentifier::Title("Gone".into()), &listed).is_err());
     }
 
+    // The portal and the toplevel-list pickers exist on Linux only.
+    #[cfg(target_os = "linux")]
     #[test]
     fn only_an_unpinned_direct_capture_falls_back_to_the_portal() {
         let direct = Target::Direct {

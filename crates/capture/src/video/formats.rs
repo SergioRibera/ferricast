@@ -180,9 +180,12 @@ mod tests {
     }
 
     const TILED: u64 = 0x0300_0000_0060_6014;
+    #[cfg(target_os = "linux")]
     const OTHER_TILED: u64 = 0x0300_0000_0060_6015;
+    #[cfg(target_os = "linux")]
     const LINEAR: u64 = 0;
 
+    #[cfg(target_os = "linux")]
     fn readable(bgra: &[u64]) -> Readable {
         Readable {
             bgra: bgra.to_vec(),
@@ -190,6 +193,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn modifiers(tier: &FormatTier, format: Format) -> Option<Vec<u64>> {
         tier.choices
             .iter()
@@ -197,6 +201,7 @@ mod tests {
             .map(|choice| choice.modifiers.clone())
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn consumer_modifiers_are_offered_first() {
         let consumer = DmaBufModifiers::default().with(PixelFormat::Bgra, vec![TILED]);
@@ -223,6 +228,7 @@ mod tests {
         assert_eq!(request.tiers[2], FormatTier::cpu_rgb());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn layout_prefers_what_every_side_takes() {
         // The consumer's other layouts are not readable here: offering
@@ -247,6 +253,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn without_a_consumer_preference_every_readable_layout_is_one_tier() {
         let readable = readable(&[LINEAR, TILED]);
@@ -262,6 +269,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn layout_without_importer_is_cpu_only() {
         let consumer = DmaBufModifiers::default().with(PixelFormat::Bgra, vec![TILED]);
@@ -284,6 +292,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_implicit_modifier_is_never_asked_for() {
         let consumer = DmaBufModifiers::default().with(PixelFormat::Bgra, vec![IMPLICIT_MODIFIER]);
