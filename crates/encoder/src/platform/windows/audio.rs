@@ -39,6 +39,7 @@ fn search() -> Search {
         input: Some((MFMediaType_Audio, MFAudioFormat_PCM)),
         output: Some((MFMediaType_Audio, MFAudioFormat_AAC)),
         job: "AAC encoder",
+        adapter: None,
     }
 }
 

@@ -95,6 +95,13 @@ impl SelectingVideoEncoder {
             .map(|active| (active.backend, active.acceleration))
     }
 
+    /// The GPU the open backend encodes on, when it knows (see
+    /// [`ferricast_core::VideoEncoder::gpu`]).
+    #[must_use]
+    pub fn gpu(&self) -> Option<ferricast_core::GpuId> {
+        self.active.as_ref().and_then(|active| active.session.gpu())
+    }
+
     /// The session's event hub.
     #[must_use]
     pub fn events(&self) -> &SessionEvents {

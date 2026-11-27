@@ -24,13 +24,13 @@ use std::sync::Once;
 
 use bytes::Bytes;
 use ferricast_core::{
-    BufferLease, CodecError, CodecResult, FrameError, NativeSurface, Operation, PixelFormat,
-    SurfaceKind, SurfacePixels,
+    BufferLease, CodecError, CodecResult, FrameError, GpuId, Luid, NativeSurface, Operation,
+    PixelFormat, SurfaceKind, SurfacePixels,
 };
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
-    D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_0,
+    D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ,
@@ -40,6 +40,9 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_FORMAT_P010,
     DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory4,
 };
 use windows::Win32::Media::MediaFoundation::{
     IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaBuffer, IMFSample, MF_SA_D3D11_AWARE,
@@ -99,6 +102,40 @@ impl Drop for ContextLock {
     }
 }
 
+/// The DXGI adapter with LUID `luid`.
+fn dxgi_adapter(luid: Luid) -> CodecResult<IDXGIAdapter> {
+    let missing = |error: windows::core::Error| CodecError::BackendUnavailable {
+        backend: BACKEND,
+        reason: format!("no adapter {luid} ({error})"),
+    };
+    // SAFETY: plain factory creation and lookup; the LUID is a value.
+    unsafe {
+        let factory = CreateDXGIFactory1::<IDXGIFactory4>().map_err(missing)?;
+        factory
+            .EnumAdapterByLuid::<IDXGIAdapter>(LUID {
+                LowPart: luid.low(),
+                HighPart: luid.high(),
+            })
+            .map_err(missing)
+    }
+}
+
+/// The LUID of the adapter `device` runs on.
+fn adapter_of(device: &ID3D11Device) -> Option<Luid> {
+    // SAFETY: plain COM calls on a live device.
+    let desc = unsafe {
+        device
+            .cast::<IDXGIDevice>()
+            .and_then(|dxgi| dxgi.GetAdapter())
+            .and_then(|adapter| adapter.GetDesc())
+    }
+    .ok()?;
+    Some(Luid::from_parts(
+        desc.AdapterLuid.LowPart,
+        desc.AdapterLuid.HighPart,
+    ))
+}
+
 /// Turns on multithread protection of `device`'s immediate context,
 /// which Media Foundation requires of a device it shares.
 fn protect(device: &ID3D11Device, operation: Operation) -> CodecResult<()> {
@@ -135,7 +172,18 @@ impl Device {
     /// created (no GPU, a remote session without one), or the device
     /// manager failure.
     pub fn hardware() -> CodecResult<Self> {
+        Self::hardware_on(None)
+    }
+
+    /// A new hardware device with video support on the adapter `adapter`
+    /// names, or the default adapter for `None`.
+    ///
+    /// # Errors
+    /// As [`Self::hardware`], and [`CodecError::BackendUnavailable`] when
+    /// no adapter has that LUID.
+    pub fn hardware_on(adapter: Option<Luid>) -> CodecResult<Self> {
         pin_mta();
+        let dxgi = adapter.map(dxgi_adapter).transpose()?;
         let levels: [D3D_FEATURE_LEVEL; 4] = [
             D3D_FEATURE_LEVEL_11_1,
             D3D_FEATURE_LEVEL_11_0,
@@ -143,12 +191,18 @@ impl Device {
             D3D_FEATURE_LEVEL_10_0,
         ];
         let mut device = None;
-        // SAFETY: the out-pointer is valid for the call; no adapter, no
-        // software module.
+        // An explicit adapter needs the "unknown" driver type.
+        let driver = if dxgi.is_some() {
+            D3D_DRIVER_TYPE_UNKNOWN
+        } else {
+            D3D_DRIVER_TYPE_HARDWARE
+        };
+        // SAFETY: the out-pointer is valid for the call; the adapter (if
+        // any) is live; no software module.
         unsafe {
             D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
+                dxgi.as_ref(),
+                driver,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                 Some(&levels),
@@ -217,6 +271,12 @@ impl Device {
         colour: ferricast_core::ColourDescription,
     ) -> CodecResult<Converter> {
         Converter::new(&self.device, input, width, height, colour)
+    }
+
+    /// The adapter this device runs on.
+    #[must_use]
+    pub fn adapter(&self) -> Option<Luid> {
+        adapter_of(&self.device)
     }
 
     /// Whether `texture` lives on this device.
@@ -471,6 +531,12 @@ impl D3d11Texture {
         (desc.Width, desc.Height)
     }
 
+    /// The adapter the texture lives on (`None` when DXGI cannot say).
+    #[must_use]
+    pub fn adapter(&self) -> Option<Luid> {
+        adapter_of(&self.device(Operation::Encode).ok()?)
+    }
+
     fn device(&self, operation: Operation) -> CodecResult<ID3D11Device> {
         // SAFETY: plain COM call on a live texture.
         unsafe { self.texture.GetDevice() }.mf(operation, "ID3D11Texture2D::GetDevice")
@@ -664,5 +730,9 @@ impl NativeSurface for D3d11Texture {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn producer(&self) -> Option<GpuId> {
+        self.adapter().map(GpuId::Luid)
     }
 }

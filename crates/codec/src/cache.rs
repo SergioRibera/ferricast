@@ -40,7 +40,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 
 use ferricast_core::{
     Acceleration, AccelerationPolicy, AudioDecoderConfig, AudioEncoderConfig, BackendId, BitDepth,
-    CodecError, CodecTarget, DecoderConfig, DevNumber, EncoderConfig, FrameMemory,
+    CodecError, CodecTarget, DecoderConfig, EncoderConfig, FrameMemory, GpuKey,
 };
 use tracing::{debug, warn};
 
@@ -162,7 +162,7 @@ pub struct SelectionKey {
     pub traits: ConfigTraits,
     /// The most preferred GPU (`GpuPlacement::key`): a winner on one GPU
     /// says nothing about another. `None` without GPUs.
-    pub gpu: Option<DevNumber>,
+    pub gpu: Option<GpuKey>,
 }
 
 impl SelectionKey {
@@ -194,7 +194,7 @@ impl SelectionKey {
         // No GPU segment without a GPU: such keys read as before.
         let gpu = self
             .gpu
-            .map(|dev| format!("/gpu-{}-{}", dev.major, dev.minor))
+            .map(|gpu| format!("/gpu-{gpu}"))
             .unwrap_or_default();
         format!(
             "{job}/{policy}/{}/{depth}/{memory}{gpu}",
@@ -470,7 +470,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use ferricast_core::Codec;
+    use ferricast_core::{Codec, DevNumber};
 
     use super::*;
 
@@ -491,7 +491,7 @@ mod tests {
     fn each_gpu_remembers_its_own_winner() {
         let cache = MemoryCache::default();
         let on = |minor| SelectionKey {
-            gpu: Some(DevNumber { major: 226, minor }),
+            gpu: Some(GpuKey::Dev(DevNumber { major: 226, minor })),
             ..key(SizeClass::FullHd)
         };
         cache.record(&on(128), BackendId::Vaapi);

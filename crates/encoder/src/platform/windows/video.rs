@@ -37,11 +37,12 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ferricast_codec::bitstream::{self, NalSyntax, ParameterSets};
+use ferricast_codec::gpu::GpuInput as _;
 use ferricast_codec::{OpenFn, ProbeFn, VideoEncoderSession};
 use ferricast_core::{
     BitDepth, CapturedFrame, Codec, CodecError, CodecResult, CodecTarget, ColourDescription,
-    ColourRange, EncodedFrame, EncoderConfig, H264Profile, NativeFrame, NativeSurface, Operation,
-    PixelFormat,
+    ColourRange, EncodedFrame, EncoderConfig, GpuAffinity, GpuId, H264Profile, Luid, NativeFrame,
+    NativeSurface, Operation, PixelFormat,
 };
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
@@ -111,6 +112,7 @@ fn search(hevc: bool, hardware: bool, input: PixelFormat) -> Search {
         input: Some((MFMediaType_Video, input_subtype(input))),
         output: Some((MFMediaType_Video, subtype)),
         job,
+        adapter: None,
     }
 }
 
@@ -159,7 +161,18 @@ pub(super) struct MfVideoEncoder {
 }
 
 impl MfVideoEncoder {
+    /// A session for `config`. A hardware search is narrowed to the
+    /// adapter the GPU preference picks, unless the preference leaves it
+    /// to the frames (`Auto` before the capture's GPU is known): the
+    /// session then follows the first texture's adapter.
     fn open(search: Search, config: &EncoderConfig) -> CodecResult<Self> {
+        let adapter = match search.kind {
+            Kind::Hardware => config
+                .chosen_gpu(BACKEND, GpuAffinity::Any)?
+                .and_then(|gpu| gpu.luid),
+            Kind::Software => None,
+        };
+        let search = Search { adapter, ..search };
         let config = config.clone();
         let worker = Worker::spawn("ferricast-mf-video-encoder", move || {
             Session::open(search, &config, None)
@@ -202,6 +215,14 @@ impl VideoEncoderSession for MfVideoEncoder {
             }
             Ok(sets)
         })
+    }
+
+    fn gpu(&self) -> Option<GpuId> {
+        self.worker
+            .run(Operation::Probe, |session| Ok(session.adapter()))
+            .ok()
+            .flatten()
+            .map(GpuId::Luid)
     }
 
     fn request_keyframe(&mut self) {
@@ -570,6 +591,15 @@ impl Session {
         })
     }
 
+    /// The adapter the session encodes on: its bound device's, else the
+    /// one its transform was looked up for.
+    fn adapter(&self) -> Option<Luid> {
+        match &self.gpu {
+            Gpu::Bound(device) => device.adapter(),
+            Gpu::None | Gpu::Refused(_) => self.search.adapter,
+        }
+    }
+
     /// Whether `texture` can go in as it is: the encoder's input format
     /// and size, the whole texture visible.
     fn takes_texture(&self, texture: &D3d11Texture) -> bool {
@@ -640,8 +670,26 @@ impl Session {
             Gpu::Refused(device) if device.holds(texture) => return Ok(None),
             Gpu::Refused(_) | Gpu::None => false,
         };
-        if !on_device && !self.rebind(texture)? {
-            return Ok(None);
+        if !on_device {
+            // A transform of the chosen adapter cannot take another
+            // adapter's textures: those are read back (once said).
+            if let Some(adapter) = self.search.adapter
+                && let Some(foreign) = texture.adapter().filter(|luid| *luid != adapter)
+            {
+                if matches!(self.gpu, Gpu::None) {
+                    tracing::info!(
+                        transform = self.transform.name(),
+                        capture = %foreign,
+                        encoder = %adapter,
+                        "the capture's textures are on another adapter than the encoder; they are read back"
+                    );
+                    self.gpu = Gpu::Refused(Device::of_texture(texture)?);
+                }
+                return Ok(None);
+            }
+            if !self.rebind(texture)? {
+                return Ok(None);
+            }
         }
         let op = Operation::Encode;
         let converted;
@@ -676,7 +724,13 @@ impl Session {
     fn rebind(&mut self, texture: &D3d11Texture) -> CodecResult<bool> {
         let device = Device::of_texture(texture)?;
         let finished = self.flush()?;
-        let rebuilt = Self::open(self.search, &self.config, Some(device));
+        // Without an adapter of its own the session follows the texture's:
+        // that adapter's transforms take its device.
+        let search = Search {
+            adapter: self.search.adapter.or_else(|| device.adapter()),
+            ..self.search
+        };
+        let rebuilt = Self::open(search, &self.config, Some(device));
         match rebuilt {
             Ok(mut session) if matches!(session.gpu, Gpu::Bound(_)) => {
                 tracing::info!(

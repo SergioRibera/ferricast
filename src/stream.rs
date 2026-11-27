@@ -334,12 +334,14 @@ async fn start_capture_if_reachable<C: ScreenCapture>(
     Ok(())
 }
 
-/// The GPU that rendered `frame`, for GPU frames that name it.
+/// The GPU that rendered `frame`, for GPU frames (DMA-BUFs, D3D11
+/// textures) that name it.
 fn source_gpu(frame: &CapturedFrame) -> Option<GpuId> {
     match frame {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         CapturedFrame::Gpu(gpu) => gpu.producer.map(|producer| GpuId::Dev(producer.into())),
-        _ => None,
+        CapturedFrame::Native(native) => native.surface.producer(),
+        CapturedFrame::Cpu(_) => None,
     }
 }
 

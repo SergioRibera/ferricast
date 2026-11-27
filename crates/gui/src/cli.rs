@@ -73,13 +73,14 @@ pub struct Cli {
     /// `integrated`, `discrete`, or one GPU by render node
     /// (`/dev/dri/renderD129`) or PCI address (`0000:01:00.0`). The
     /// `FERRICAST_GPU` environment variable sets the same when this is
-    /// omitted. See `--list-gpus`. Also accepted after `cast`.
+    /// omitted. On Windows, one adapter by the LUID `--list-gpus` prints
+    /// (`luid:000000000000d2f1`). Also accepted after `cast`.
     #[arg(long, global = true, value_name = "PREFERENCE")]
     pub gpu: Option<ferricast::GpuPreference>,
 
-    /// List this machine's GPUs (render node, PCI address, vendor,
-    /// integrated or discrete, the hardware codecs that run on each) and
-    /// exit.
+    /// List this machine's GPUs (render node or Windows adapter LUID, PCI
+    /// address, vendor, integrated or discrete, the hardware codecs that
+    /// run on each) and exit.
     #[arg(long)]
     pub list_gpus: bool,
 
@@ -223,7 +224,7 @@ pub enum ThumbKind {
 pub fn print_gpus() {
     let reports = ferricast::StreamManager::gpus();
     if reports.is_empty() {
-        println!("no GPU with a DRM render node found");
+        println!("no GPU found (DRM render nodes on Linux, DXGI adapters on Windows)");
         return;
     }
     let names = |backends: &[ferricast::BackendId]| {

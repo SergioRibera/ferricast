@@ -40,7 +40,7 @@ use ferricast_codec::cuda::{self, CudaDevice, CudaSurface, map_error};
 use ferricast_codec::{Candidate, VideoEncoderRegistry, VideoEncoderSession};
 use ferricast_core::{
     Acceleration, BackendId, BitDepth, CapturedFrame, Codec, CodecError, CodecResult,
-    ColourDescription, ColourRange, EncodedFrame, EncoderConfig, GpuAffinity, GpuPreference,
+    ColourDescription, ColourRange, EncodedFrame, EncoderConfig, GpuAffinity, GpuId, GpuPreference,
     H264Profile, HdrMetadata, MatrixCoefficients as Matrix, Operation, PixelFormat, RawFrame,
     VideoEncoder,
 };
@@ -750,6 +750,10 @@ impl<C: NvencCodec> VideoEncoder for NvencEncoder<C> {
         self.apply(config, true)
     }
 
+    fn gpu(&self) -> Option<GpuId> {
+        CudaDevice::gpu_of(self.encoder.context().device())
+    }
+
     fn encode(&mut self, frame: CapturedFrame) -> CodecResult<EncodedFrame> {
         let force_idr = self
             .frame_count
@@ -812,6 +816,7 @@ pub(crate) mod d3d11_input {
     use ferricast_codec::cuda::nvcodec::cuda::Context;
     use ferricast_codec::cuda::nvcodec::d3d11::D3d11Resource;
     use ferricast_codec::mf::D3d11Texture;
+    use ferricast_core::Luid;
     use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
     use windows::core::Interface as _;
 
@@ -857,6 +862,24 @@ pub(crate) mod d3d11_input {
                 let entry = self.entries.remove(index);
                 self.entries.push(entry);
             } else {
+                // A texture of another adapter (capture on the integrated
+                // GPU, NVENC on the discrete one) cannot be mapped: read
+                // back without asking CUDA.
+                let encoder_adapter = context.device().luid().ok().map(Luid);
+                if let (Some(texture_adapter), Some(encoder_adapter)) =
+                    (texture.adapter(), encoder_adapter)
+                    && texture_adapter != encoder_adapter
+                {
+                    tracing::info!(
+                        capture = %texture_adapter,
+                        nvenc = %encoder_adapter,
+                        "NVENC: the capture's D3D11 textures are on another adapter; they are read back"
+                    );
+                    self.refused = true;
+                    return Err(Error::Unsupported(
+                        "a D3D11 texture of another adapter".into(),
+                    ));
+                }
                 // SAFETY: `wanted` is a live texture, and the entry made
                 // below holds a reference to it until after the
                 // registration is dropped (`Entry`'s field order).

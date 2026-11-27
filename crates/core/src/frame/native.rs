@@ -70,6 +70,13 @@ pub trait NativeSurface: Send + Sync + fmt::Debug + 'static {
 
     /// `self`, for [`NativeFrame::surface`]'s downcast.
     fn as_any(&self) -> &dyn Any;
+
+    /// The GPU the surface lives on, when the platform tells (a D3D11
+    /// texture's adapter): the stream then prefers encoders on that GPU
+    /// (`EncoderConfig::source_gpu`).
+    fn producer(&self) -> Option<crate::GpuId> {
+        None
+    }
 }
 
 /// A picture held in a [`NativeSurface`]. Cloning shares the surface.

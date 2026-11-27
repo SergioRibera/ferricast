@@ -24,7 +24,7 @@ mod audio;
 mod video;
 
 use ferricast_codec::{AudioDecoderRegistry, Candidate, VideoDecoderRegistry};
-use ferricast_core::{Acceleration, AudioCodec, BackendId, CodecKind};
+use ferricast_core::{Acceleration, AudioCodec, BackendId, CodecKind, GpuAffinity};
 
 /// Adds the Media Foundation decoders of `registry`'s video job.
 pub(crate) fn video(registry: VideoDecoderRegistry) -> VideoDecoderRegistry {
@@ -39,7 +39,9 @@ pub(crate) fn video(registry: VideoDecoderRegistry) -> VideoDecoderRegistry {
                 Acceleration::Hardware,
                 hardware.open,
             )
-            .with_probe(hardware.probe),
+            .with_probe(hardware.probe)
+            // A vendor MFT of any adapter (`MFT_ENUM_ADAPTER_LUID`).
+            .on_gpu(GpuAffinity::Any),
         )
         .candidate(
             Candidate::new(

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use ferricast_core::{
     Acceleration, AccelerationPolicy, BackendAttempt, BackendId, BackendSelection, CodecError,
-    CodecResult, CodecTarget, DevNumber, GpuAffinity, GpuPlacement, RuntimeFallback,
+    CodecResult, CodecTarget, GpuAffinity, GpuKey, GpuPlacement, RuntimeFallback,
 };
 use tracing::{debug, info};
 
@@ -627,7 +627,7 @@ pub struct Plan {
     /// of plan that remembers its winner.
     auto: Option<AccelerationPolicy>,
     /// The most preferred GPU, part of the remembered winner's key.
-    gpu: Option<DevNumber>,
+    gpu: Option<GpuKey>,
 }
 
 impl Plan {
@@ -1020,7 +1020,9 @@ mod gpu_order_tests {
     fn gpu(minor: u32, vendor: GpuVendor, pci: &str) -> Gpu {
         Gpu {
             render_node: format!("/dev/dri/renderD{minor}"),
-            render_dev: DevNumber { major: 226, minor },
+            render_dev: Some(DevNumber { major: 226, minor }),
+            luid: None,
+            name: None,
             primary_dev: Some(DevNumber {
                 major: 226,
                 minor: minor - 128,

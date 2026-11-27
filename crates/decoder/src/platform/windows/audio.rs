@@ -36,6 +36,7 @@ fn search() -> Search {
         input: Some((MFMediaType_Audio, MFAudioFormat_AAC)),
         output: None,
         job: "AAC decoder",
+        adapter: None,
     }
 }
 

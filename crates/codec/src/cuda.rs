@@ -48,33 +48,58 @@ pub enum CudaDevice {
     Default,
     /// The CUDA device at this PCI address.
     Pci(PciBusId),
+    /// The CUDA device that is this Windows adapter (DXGI LUID, as
+    /// [`ferricast_core::Luid`] carries it).
+    Luid(u64),
 }
 
 impl CudaDevice {
     /// The device `config`'s GPU preference puts `backend` on: the first
-    /// NVIDIA GPU it ranks.
+    /// NVIDIA GPU it ranks, by PCI address (Linux) or adapter LUID
+    /// (Windows).
     ///
     /// # Errors
     /// [`CodecError::BackendUnavailable`] when the preference pins a GPU
     /// that is missing or not NVIDIA's (selection moves on).
     pub fn for_config(config: &impl GpuInput, backend: BackendId) -> Result<Self, CodecError> {
-        Ok(config
-            .gpu_for(backend, GpuAffinity::Nvidia)?
-            .and_then(|gpu| gpu.pci)
-            .map_or(Self::Default, |pci| {
-                Self::Pci(PciBusId {
-                    domain: pci.domain,
-                    bus: pci.bus,
-                    device: pci.device,
-                    function: pci.function,
-                })
-            }))
+        let Some(gpu) = config.gpu_for(backend, GpuAffinity::Nvidia)? else {
+            return Ok(Self::Default);
+        };
+        Ok(match (gpu.pci, gpu.luid) {
+            (Some(pci), _) => Self::Pci(PciBusId {
+                domain: pci.domain,
+                bus: pci.bus,
+                device: pci.device,
+                function: pci.function,
+            }),
+            (None, Some(luid)) => Self::Luid(luid.0),
+            (None, None) => Self::Default,
+        })
+    }
+
+    /// The GPU an open CUDA `device` is, for reports: its adapter LUID on
+    /// Windows, its PCI address elsewhere (`None` when the driver cannot
+    /// say).
+    #[must_use]
+    pub fn gpu_of(device: Device) -> Option<ferricast_core::GpuId> {
+        #[cfg(target_os = "windows")]
+        if let Ok(luid) = device.luid() {
+            return Some(ferricast_core::GpuId::Luid(ferricast_core::Luid(luid)));
+        }
+        let pci = device.pci_bus_id().ok()?;
+        Some(ferricast_core::GpuId::Pci(ferricast_core::PciAddress {
+            domain: pci.domain,
+            bus: pci.bus,
+            device: pci.device,
+            function: pci.function,
+        }))
     }
 
     fn open(self) -> Result<Device, nvcodec::Error> {
         match self {
             Self::Default => Device::get(0),
             Self::Pci(pci) => Device::by_pci_bus_id(pci),
+            Self::Luid(luid) => Device::by_luid(luid),
         }
     }
 }
@@ -84,6 +109,7 @@ impl fmt::Display for CudaDevice {
         match self {
             Self::Default => f.write_str("CUDA device 0"),
             Self::Pci(pci) => write!(f, "the GPU at {pci}"),
+            Self::Luid(luid) => write!(f, "the adapter {}", ferricast_core::Luid(*luid)),
         }
     }
 }

@@ -4,7 +4,7 @@
 
 use ferricast_core::{
     AudioDecoder, AudioDecoderConfig, AudioEncoder, AudioEncoderConfig, AudioFrame, CapturedFrame,
-    CodecResult, DecodedAudio, DecoderConfig, EncodedFrame, EncoderConfig, VideoDecoder,
+    CodecResult, DecodedAudio, DecoderConfig, EncodedFrame, EncoderConfig, GpuId, VideoDecoder,
     VideoEncoder,
 };
 
@@ -42,6 +42,10 @@ pub trait VideoEncoderSession: Send {
     /// # Errors
     /// The backend's.
     fn set_bitrate_kbps(&mut self, kbps: u32) -> CodecResult<()>;
+    /// See [`VideoEncoder::gpu`].
+    fn gpu(&self) -> Option<GpuId> {
+        None
+    }
 }
 
 impl<E: VideoEncoder> VideoEncoderSession for E {
@@ -71,6 +75,10 @@ impl<E: VideoEncoder> VideoEncoderSession for E {
 
     fn set_bitrate_kbps(&mut self, kbps: u32) -> CodecResult<()> {
         VideoEncoder::set_bitrate_kbps(self, kbps)
+    }
+
+    fn gpu(&self) -> Option<GpuId> {
+        VideoEncoder::gpu(self)
     }
 }
 

@@ -67,8 +67,8 @@ pub use frame::{
     Syncobj, SyncobjDevice,
 };
 pub use gpu::{
-    DevNumber, GPU_ENV_VAR, Gpu, GpuAffinity, GpuError, GpuId, GpuKind, GpuPlacement,
-    GpuPreference, GpuVendor, Gpus, InvalidGpuText, PciAddress,
+    DevNumber, GPU_ENV_VAR, Gpu, GpuAffinity, GpuError, GpuId, GpuKey, GpuKind, GpuPlacement,
+    GpuPreference, GpuVendor, Gpus, InvalidGpuText, Luid, PciAddress,
 };
 #[cfg(feature = "net")]
 pub use net::{

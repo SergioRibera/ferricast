@@ -11,14 +11,14 @@
 //!
 //! Only a texture of the CUDA device's own GPU registers: a texture of
 //! another adapter fails with the driver's error, and the caller reads it
-//! back instead. [`luid`] gives the device's adapter LUID to check up
-//! front.
+//! back instead. [`Device::luid`](crate::cuda::Device::luid) gives the
+//! device's adapter LUID to check up front.
 
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
 
-use crate::cuda::{ArrayView, Context, Device, Stream};
+use crate::cuda::{ArrayView, Context, Stream};
 use crate::error::{CheckStatus as _, Error, Result};
 use crate::loader::{CudaLibrary, Required};
 use crate::sys::cuda as sys;
@@ -58,25 +58,6 @@ impl Functions {
                 .ok_or_else(|| missing("cuGraphicsSubResourceGetMappedArray"))?,
         })
     }
-}
-
-/// The LUID of the adapter `device` is (`cuDeviceGetLuid`), as the
-/// little-endian `u64` DXGI reports (`LowPart | HighPart << 32`).
-///
-/// # Errors
-/// [`Error::Unsupported`] when the driver lacks `cuDeviceGetLuid` (not
-/// Windows), [`Error::Cuda`].
-pub fn luid(device: Device) -> Result<u64> {
-    let cuda = CudaLibrary::get()?;
-    let get = cuda.device_get_luid.ok_or_else(|| Error::Unsupported {
-        what: "adapter LUIDs",
-        reason: "the CUDA driver has no cuDeviceGetLuid".into(),
-    })?;
-    let mut bytes: [std::ffi::c_char; 8] = [0; 8];
-    let mut mask = 0;
-    // SAFETY: an 8-byte buffer and a valid out-pointer, as documented.
-    unsafe { get(bytes.as_mut_ptr(), &raw mut mask, device.raw()) }.check("cuDeviceGetLuid")?;
-    Ok(u64::from_le_bytes(bytes.map(|byte| byte.to_ne_bytes()[0])))
 }
 
 /// A Direct3D 11 texture registered with one CUDA context, unregistered
