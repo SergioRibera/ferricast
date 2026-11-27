@@ -16,6 +16,8 @@
 //! - [`encode`]: NVENC sessions.
 //! - `interop` (Linux): zero-copy import of DMA-BUFs (screen capture) into
 //!   CUDA through EGL, lending CUDA arrays NVENC encodes from.
+//! - `d3d11` (Windows): zero-copy import of Direct3D 11 textures (screen
+//!   capture) into CUDA arrays the kernels read.
 //! - [`kernels`]: GPU image kernels (scale, crop, rotate, letterbox,
 //!   RGB → NV12, P016 → NV12) from committed PTX, for pictures that do not
 //!   match the encoder.
@@ -43,6 +45,8 @@
 #![warn(missing_docs, unreachable_pub)]
 
 pub mod cuda;
+#[cfg(target_os = "windows")]
+pub mod d3d11;
 pub mod decode;
 pub mod encode;
 pub mod error;
