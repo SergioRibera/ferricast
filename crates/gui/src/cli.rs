@@ -21,10 +21,11 @@ use clap::{Parser, Subcommand, ValueEnum};
     name = "ferricast-gui",
     version,
     about = "Ferricast — desktop window + D-Bus daemon",
-    long_about = "Without arguments, opens the desktop window and publishes the \
+    long_about = "Without arguments, opens the desktop window and, on Linux, publishes the \
                   ferricast D-Bus service (rs.sergioribera.ferricast on the session bus). \
-                  Use --background for a headless daemon, or one of the subcommands \
-                  to act as a client of a running daemon."
+                  Use --background for a headless daemon, `discover` and `cast` to cast \
+                  from this process (every platform), or the other subcommands to act as \
+                  a client of a running daemon (Linux)."
 )]
 #[expect(clippy::struct_excessive_bools, reason = "independent clap flags")]
 pub struct Cli {
