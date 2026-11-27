@@ -20,7 +20,7 @@ use ferricast_capture::NativeAudioCapture;
 use ferricast_core::{
     AdaptiveBitrateState, AudioCapture, AudioCaptureConfig, AudioCodec, AudioEncoder,
     AudioEncoderConfig, AudioFrame, AudioSource, AudioStreamConfig, CaptureConfig, CaptureSource,
-    CapturedFrame, CastSession, ConnectOutcome, Device, EncodedFrame, EncoderConfig,
+    CapturedFrame, CastSession, ConnectOutcome, Damage, Device, EncodedFrame, EncoderConfig,
     FerricastError, GpuId, GpuPreference, PairingChallenge, PairingResponse, Result, ScreenCapture,
     StreamConfig, VideoEncoder,
 };
@@ -593,6 +593,9 @@ impl FramePacer {
             Err(_) => match self.last.as_mut() {
                 Some(stored) => {
                     bump_timestamp(stored, self.period_us);
+                    // The same picture again: nothing changed since the
+                    // frame before it.
+                    stored.set_damage(Damage::Unchanged);
                     Ok(stored.clone())
                 }
                 None => capture.next_frame().await,
@@ -1624,6 +1627,18 @@ mod tests {
             event_rx.try_recv(),
             Ok(ManagerEvent::StreamWarning { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn an_idle_capture_repeats_its_last_frame_as_unchanged() {
+        let seed = FakeCapture::new(&[(4, 4)]).next_frame().await.unwrap();
+        let mut idle = FakeCapture::new(&[(4, 4)]).with_first_frame_delay(Duration::from_secs(5));
+        let mut pacer = FramePacer::new(seed, 30);
+        let first = pacer.next(&mut idle).await.unwrap();
+        assert_eq!(first.damage(), &Damage::Full);
+        let repeat = pacer.next(&mut idle).await.unwrap();
+        assert_eq!(repeat.damage(), &Damage::Unchanged);
+        assert!(repeat.timestamp_us() > first.timestamp_us());
     }
 
     #[test]

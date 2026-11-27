@@ -482,6 +482,7 @@ impl Session {
                 timestamp_us: pts_us,
                 colour: Some(layout.colour),
                 hdr: layout.hdr,
+                damage: ferricast_core::Damage::Full,
             });
         }
         let mut picture = nv12::deliver(
@@ -530,6 +531,7 @@ impl Session {
                 colour: Some(layout.colour),
                 hdr: layout.hdr,
                 surface,
+                damage: ferricast_core::Damage::Full,
             }));
             self.decoded = true;
         }

@@ -437,6 +437,7 @@ impl Session {
                     colour: Some(colour),
                     hdr,
                     surface: Arc::new(texture),
+                    damage: ferricast_core::Damage::Full,
                 };
                 if self.memory == FrameMemory::Native {
                     self.ready.push_back(CapturedFrame::Native(frame));
@@ -486,6 +487,7 @@ impl Session {
                 timestamp_us,
                 colour: Some(colour),
                 hdr,
+                damage: ferricast_core::Damage::Full,
             });
         }
         let (data, stride) = if format == PixelFormat::P010 {

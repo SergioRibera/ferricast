@@ -253,6 +253,7 @@ mod tests {
             format,
             data: Bytes::from(vec![fill; (stride * h) as usize]),
             timestamp_us: 0,
+            damage: ferricast_core::Damage::Full,
         }
     }
 
@@ -329,6 +330,7 @@ mod tests {
             format: PixelFormat::Bgra,
             data: Bytes::from(data),
             timestamp_us: 0,
+            damage: ferricast_core::Damage::Full,
         };
         let (y, _) = convert(&raw).unwrap();
         assert!(y.iter().all(|&v| (233..=237).contains(&v)), "{y:?}");

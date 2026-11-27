@@ -410,6 +410,7 @@ mod tests {
             data: Bytes::from(vec![tag]),
             timestamp_us: u64::from(tag),
             colour: None,
+            damage: ferricast_core::Damage::Full,
         })
     }
 

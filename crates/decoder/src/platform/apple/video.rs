@@ -448,6 +448,7 @@ impl VtDecoder {
                 colour: Some(colour),
                 hdr,
                 surface: Arc::new(buffer),
+                damage: ferricast_core::Damage::Full,
             }));
         }
         let (width, height) = (buffer.width() as usize, buffer.height() as usize);
@@ -467,6 +468,7 @@ impl VtDecoder {
                     timestamp_us,
                     colour: Some(colour),
                     hdr,
+                    damage: ferricast_core::Damage::Full,
                 })
             }
             (PixelFormat::P010, requested @ (PixelFormat::Bgra | PixelFormat::Rgba)) => {

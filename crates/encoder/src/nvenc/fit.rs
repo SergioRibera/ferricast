@@ -606,6 +606,7 @@ mod tests {
             timestamp_us: 0,
             colour: None,
             hdr: None,
+            damage: ferricast_core::Damage::Full,
         }
     }
 
@@ -780,6 +781,7 @@ mod tests {
             timestamp_us: 0,
             colour: None,
             hdr: None,
+            damage: ferricast_core::Damage::Full,
         };
         let format = OutputFormat::Nv12(YuvColour::default());
         let (gpu, _) = gpu_fit(&context, &raw, format, FrameSize::new(width, height), 1);

@@ -129,6 +129,7 @@ fn encode_fps<E: VideoEncoder + Default>(codec: Codec, format: PixelFormat) {
                 timestamp_us: 0,
                 colour: None,
                 hdr: None,
+                damage: ferricast::Damage::Full,
             })
         })
         .collect();

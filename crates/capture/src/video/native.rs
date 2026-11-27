@@ -57,6 +57,7 @@ pub(crate) fn d3d11(meta: &FrameMeta, buffer: NativeBuffer) -> Result<NativeFram
         colour: None,
         hdr: None,
         surface: Arc::new(surface),
+        damage: area.damage(meta),
     })
 }
 
@@ -91,5 +92,6 @@ pub(crate) fn io_surface(meta: &FrameMeta, buffer: NativeBuffer) -> Result<Nativ
         colour: surface.colour(),
         hdr: surface.hdr(),
         surface: Arc::new(surface),
+        damage: super::frames::buffer_damage(meta),
     })
 }

@@ -235,6 +235,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             format: PixelFormat::Bgra,
             data: pattern(n),
             timestamp_us: now,
+            damage: ferricast_core::Damage::Full,
         });
         let packet = encoder.encode(frame)?;
         session.send_frame(&packet).await?;

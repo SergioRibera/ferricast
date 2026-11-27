@@ -303,6 +303,7 @@ impl<C: NvdecCodec> NvdecDecoder<C> {
                         colour: Some(colour),
                         hdr,
                         surface: Arc::new(surface),
+                        damage: ferricast_core::Damage::Full,
                     }));
                 }
             }

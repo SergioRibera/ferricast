@@ -957,6 +957,7 @@ impl VtEncoder {
             data: Bytes::from(black),
             timestamp_us: 0,
             colour: None,
+            damage: ferricast_core::Damage::Full,
         };
         let view = FrameView::new(&raw, width, height)
             .map_err(CodecError::from_backend(BACKEND, Operation::Headers))?;

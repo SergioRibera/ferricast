@@ -305,6 +305,7 @@ mod tests {
             format,
             data: Bytes::from(vec![0u8; len]),
             timestamp_us: 0,
+            damage: ferricast_core::Damage::Full,
         }
     }
 
@@ -353,6 +354,7 @@ mod tests {
             format: PixelFormat::Bgra,
             data: Bytes::from(data),
             timestamp_us: 0,
+            damage: ferricast_core::Damage::Full,
         };
         let v = FrameView::new(&f, 2, 3).unwrap();
         let mut scratch = Vec::new();

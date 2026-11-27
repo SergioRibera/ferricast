@@ -363,6 +363,7 @@ impl Loop {
                 format: PixelFormat::Bgra,
                 data: pattern(n),
                 timestamp_us: now,
+                damage: ferricast::Damage::Full,
             });
             let packet = encoder.encode(frame).unwrap();
             self.session.send_frame(&packet).await.unwrap();

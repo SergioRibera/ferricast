@@ -227,6 +227,7 @@ fn dma_buf_round_trip<E: VideoEncoder + Default, D: VideoDecoder + Default>(
             // GLES finished writing (glFinish) before the frame is built.
             sync: FrameSync::Ready,
             orientation: Orientation::IDENTITY,
+            damage: ferricast::Damage::Full,
         };
         let packet = encoder
             .encode(CapturedFrame::Gpu(frame))
@@ -323,6 +324,7 @@ fn nv12_source(name: &str) -> Option<(Vec<RawFrame>, Vec<EncodedFrame>)> {
             timestamp_us: index as u64 * 33_333,
             colour: None,
             hdr: None,
+            damage: ferricast::Damage::Full,
         };
         packets.push(encoder.encode(CapturedFrame::Cpu(raw.clone())).unwrap());
         sources.push(raw);
@@ -485,6 +487,7 @@ fn nvenc_encodes_ten_bit_hdr10_hevc() {
                 timestamp_us: index as u64 * 33_333,
                 colour: Some(colour),
                 hdr: Some(hdr),
+                damage: ferricast::Damage::Full,
             };
             encoder.encode(CapturedFrame::Cpu(raw)).unwrap()
         })
@@ -588,6 +591,7 @@ fn a_zero_copy_failure_falls_back_for_that_frame_only() {
         producer: None,
         sync: FrameSync::Implicit,
         orientation: Orientation::IDENTITY,
+        damage: ferricast::Damage::Full,
     };
     encoder.encode(CapturedFrame::Gpu(not_importable)).unwrap();
     assert_eq!(readbacks.load(Ordering::SeqCst), 1, "{name}: read back");
@@ -620,6 +624,7 @@ fn a_zero_copy_failure_falls_back_for_that_frame_only() {
         producer: Some(DrmDevice::from_dev(gpu.node.dev())),
         sync: FrameSync::Ready,
         orientation: Orientation::IDENTITY,
+        damage: ferricast::Damage::Full,
     };
     encoder.encode(CapturedFrame::Gpu(importable)).unwrap();
     assert_eq!(
@@ -676,6 +681,7 @@ fn odd_sized_frames_go_zero_copy_and_refused_buffers_stay_read_back() {
         producer: Some(DrmDevice::from_dev(gpu.node.dev())),
         sync: FrameSync::Ready,
         orientation: Orientation::IDENTITY,
+        damage: ferricast::Damage::Full,
     };
     let packet = encoder.encode(CapturedFrame::Gpu(odd)).unwrap();
     assert!(packet.is_keyframe, "{name}: encoded zero-copy");
@@ -702,6 +708,7 @@ fn odd_sized_frames_go_zero_copy_and_refused_buffers_stay_read_back() {
             producer: None,
             sync: FrameSync::Implicit,
             orientation: Orientation::IDENTITY,
+            damage: ferricast::Damage::Full,
         };
         encoder.encode(CapturedFrame::Gpu(refused)).unwrap();
     }
@@ -854,6 +861,7 @@ fn gpu_fit_round_trip(
             producer: Some(DrmDevice::from_dev(gpu.node.dev())),
             sync: FrameSync::Ready,
             orientation,
+            damage: ferricast::Damage::Full,
         };
         packets.push(
             encoder
@@ -877,6 +885,7 @@ fn gpu_fit_round_trip(
                 timestamp_us: 0,
                 colour: None,
                 hdr: None,
+                damage: ferricast::Damage::Full,
             }
             .oriented(orientation)
             .unwrap();
@@ -977,6 +986,7 @@ fn nvdec_p010_pictures(name: &str) -> Option<(Vec<Vec<u8>>, Vec<CapturedFrame>)>
                     timestamp_us: index as u64 * 33_333,
                     colour: Some(ColourDescription::BT709_LIMITED),
                     hdr: None,
+                    damage: ferricast::Damage::Full,
                 }))
                 .unwrap()
         })
@@ -1147,6 +1157,7 @@ fn gpu_fit_throughput() {
                 producer: gpu_path.then(|| DrmDevice::from_dev(gpu.node.dev())),
                 sync: FrameSync::Ready,
                 orientation: Orientation::IDENTITY,
+                damage: ferricast::Damage::Full,
             }
         };
         for index in 0..10 {

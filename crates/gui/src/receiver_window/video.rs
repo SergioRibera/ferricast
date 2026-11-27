@@ -371,6 +371,7 @@ mod tests {
             data: Bytes::from_static(&[235, 235, 235, 235, 128, 128]),
             timestamp_us: 7,
             colour,
+            damage: ferricast::Damage::Full,
         }
     }
 

@@ -48,6 +48,7 @@ impl VideoDecoder for PassVideo {
             data: Bytes::new(),
             timestamp_us: frame.timestamp_us,
             colour: None,
+            damage: ferricast_core::Damage::Full,
         })))
     }
     fn flush(&mut self) -> ferricast_core::CodecResult<Vec<CapturedFrame>> {

@@ -4,11 +4,13 @@ use bytes::Bytes;
 
 use crate::colour::{ColourDescription, HdrMetadata};
 
+mod damage;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod dmabuf;
 mod native;
 mod orientation;
 
+pub use damage::{Damage, DamageRect};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use dmabuf::{
     DmaBufFd, DmaBufId, DmaBufImporter, DmaBufPlane, DrmDevice, FrameSync, GpuFrame, SyncWait,
@@ -87,6 +89,9 @@ pub struct RawFrame {
     pub colour: Option<ColourDescription>,
     /// The static HDR metadata the picture carries, when it has any.
     pub hdr: Option<HdrMetadata>,
+    /// What changed since the previous frame of the source, in this
+    /// picture's pixels; [`Damage::Full`] when unknown.
+    pub damage: Damage,
 }
 
 /// Holds a producer's buffer out of its pool while a consumer may
@@ -171,6 +176,29 @@ impl CapturedFrame {
             #[cfg(any(target_os = "linux", target_os = "android"))]
             CapturedFrame::Gpu(g) => g.timestamp_us = timestamp_us,
             CapturedFrame::Native(n) => n.timestamp_us = timestamp_us,
+        }
+    }
+
+    /// What changed since the previous frame of the source, in the
+    /// frame's own pixels (a GPU frame's are its buffer's, before its
+    /// orientation).
+    #[must_use]
+    pub fn damage(&self) -> &Damage {
+        match self {
+            CapturedFrame::Cpu(r) => &r.damage,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            CapturedFrame::Gpu(g) => &g.damage,
+            CapturedFrame::Native(n) => &n.damage,
+        }
+    }
+
+    /// Replaces the frame's damage (a repeated frame: [`Damage::Unchanged`]).
+    pub fn set_damage(&mut self, damage: Damage) {
+        match self {
+            CapturedFrame::Cpu(r) => r.damage = damage,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            CapturedFrame::Gpu(g) => g.damage = damage,
+            CapturedFrame::Native(n) => n.damage = damage,
         }
     }
 

@@ -203,6 +203,7 @@ pub(crate) fn deliver_p010(
         timestamp_us,
         colour: Some(colour),
         hdr: None,
+        damage: ferricast_core::Damage::Full,
     })
 }
 
@@ -245,6 +246,7 @@ pub(crate) fn deliver(
         data,
         timestamp_us,
         colour,
+        damage: ferricast_core::Damage::Full,
     })
 }
 
@@ -346,6 +348,7 @@ impl WidePicture<'_> {
                 timestamp_us,
                 colour: Some(colour),
                 hdr: None,
+                damage: ferricast_core::Damage::Full,
             });
         }
         let (data, stride) = self.pack(self.depth - 8, 1)?;

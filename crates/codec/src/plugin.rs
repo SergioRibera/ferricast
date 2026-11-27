@@ -839,6 +839,7 @@ mod tests {
             data: bytes::Bytes::from_static(&[0; 16]),
             timestamp_us,
             colour: None,
+            damage: ferricast_core::Damage::Full,
         })
     }
 

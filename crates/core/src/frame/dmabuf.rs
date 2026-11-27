@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use super::{BufferLease, FrameError, Orientation, PixelFormat, RawFrame};
+use super::{BufferLease, Damage, FrameError, Orientation, PixelFormat, RawFrame};
 use crate::error::Result;
 
 mod syncobj;
@@ -141,6 +141,10 @@ pub struct GpuFrame {
     /// DMA-BUF itself must apply it or go through [`GpuFrame::into_cpu`],
     /// which does.
     pub orientation: Orientation,
+    /// What changed since the previous frame of the source, in the
+    /// buffer's pixels (before `orientation`); [`Damage::Full`] when
+    /// unknown. [`GpuFrame::into_cpu`] turns it with the picture.
+    pub damage: Damage,
 }
 
 impl std::fmt::Debug for GpuFrame {
@@ -157,6 +161,7 @@ impl std::fmt::Debug for GpuFrame {
             .field("producer", &self.producer)
             .field("sync", &self.sync)
             .field("orientation", &self.orientation)
+            .field("damage", &self.damage)
             .finish()
     }
 }
@@ -198,6 +203,7 @@ impl GpuFrame {
             format: self.format,
             data: bytes,
             timestamp_us: self.timestamp_us,
+            damage: self.damage.clone(),
         })
         .and_then(|raw| raw.oriented(self.orientation))
     }
@@ -388,6 +394,7 @@ mod tests {
             producer: None,
             sync: FrameSync::Implicit,
             orientation: Orientation::IDENTITY,
+            damage: crate::Damage::Full,
         });
         let raw = frame.into_cpu().expect("readback");
         assert_eq!(raw.stride, width * 4);
@@ -421,6 +428,7 @@ mod tests {
             producer: None,
             sync: FrameSync::Ready,
             orientation: quarter_turn,
+            damage: crate::Damage::Full,
         });
         assert_eq!((frame.width(), frame.height()), (height, width));
         let raw = frame.into_cpu().expect("readback");
@@ -478,6 +486,7 @@ mod tests {
             producer: None,
             sync: FrameSync::Ready,
             orientation: Orientation::IDENTITY,
+            damage: crate::Damage::Full,
         }
     }
 

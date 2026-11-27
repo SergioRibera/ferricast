@@ -616,7 +616,17 @@ with their orientation; the CUDA device follows the GPU preference.
   last clone drops); an `IoSurfaceFrame` becomes `apple::PixelBuffer::leased`.
   DXGI's rotated outputs are read back and turned on the CPU. CPU frames
   are cropped to `FrameMeta::content_rect`. Timestamps stay `wall_us`.
-  Damage is not carried: no ferricast frame type has it.
+- Damage: every frame type carries `damage: Damage` (`Full` = unknown,
+  `Rects` in the frame's own pixels, `Unchanged`). The capture adapter
+  fills it from `FrameMeta::damage` on every platform (`repeat` frames
+  are `Unchanged`), cropped to the content rectangle for CPU and D3D11
+  frames, in buffer pixels for DMA-BUF frames (before their
+  orientation); `RawFrame::oriented` and the readbacks turn it with
+  the picture. The stream's pacer marks the frames it repeats while
+  capture is idle `Unchanged`. No encoder takes it: NVENC, Media
+  Foundation, VideoToolbox, x264 and VA-API have no damage or
+  skip-region input (Media Foundation's ROI and NVENC's QP delta maps
+  are quality maps, not damage), so it stays information for now.
 - Monitor ids: the connector, unless two listed monitors share one
   (Wine reports `Internal-1` for all), then the plugin id.
 - Media Foundation: textures in the session's input format go in as

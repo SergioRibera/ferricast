@@ -775,6 +775,7 @@ async fn mirror_until_dropped(
                         .as_micros(),
                 )
                 .unwrap(),
+                damage: ferricast::Damage::Full,
             });
             let packet = encoder.encode(frame).unwrap();
             if session.send_frame(&packet).await.is_err() || !session.is_alive() {

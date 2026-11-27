@@ -154,18 +154,7 @@ impl Orientation {
     /// source's.
     fn inverse(self, width: u32, height: u32) -> Inverse {
         let m = self.matrix();
-        let (w, h) = (i64::from(width) - 1, i64::from(height) - 1);
-        // Forward: X = M x + t, t putting the oriented picture's top-left
-        // corner at the origin.
-        let corners = [(0, 0), (w, 0), (0, h), (w, h)];
-        let min_of = |row: [i64; 2]| {
-            corners
-                .iter()
-                .map(|&(x, y)| row[0] * x + row[1] * y)
-                .min()
-                .unwrap_or(0)
-        };
-        let t = [-min_of(m[0]), -min_of(m[1])];
+        let t = self.translation(width, height);
         // M is orthogonal: x = Mᵀ (X - t).
         Inverse {
             xx: m[0][0],
@@ -175,6 +164,38 @@ impl Orientation {
             yy: m[1][1],
             y0: -(m[0][1] * t[0] + m[1][1] * t[1]),
         }
+    }
+
+    /// `t` of the forward map `X = M x + t` of a `width` × `height`
+    /// source, which puts the oriented picture's top-left corner at the
+    /// origin.
+    fn translation(self, width: u32, height: u32) -> [i64; 2] {
+        let m = self.matrix();
+        let (w, h) = (i64::from(width) - 1, i64::from(height) - 1);
+        let corners = [(0, 0), (w, 0), (0, h), (w, h)];
+        let min_of = |row: [i64; 2]| {
+            corners
+                .iter()
+                .map(|&(x, y)| row[0] * x + row[1] * y)
+                .min()
+                .unwrap_or(0)
+        };
+        [-min_of(m[0]), -min_of(m[1])]
+    }
+
+    /// Where pixel (`x`, `y`) of a `width` × `height` source lands once
+    /// the picture is oriented.
+    pub(crate) fn map_point(self, width: u32, height: u32, x: u32, y: u32) -> (u32, u32) {
+        let m = self.matrix();
+        let t = self.translation(width, height);
+        let (x, y) = (i64::from(x), i64::from(y));
+        // A source pixel lands inside the oriented picture, so this
+        // neither goes negative nor past `u32`.
+        let clamp = |value: i64| u32::try_from(value.max(0)).unwrap_or(u32::MAX);
+        (
+            clamp(m[0][0] * x + m[0][1] * y + t[0]),
+            clamp(m[1][0] * x + m[1][1] * y + t[1]),
+        )
     }
 }
 
@@ -226,6 +247,7 @@ impl RawFrame {
             height: out_height,
             stride: out_width * 4,
             data: Bytes::from(out),
+            damage: self.damage.oriented(orientation, self.width, self.height),
             ..self
         })
     }
@@ -259,6 +281,7 @@ mod tests {
             timestamp_us: 7,
             colour: None,
             hdr: None,
+            damage: crate::Damage::Full,
         }
     }
 

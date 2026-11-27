@@ -57,9 +57,9 @@ pub use discovery::{Discovery, MdnsDiscovery};
 pub use encoder::{AudioEncoder, AudioEncoderConfig, EncoderConfig, VideoEncoder};
 pub use error::{FerricastError, Result};
 pub use frame::{
-    AacChannelConfig, AudioCodec, AudioFrame, BitDepth, BufferLease, CapturedFrame, EncodedFrame,
-    FrameError, NativeFrame, NativeSurface, Orientation, PixelFormat, RawFrame, Rotation,
-    SourceAudioFormat, SurfaceKind, SurfacePixels,
+    AacChannelConfig, AudioCodec, AudioFrame, BitDepth, BufferLease, CapturedFrame, Damage,
+    DamageRect, EncodedFrame, FrameError, NativeFrame, NativeSurface, Orientation, PixelFormat,
+    RawFrame, Rotation, SourceAudioFormat, SurfaceKind, SurfacePixels,
 };
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use frame::{
