@@ -123,7 +123,6 @@ pub struct PixelBuffer {
     format: BiPlanarFormat,
     /// What the producer lends with the buffer (a capture pool slot),
     /// held until the last clone of the frame drops.
-    #[expect(dead_code, reason = "held for its drop only")]
     lease: Option<BufferLease>,
 }
 
