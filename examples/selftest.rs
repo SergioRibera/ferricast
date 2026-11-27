@@ -12,7 +12,9 @@
 //! Per run it reports the backend that opened, the capture's frame
 //! memory (GPU surfaces or CPU frames), frames captured and encoded per
 //! second, the encode time, how many GPU frames had to be read back to
-//! the CPU (0 = zero-copy) and the first error. Frames come as the screen
+//! the CPU (0 = zero-copy), the GPU the capture and the encoder ran on
+//! (the DXGI adapters are listed first), what the capture reported as
+//! changed (damage) and the first error. Frames come as the screen
 //! changes (Windows.Graphics.Capture and Wayland capture are
 //! damage-driven): keep something moving on every monitor for meaningful
 //! rates.
@@ -30,8 +32,8 @@ use ferricast::capture::{NativeAudioCapture, NativeCapture, auto_enumerator};
 use ferricast::encoder::h264::H264Encoder;
 use ferricast::{
     AccelerationPolicy, AudioCapture, AudioCaptureConfig, AudioMuteHandle, AudioSource, AutoSelect,
-    BackendId, BackendSelection, CaptureConfig, CaptureSource, CapturedFrame, EncoderConfig,
-    MonitorInfo, RuntimeFallback, ScreenCapture, VideoEncoder,
+    BackendId, BackendSelection, CaptureConfig, CaptureSource, CapturedFrame, Damage,
+    EncoderConfig, GpuId, Gpus, MonitorInfo, RuntimeFallback, ScreenCapture, VideoEncoder,
 };
 
 /// One encoder configuration the test runs.
@@ -126,6 +128,44 @@ struct Run {
     elapsed: Duration,
     /// Largest distance of a frame's timestamp from the wall clock.
     worst_skew_ms: u64,
+    /// The GPU the first captured surface lives on.
+    capture_gpu: Option<GpuId>,
+    /// The GPU the encoder reported at the end.
+    encoder_gpu: Option<GpuId>,
+    /// Frames whose damage was unknown / the whole picture.
+    damage_full: u32,
+    /// Frames with damage rectangles, and the share of the picture they
+    /// covered, summed.
+    damage_partial: u32,
+    damage_share: f64,
+    /// Frames the capture reported unchanged.
+    damage_unchanged: u32,
+}
+
+impl Run {
+    fn count_damage(&mut self, frame: &CapturedFrame) {
+        let all = f64::from(frame.width()) * f64::from(frame.height());
+        match frame.damage() {
+            Damage::Full => self.damage_full += 1,
+            Damage::Unchanged => self.damage_unchanged += 1,
+            damage @ Damage::Rects(_) => {
+                self.damage_partial += 1;
+                self.damage_share +=
+                    damage.changed_pixels(frame.width(), frame.height()) as f64 / all.max(1.0);
+            }
+        }
+    }
+}
+
+/// `id` with the name of the listed GPU it names, if any.
+fn gpu_text(id: Option<&GpuId>, gpus: &Gpus) -> String {
+    let Some(id) = id else {
+        return "unknown".to_owned();
+    };
+    match gpus.find(id) {
+        Some(gpu) => format!("{} [{id}]", gpu.label()),
+        None => id.to_string(),
+    }
 }
 
 fn args() -> (u64, u64) {
@@ -145,6 +185,41 @@ fn args() -> (u64, u64) {
 
 fn even(value: u32) -> u32 {
     (value & !1).max(16)
+}
+
+/// The GPU a captured surface lives on.
+fn native_gpu(frame: &CapturedFrame) -> Option<GpuId> {
+    if let CapturedFrame::Native(native) = frame {
+        native.surface.producer()
+    } else {
+        None
+    }
+}
+
+/// The encoder `mode` runs (`None` for capture only), told the capture's
+/// GPU.
+fn open_encoder(
+    mode: Mode,
+    (width, height): (u32, u32),
+    source_gpu: Option<GpuId>,
+) -> Result<Option<H264Encoder>, String> {
+    let Some(backend) = mode.selection() else {
+        return Ok(None);
+    };
+    let mut encoder = H264Encoder::default();
+    let config = EncoderConfig {
+        width,
+        height,
+        fps: 60,
+        bitrate_kbps: 8000,
+        backend,
+        source_gpu,
+        ..EncoderConfig::default()
+    };
+    encoder
+        .configure(&config)
+        .map_err(|e| format!("encoder: {e}"))?;
+    Ok(Some(encoder))
 }
 
 async fn run(monitor: &MonitorInfo, mode: Mode, seconds: u64) -> Run {
@@ -167,33 +242,42 @@ async fn run(monitor: &MonitorInfo, mode: Mode, seconds: u64) -> Run {
         even(u32::try_from(height).unwrap_or(1080)),
     );
     result.size = (width, height);
-    let mut encoder = None;
-    if let Some(backend) = mode.selection() {
-        let mut opened = H264Encoder::default();
-        let encoder_config = EncoderConfig {
-            width,
-            height,
-            fps: 60,
-            bitrate_kbps: 8000,
-            backend,
-            ..EncoderConfig::default()
+    // The first frame tells the capture's GPU, which the encoder is then
+    // told about, as a stream does (`EncoderConfig::source_gpu`).
+    let first =
+        match tokio::time::timeout(Duration::from_secs(seconds.max(1)), capture.next_frame()).await
+        {
+            Ok(Ok(frame)) => Some(frame),
+            Ok(Err(e)) => {
+                result.first_error = Some(format!("capture: {e}"));
+                None
+            }
+            Err(_) => None,
         };
-        if let Err(e) = opened.configure(&encoder_config) {
-            result.first_error = Some(format!("encoder: {e}"));
+    result.capture_gpu = first.as_ref().and_then(native_gpu);
+    let mut encoder = match open_encoder(mode, (width, height), result.capture_gpu.clone()) {
+        Ok(encoder) => encoder,
+        Err(error) => {
+            result.first_error = Some(error);
             let _ = capture.stop().await;
             return result;
         }
-        result.backend = opened
-            .backend()
-            .map(|(backend, acceleration)| format!("{} ({acceleration})", backend.name()));
-        encoder = Some(opened);
-    }
+    };
+    result.backend = encoder
+        .as_ref()
+        .and_then(H264Encoder::backend)
+        .map(|(backend, acceleration)| format!("{} ({acceleration})", backend.name()));
     let readbacks_before = readbacks();
     let start = Instant::now();
     let deadline = start + Duration::from_secs(seconds);
+    let mut first = first;
     while Instant::now() < deadline {
         let left = deadline.saturating_duration_since(Instant::now());
-        let frame = match tokio::time::timeout(left, capture.next_frame()).await {
+        let next = match first.take() {
+            Some(frame) => Ok(Ok(frame)),
+            None => tokio::time::timeout(left, capture.next_frame()).await,
+        };
+        let frame = match next {
             Ok(Ok(frame)) => frame,
             Ok(Err(e)) => {
                 result.first_error.get_or_insert(format!("capture: {e}"));
@@ -203,6 +287,7 @@ async fn run(monitor: &MonitorInfo, mode: Mode, seconds: u64) -> Run {
             Err(_) => break,
         };
         result.captured += 1;
+        result.count_damage(&frame);
         if matches!(frame, CapturedFrame::Cpu(_)) {
             result.cpu += 1;
         } else {
@@ -229,6 +314,7 @@ async fn run(monitor: &MonitorInfo, mode: Mode, seconds: u64) -> Run {
         result.encode_time += before.elapsed();
     }
     result.elapsed = start.elapsed();
+    result.encoder_gpu = encoder.as_ref().and_then(VideoEncoder::gpu);
     result.readbacks = readbacks()
         .zip(readbacks_before)
         .map(|(after, before)| after - before);
@@ -240,7 +326,7 @@ async fn run(monitor: &MonitorInfo, mode: Mode, seconds: u64) -> Run {
     result
 }
 
-fn describe(run: &Run, mode: Mode, report: &mut String) {
+fn describe(run: &Run, mode: Mode, gpus: &Gpus, report: &mut String) {
     let capture_only = matches!(mode, Mode::CaptureOnly);
     let secs = run.elapsed.as_secs_f64().max(0.001);
     let _ = writeln!(
@@ -288,6 +374,27 @@ fn describe(run: &Run, mode: Mode, report: &mut String) {
             run.cpu,
             run.readbacks
                 .map_or_else(|| "n/a".to_owned(), |count| count.to_string())
+        );
+        let _ = writeln!(
+            report,
+            "  capture GPU: {}{}",
+            gpu_text(run.capture_gpu.as_ref(), gpus),
+            if capture_only {
+                String::new()
+            } else {
+                format!(
+                    "; encoder GPU: {}",
+                    gpu_text(run.encoder_gpu.as_ref(), gpus)
+                )
+            }
+        );
+        let _ = writeln!(
+            report,
+            "  damage: {} full, {} partial ({:.1}% of the picture on average), {} unchanged",
+            run.damage_full,
+            run.damage_partial,
+            100.0 * run.damage_share / f64::from(run.damage_partial.max(1)),
+            run.damage_unchanged
         );
         let _ = writeln!(
             report,
@@ -402,6 +509,35 @@ fn log_file() -> Option<std::fs::File> {
     std::fs::File::create("ferricast_win_selftest.log").ok()
 }
 
+/// The GPU list the report starts with.
+fn list_gpus(gpus: &Gpus, report: &mut String) {
+    let _ = writeln!(
+        report,
+        "\n== GPUs ({}) ==",
+        if cfg!(target_os = "windows") {
+            "DXGI adapters"
+        } else {
+            "render nodes"
+        }
+    );
+    if gpus.as_slice().is_empty() {
+        let _ = writeln!(report, "  none listed");
+    }
+    for gpu in gpus.as_slice() {
+        let _ = writeln!(
+            report,
+            "  {}  {}  vendor {} ({:#06x})",
+            gpu.render_node,
+            gpu.label(),
+            gpu.vendor,
+            gpu.vendor.0
+        );
+    }
+    if let Ok(preference) = std::env::var(ferricast::GPU_ENV_VAR) {
+        let _ = writeln!(report, "  {}={preference}", ferricast::GPU_ENV_VAR);
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let (seconds, audio_seconds) = args();
@@ -435,6 +571,8 @@ async fn main() {
             availability(&backend.availability)
         );
     }
+    let gpus = Gpus::scan();
+    list_gpus(&gpus, &mut report);
     let monitors = match auto_enumerator().list_monitors().await {
         Ok(monitors) => monitors,
         Err(e) => {
@@ -467,7 +605,7 @@ async fn main() {
                 mode.label()
             );
             let measured = run(monitor, mode, seconds).await;
-            describe(&measured, mode, &mut section);
+            describe(&measured, mode, &gpus, &mut section);
             print!("{section}");
             let _ = std::io::stdout().flush();
             report.push_str(&section);
