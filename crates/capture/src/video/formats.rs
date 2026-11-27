@@ -277,7 +277,11 @@ mod tests {
                 .iter()
                 .all(|choice| choice.memory == BufferMemory::Cpu)
         );
-        assert!(request.tiers[0].allows_copy.contains(&CopyStage::ShmTransport));
+        assert!(
+            request.tiers[0]
+                .allows_copy
+                .contains(&CopyStage::ShmTransport)
+        );
     }
 
     #[test]
