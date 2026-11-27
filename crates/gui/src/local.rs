@@ -7,15 +7,30 @@ use std::io::BufRead as _;
 use std::time::{Duration, Instant};
 
 use ferricast::prelude::*;
-use ferricast::{PairingChallenge, PairingResponse};
+use ferricast::{GpuPreference, PairingChallenge, PairingResponse};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+/// The global options `discover` and `cast` take: the ports protocol
+/// servers bind (for a firewall rule) and the encoders' GPU.
+#[derive(Debug, Default)]
+pub struct SenderOptions {
+    pub port_range: Option<(u16, u16)>,
+    pub gpu: Option<GpuPreference>,
+}
+
 /// A manager with the cast senders this build has, and its events.
-fn sender_manager() -> (StreamManager, mpsc::Receiver<ManagerEvent>) {
+fn sender_manager(options: &SenderOptions) -> (StreamManager, mpsc::Receiver<ManagerEvent>) {
     // Chromecast's TLS; another provider already installed is fine.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let builder = StreamManager::builder();
+    let mut builder = StreamManager::builder();
+    if let Some((first, last)) = options.port_range {
+        println!("# protocol servers bind ports {first}-{last}");
+        builder = builder.with_port_range(first, last);
+    }
+    if let Some(gpu) = options.gpu.clone() {
+        builder = builder.with_gpu(gpu);
+    }
     #[cfg(feature = "chromecast")]
     let builder = builder.with_chromecast();
     #[cfg(feature = "airplay")]
@@ -44,8 +59,8 @@ fn names(device: &Device, wanted: &str) -> bool {
 }
 
 /// Lists the receivers found on the LAN within `seconds`.
-pub async fn discover(seconds: u64) -> anyhow::Result<()> {
-    let (manager, _events) = sender_manager();
+pub async fn discover(options: &SenderOptions, seconds: u64) -> anyhow::Result<()> {
+    let (manager, _events) = sender_manager(options);
     manager.start_discovery().await?;
     println!("# looking for receivers for {seconds} s ...");
     tokio::time::sleep(Duration::from_secs(seconds)).await;
@@ -158,8 +173,8 @@ async fn follow(mut events: mpsc::Receiver<ManagerEvent>, device_id: Uuid) {
 
 /// Casts a monitor (and, with `audio`, the system sound) to a receiver
 /// until Ctrl-C, the receiver stops it, or `seconds` pass.
-pub async fn cast(request: CastRequest) -> anyhow::Result<()> {
-    let (manager, events) = sender_manager();
+pub async fn cast(options: &SenderOptions, request: CastRequest) -> anyhow::Result<()> {
+    let (manager, events) = sender_manager(options);
     manager.start_discovery().await?;
     println!(
         "# looking for {:?} for up to {} s ...",

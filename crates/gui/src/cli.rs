@@ -33,17 +33,18 @@ pub struct Cli {
     #[arg(long)]
     pub background: bool,
 
-    /// First port in the range that protocol servers (HLS, …) may
-    /// bind to. Must be paired with --port-max. When omitted the OS
-    /// assigns an ephemeral port. Use with --port-max to open a
-    /// fixed range in your firewall (NixOS:
-    /// `networking.firewall.allowedTCPPortRanges`, ufw, iptables, …).
-    #[arg(long, requires = "port_max")]
+    /// First port in the range that protocol servers (HLS, Cast
+    /// Streaming, `AirPlay` streams) may bind to. Must be paired with
+    /// --port-max. When omitted the OS assigns an ephemeral port. Use
+    /// with --port-max to open a fixed range in your firewall (NixOS:
+    /// `networking.firewall.allowedTCPPortRanges`, ufw, iptables, the
+    /// Windows firewall, …). Also accepted after `cast`.
+    #[arg(long, global = true, requires = "port_max")]
     pub port_min: Option<u16>,
 
     /// Last port (inclusive) in the range. Must be paired with
     /// --port-min and must be ≥ --port-min.
-    #[arg(long, requires = "port_min")]
+    #[arg(long, global = true, requires = "port_min")]
     pub port_max: Option<u16>,
 
     /// Name this machine shows in `AirPlay` menus.
@@ -72,8 +73,8 @@ pub struct Cli {
     /// `integrated`, `discrete`, or one GPU by render node
     /// (`/dev/dri/renderD129`) or PCI address (`0000:01:00.0`). The
     /// `FERRICAST_GPU` environment variable sets the same when this is
-    /// omitted. See `--list-gpus`.
-    #[arg(long, value_name = "PREFERENCE")]
+    /// omitted. See `--list-gpus`. Also accepted after `cast`.
+    #[arg(long, global = true, value_name = "PREFERENCE")]
     pub gpu: Option<ferricast::GpuPreference>,
 
     /// List this machine's GPUs (render node, PCI address, vendor,
@@ -84,6 +85,24 @@ pub struct Cli {
 
     #[command(subcommand)]
     pub command: Option<Command>,
+}
+
+impl Cli {
+    /// The `(first, last)` range of `--port-min` / `--port-max`, as
+    /// `StreamManagerBuilder::with_port_range` takes it.
+    ///
+    /// # Errors
+    /// When `--port-max` is below `--port-min`.
+    pub fn port_range(&self) -> anyhow::Result<Option<(u16, u16)>> {
+        match (self.port_min, self.port_max) {
+            (Some(min), Some(max)) if max < min => Err(anyhow::anyhow!(
+                "--port-max ({max}) must be ≥ --port-min ({min})"
+            )),
+            (Some(min), Some(max)) => Ok(Some((min, max))),
+            // clap's `requires` lets the two flags come only as a pair.
+            _ => Ok(None),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
@@ -231,5 +250,36 @@ pub fn print_gpus() {
             names(&report.encoders),
             names(&report.decoders),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::{Cli, Command};
+
+    #[test]
+    fn cast_takes_the_port_range_after_the_subcommand() {
+        let cli = Cli::try_parse_from([
+            "ferricast-gui",
+            "cast",
+            "Living room",
+            "--port-min",
+            "50000",
+            "--port-max",
+            "50010",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Some(Command::Cast { .. })));
+        assert_eq!(cli.port_range().unwrap(), Some((50000, 50010)));
+    }
+
+    #[test]
+    fn a_reversed_port_range_is_refused() {
+        let cli =
+            Cli::try_parse_from(["ferricast-gui", "--port-min", "9", "--port-max", "8"]).unwrap();
+        assert!(cli.port_range().is_err());
+        assert!(Cli::try_parse_from(["ferricast-gui", "cast", "tv", "--port-min", "9"]).is_err());
     }
 }

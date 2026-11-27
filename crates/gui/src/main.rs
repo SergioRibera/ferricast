@@ -71,7 +71,7 @@ struct Daemon {
     reason = "the daemon start-up sequence reads top to bottom"
 )]
 async fn start() -> anyhow::Result<Option<Daemon>> {
-    let args = Cli::parse();
+    let mut args = Cli::parse();
 
     if args.list_gpus {
         cli::print_gpus();
@@ -98,9 +98,13 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     // Client subcommands don't need the heavy init that the daemon
     // does (no tls, no rustls provider, no stream-manager build) —
     // they're a thin proxy to the bus, so we short-circuit early.
-    if let Some(cmd) = args.command {
+    if let Some(cmd) = args.command.take() {
         init_tracing_for_client();
-        return run_client(cmd).await.map(|()| None);
+        let sender = local::SenderOptions {
+            port_range: args.port_range()?,
+            gpu: args.gpu.clone(),
+        };
+        return run_client(cmd, sender).await.map(|()| None);
     }
 
     init_tracing_for_daemon();
@@ -169,12 +173,7 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
         manager_builder.register_audio_decoder::<ferricast::decoder::PcmDecoder>();
     let mut manager_builder = manager_builder;
 
-    if let (Some(min), Some(max)) = (args.port_min, args.port_max) {
-        if max < min {
-            return Err(anyhow::anyhow!(
-                "--port-max ({max}) must be ≥ --port-min ({min})"
-            ));
-        }
+    if let Some((min, max)) = args.port_range()? {
         manager_builder = manager_builder.with_port_range(min, max);
         tracing::info!(port_min = min, port_max = max, "protocol port range set");
     }
@@ -482,9 +481,9 @@ fn run_window(
     );
 }
 
-async fn run_client(cmd: Command) -> anyhow::Result<()> {
+async fn run_client(cmd: Command, sender: local::SenderOptions) -> anyhow::Result<()> {
     match cmd {
-        Command::Discover { seconds } => return local::discover(seconds).await,
+        Command::Discover { seconds } => return local::discover(&sender, seconds).await,
         Command::Cast {
             device,
             monitor,
@@ -492,13 +491,16 @@ async fn run_client(cmd: Command) -> anyhow::Result<()> {
             seconds,
             discover_seconds,
         } => {
-            return local::cast(local::CastRequest {
-                device,
-                monitor,
-                audio,
-                seconds,
-                discover_seconds,
-            })
+            return local::cast(
+                &sender,
+                local::CastRequest {
+                    device,
+                    monitor,
+                    audio,
+                    seconds,
+                    discover_seconds,
+                },
+            )
             .await;
         }
         _ if !cfg!(target_os = "linux") => {
