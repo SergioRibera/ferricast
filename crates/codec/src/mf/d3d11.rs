@@ -24,8 +24,8 @@ use std::sync::Once;
 
 use bytes::Bytes;
 use ferricast_core::{
-    CodecError, CodecResult, FrameError, NativeSurface, Operation, PixelFormat, SurfaceKind,
-    SurfacePixels,
+    BufferLease, CodecError, CodecResult, FrameError, NativeSurface, Operation, PixelFormat,
+    SurfaceKind, SurfacePixels,
 };
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{
@@ -51,6 +51,10 @@ use windows::core::Interface;
 
 use super::{BACKEND, MfResult, Transform};
 
+mod convert;
+
+pub use self::convert::Converter;
+
 /// Keeps the process's multithreaded apartment alive once a D3D11
 /// object may outlive the worker thread that made it: without it, the
 /// last worker leaving the MTA could unload the transform's DLL while a
@@ -64,6 +68,9 @@ fn pin_mta() {
         }
     });
 }
+
+/// [`D3d11Texture::readbacks`].
+static READBACKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The `ID3D11Multithread` lock of a device's immediate context, held
 /// until drop.
@@ -197,6 +204,21 @@ impl Device {
         Ok(Self { device, manager })
     }
 
+    /// A [`Converter`] of this device's RGB textures (`input`-sized)
+    /// into `width`×`height` NV12 pictures of `colour`.
+    ///
+    /// # Errors
+    /// As [`Converter::new`].
+    pub fn converter(
+        &self,
+        input: (u32, u32),
+        width: u32,
+        height: u32,
+        colour: ferricast_core::ColourDescription,
+    ) -> CodecResult<Converter> {
+        Converter::new(&self.device, input, width, height, colour)
+    }
+
     /// Whether `texture` lives on this device.
     #[must_use]
     pub fn holds(&self, texture: &D3d11Texture) -> bool {
@@ -288,7 +310,7 @@ pub struct D3d11Texture {
     subresource: u32,
     format: PixelFormat,
     visible: Rect,
-    lease: Option<std::sync::Arc<SampleLease>>,
+    lease: Option<BufferLease>,
 }
 
 impl fmt::Debug for D3d11Texture {
@@ -325,6 +347,28 @@ impl D3d11Texture {
         Self::build(texture, subresource, visible, None, Operation::Encode)
     }
 
+    /// [`Self::new`] for a texture its producer lends: `lease` (the
+    /// producer's pool slot, say) is held until the last clone of the
+    /// surface drops, and only then may the producer write the texture
+    /// again.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn leased(
+        texture: ID3D11Texture2D,
+        subresource: u32,
+        visible: Rect,
+        lease: BufferLease,
+    ) -> CodecResult<Self> {
+        Self::build(
+            texture,
+            subresource,
+            visible,
+            Some(lease),
+            Operation::Encode,
+        )
+    }
+
     /// The texture behind a Direct3D decoder output sample; `None` when
     /// the sample holds system memory.
     ///
@@ -349,7 +393,7 @@ impl D3d11Texture {
         // SAFETY: plain COM call.
         let subresource =
             unsafe { dxgi.GetSubresourceIndex() }.mf(op, "IMFDXGIBuffer::GetSubresourceIndex")?;
-        let lease = Some(std::sync::Arc::new(SampleLease(sample.clone())));
+        let lease = Some(BufferLease::new(SampleLease(sample.clone())));
         Self::build(texture, subresource, visible, lease, op).map(Some)
     }
 
@@ -357,7 +401,7 @@ impl D3d11Texture {
         texture: ID3D11Texture2D,
         subresource: u32,
         visible: Rect,
-        lease: Option<std::sync::Arc<SampleLease>>,
+        lease: Option<BufferLease>,
         operation: Operation,
     ) -> CodecResult<Self> {
         pin_mta();
@@ -462,7 +506,15 @@ impl D3d11Texture {
         }
     }
 
+    /// Textures read back into CPU memory so far, process-wide: a
+    /// zero-copy path leaves it unchanged.
+    #[must_use]
+    pub fn readbacks() -> u64 {
+        READBACKS.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn copy_out(&self) -> Result<SurfacePixels, String> {
+        READBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let desc = describe(&self.texture);
         let staging_desc = D3D11_TEXTURE2D_DESC {
             Width: desc.Width,
