@@ -50,9 +50,11 @@ fn pictures<C: NvdecCodec>(name: &str, packets: &[EncodedFrame]) -> Option<Vec<u
         }
         Err(error) => panic!("{name}: {error}"),
     }
-    let hash = |frame: CapturedFrame| match frame {
-        CapturedFrame::Cpu(raw) => fnv(&raw.data),
-        other => panic!("{name}: a host decoder returned {other:?}"),
+    let hash = |frame: CapturedFrame| {
+        let CapturedFrame::Cpu(raw) = &frame else {
+            panic!("{name}: a host decoder returned {frame:?}");
+        };
+        fnv(&raw.data)
     };
     let mut out = Vec::new();
     for packet in packets {
