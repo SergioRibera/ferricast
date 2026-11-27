@@ -18,8 +18,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::future::Future;
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::FileExt;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc as std_mpsc};
 use std::time::Duration;
@@ -431,11 +430,12 @@ impl Download {
 
     async fn fill(
         &self,
-        mut writer: File,
+        writer: File,
         mut response: reqwest::Response,
     ) -> std::result::Result<(), String> {
         let mut written = 0u64;
         while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+            let at = written;
             written += chunk.len() as u64;
             if written > MAX_DOWNLOAD {
                 return Err(format!(
@@ -443,7 +443,7 @@ impl Download {
                     MAX_DOWNLOAD >> 20
                 ));
             }
-            writer.write_all(&chunk).map_err(|e| e.to_string())?;
+            positional::write_all_at(&writer, &chunk, at).map_err(|e| e.to_string())?;
             self.state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -470,7 +470,7 @@ impl Download {
         let available = usize::try_from(state.written - at).unwrap_or(usize::MAX);
         drop(state);
         let len = buf.len().min(available);
-        self.file.read_at(&mut buf[..len], at)
+        positional::read_at(&self.file, &mut buf[..len], at)
     }
 
     /// Waits for the download to finish and returns the file length.
@@ -484,6 +484,45 @@ impl Download {
             Some(message) => Err(io::Error::other(message.clone())),
             None => Ok(state.written),
         }
+    }
+}
+
+/// Reads and writes at explicit offsets, never through the file cursor:
+/// the download's writer and its readers share one file (on Windows a
+/// cloned handle also shares the cursor).
+mod positional {
+    use std::fs::File;
+    use std::io;
+
+    #[cfg(unix)]
+    pub(super) fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
+        std::os::unix::fs::FileExt::read_at(file, buf, at)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
+        std::os::windows::fs::FileExt::seek_read(file, buf, at)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn write_all_at(file: &File, buf: &[u8], at: u64) -> io::Result<()> {
+        std::os::unix::fs::FileExt::write_all_at(file, buf, at)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn write_all_at(file: &File, mut buf: &[u8], mut at: u64) -> io::Result<()> {
+        while !buf.is_empty() {
+            match std::os::windows::fs::FileExt::seek_write(file, buf, at) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => {
+                    buf = &buf[n..];
+                    at += n as u64;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 }
 
