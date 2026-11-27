@@ -257,15 +257,24 @@ const fn geometry(rect: Rect) -> Geometry {
 }
 
 /// The ferricast id of a monitor: its connector (`DP-3`), the name
-/// ferricast has always used, else the plugin's id.
-fn monitor_id(source: &Source) -> String {
+/// ferricast has always used, else (no connector, or one another of the
+/// `listed` monitors shares) the plugin's id.
+fn monitor_id(source: &Source, listed: &[Source]) -> String {
     source
         .connector
         .clone()
+        .filter(|connector| {
+            listed
+                .iter()
+                .filter(|other| other.kind == SourceKind::Monitor)
+                .filter(|other| other.connector.as_ref() == Some(connector))
+                .count()
+                <= 1
+        })
         .unwrap_or_else(|| source.id.value.clone())
 }
 
-fn monitor_info(source: &Source) -> MonitorInfo {
+fn monitor_info(source: &Source, listed: &[Source]) -> MonitorInfo {
     #[expect(
         clippy::cast_precision_loss,
         reason = "a scale in permille is far below 2^23"
@@ -274,7 +283,7 @@ fn monitor_info(source: &Source) -> MonitorInfo {
         .scale_permille
         .map_or(1.0, |permille| permille as f32 / 1000.0);
     MonitorInfo {
-        id: monitor_id(source),
+        id: monitor_id(source, listed),
         name: source
             .description
             .clone()
@@ -318,7 +327,7 @@ fn window_info(source: &Source, monitors: &[Source]) -> WindowInfo {
         app_id: source.app_id.clone(),
         pid: source.pid,
         geometry: source.geometry.map(geometry),
-        on_monitor: dominant_monitor(source, monitors).map(monitor_id),
+        on_monitor: dominant_monitor(source, monitors).map(|monitor| monitor_id(monitor, monitors)),
     }
 }
 
@@ -335,7 +344,10 @@ impl SourceEnumerator for NativeSourceEnumerator {
     async fn list_monitors(&self) -> Result<Vec<MonitorInfo>, SourceError> {
         self.supports(EnumerationCapability::Monitors)?;
         let monitors = Self::listed(vec![SourceKind::Monitor]).await?;
-        Ok(monitors.iter().map(monitor_info).collect())
+        Ok(monitors
+            .iter()
+            .map(|monitor| monitor_info(monitor, &monitors))
+            .collect())
     }
 
     async fn list_windows(&self) -> Result<Vec<WindowInfo>, SourceError> {
@@ -360,7 +372,7 @@ impl SourceEnumerator for NativeSourceEnumerator {
         let monitors = Self::listed(vec![SourceKind::Monitor]).await?;
         let monitor = monitors
             .iter()
-            .find(|m| monitor_id(m) == id || m.id.value == id)
+            .find(|m| monitor_id(m, &monitors) == id || m.id.value == id)
             .ok_or_else(|| SourceError::NotFound(id.to_owned()))?;
         Self::thumbnail(monitor, max_width, max_height).await
     }
@@ -437,12 +449,23 @@ mod tests {
     }
 
     #[test]
+    fn monitors_sharing_a_connector_name_go_by_their_plugin_id() {
+        let mut left = source(SourceKind::Monitor, "monitor:DISPLAY1", None);
+        left.connector = Some("Internal-1".into());
+        let mut right = source(SourceKind::Monitor, "monitor:DISPLAY2", None);
+        right.connector = Some("Internal-1".into());
+        let listed = [left.clone(), right];
+        assert_eq!(monitor_info(&left, &listed).id, "monitor:DISPLAY1");
+        assert_eq!(monitor_info(&listed[1], &listed).id, "monitor:DISPLAY2");
+    }
+
+    #[test]
     fn monitors_keep_their_connector_as_id() {
         let mut monitor = source(SourceKind::Monitor, "17", Some(Rect::new(0, 0, 2560, 1440)));
         monitor.connector = Some("DP-3".into());
         monitor.description = Some("Dell U2720Q (DP-3)".into());
         monitor.scale_permille = Some(1500);
-        let info = monitor_info(&monitor);
+        let info = monitor_info(&monitor, std::slice::from_ref(&monitor));
         assert_eq!(info.id, "DP-3");
         assert_eq!(info.name, "Dell U2720Q (DP-3)");
         assert!((info.scale - 1.5).abs() < f32::EPSILON);
