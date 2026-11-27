@@ -27,6 +27,10 @@ default = [
     "vp9-decode",
     "av1-decode",
     "opus-decode",
+    "media-foundation",
+    "videotoolbox",
+    "audiotoolbox",
+    "mediacodec",
 ]
 chromecast = ["ferricast/chromecast"]
 airplay = [ "ferricast/airplay" ]
@@ -54,6 +58,12 @@ opus-decode = ["ferricast/opus-decode"]
 fdk-aac = ["ferricast/fdk-aac"]
 # Pure-Rust Opus encoder for Cast Streaming (RTP mirror path).
 opus-rs = ["ferricast/opus-rs"]
+# Platform codecs (Media Foundation on Windows, VideoToolbox /
+# AudioToolbox on Apple, MediaCodec on Android); each is inert off its OS.
+media-foundation = ["ferricast/media-foundation"]
+videotoolbox = ["ferricast/videotoolbox"]
+audiotoolbox = ["ferricast/audiotoolbox"]
+mediacodec = ["ferricast/mediacodec"]
 
 [dependencies]
 ferricast.workspace = true
