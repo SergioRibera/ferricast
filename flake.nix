@@ -140,8 +140,21 @@
           # shadows our nixpkgs CUDA stub.
           LD_LIBRARY_PATH = "/run/opengl-driver/lib:${pkgs.lib.makeLibraryPath libraries}";
           LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
-
-          BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.glibc.dev}/include -I${pkgs.libclang.lib}/lib/clang/${pkgs.clang.version}/include";
+          # libclang's resource dir is named after the major version only.
+          BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.glibc.dev}/include -isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/${pkgs.lib.versions.major pkgs.llvmPackages.libclang.version}/include";
+          # Build scripts load that libclang and link Skia's prebuilt
+          # archive, so they must use this shell's compiler and glibc: name
+          # the compiler and cargo's host linker instead of trusting
+          # whatever `cc` the PATH offers (a profile clang shadows it).
+          # In the hook: stdenv's setup sets `CC=cc` after the attributes.
+          shellHook = ''
+            export CC=${pkgs.stdenv.cc}/bin/cc
+            export CXX=${pkgs.stdenv.cc}/bin/c++
+          '';
+          "CARGO_TARGET_${
+            pkgs.lib.toUpper (builtins.replaceStrings [ "-" ] [ "_" ] pkgs.stdenv.hostPlatform.rust.rustcTarget)
+          }_LINKER" =
+            "${pkgs.stdenv.cc}/bin/cc";
         };
       });
 }
