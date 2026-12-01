@@ -1,2 +1,4 @@
 /target
 .claude
+# nix build outputs
+/result*
