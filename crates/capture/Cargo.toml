@@ -11,12 +11,12 @@ tracing.workspace = true
 bytes.workspace = true
 async-trait = { workspace = true }
 
-# Pre-release: an exact pin, since `0.1` would not match `0.1.1-alpha.7`.
+# Pre-release: an exact pin, since `0.1` would not match `0.1.1-alpha.8`.
 # Every capture backend (wlr-screencopy, ext-image-copy, X11, portal +
 # PipeWire, PipeWire audio) lives in the plugin; on platforms it has no
 # backend for, it answers `NoBackendCompiled`.
-istmo-core = "=0.1.1-alpha.7"
-istmo-screen-capture = "=0.1.1-alpha.7"
+istmo-core = "=0.1.1-alpha.8"
+istmo-screen-capture = "=0.1.1-alpha.8"
 # Drives the plugin's futures from synchronous constructors (the
 # source enumerator's first listing); they complete on any executor.
 pollster = "0.4"
