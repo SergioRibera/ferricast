@@ -18,6 +18,11 @@ const FRAMES_PER_SECOND: u32 = 50;
 // (44.1 kHz in particular) needs resampling, which this crate lacks.
 const SUPPORTED_RATES: [u32; 5] = [8_000, 12_000, 16_000, 24_000, 48_000];
 
+// opus-rs 0.1.23 falls apart above ~172 kbps: libopus decodes its 48 kHz
+// stereo output at 0-7 dB SNR from 180 kbps up, against 29 dB at 160, and
+// receivers play that as distorted audio. Requests are capped below it.
+const MAX_BITRATE_KBPS: u32 = 160;
+
 // Generous upper bound for one encoded Opus packet (RFC 7587 §2.1.3
 // permits up to ~1275 bytes for the highest bitrate; 4 KiB is safe).
 const OUT_BUF: usize = 4096;
@@ -74,12 +79,13 @@ impl OpusRsEncoder {
             Application::Audio,
         )
         .map_err(|e| FerricastError::Encoder(format!("opus-rs: new failed: {e}")))?;
-        enc.bitrate_bps =
-            i32::try_from(config.bitrate_kbps.saturating_mul(1000)).unwrap_or(i32::MAX);
+        let bitrate_kbps = config.bitrate_kbps.min(MAX_BITRATE_KBPS);
+        enc.bitrate_bps = i32::try_from(bitrate_kbps.saturating_mul(1000)).unwrap_or(i32::MAX);
         tracing::info!(
             sample_rate = config.sample_rate,
             channels = config.channels,
-            bitrate_kbps = config.bitrate_kbps,
+            bitrate_kbps,
+            requested_kbps = config.bitrate_kbps,
             "Opus encoder backend: opus-rs (pure Rust)"
         );
         self.enc = Some(enc);
@@ -206,6 +212,18 @@ mod tests {
     fn cd_rate_is_rejected_up_front() {
         let err = OpusRsEncoder::new().configure(&config(44_100)).unwrap_err();
         assert!(err.to_string().contains("44100"), "{err}");
+    }
+
+    #[test]
+    fn bitrate_is_capped_below_the_distortion_cliff() {
+        let mut enc = OpusRsEncoder::new();
+        enc.configure(&AudioEncoderConfig {
+            bitrate_kbps: 192,
+            ..config(48_000)
+        })
+        .expect("configure");
+        let raw = enc.enc.as_ref().expect("configured");
+        assert_eq!(raw.bitrate_bps, 160_000);
     }
 
     /// 20 ms of input at a non-48 kHz rate yields exactly one packet.
