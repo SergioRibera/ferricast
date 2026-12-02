@@ -303,9 +303,7 @@ impl LinuxP2pClient {
         .await
         {
             match if_proxy.call_method("Disconnect", &()).await {
-                Ok(_) => tracing::info!(
-                    "sink: STA deauthed before Listen — radio idle for P2P"
-                ),
+                Ok(_) => tracing::info!("sink: STA deauthed before Listen — radio idle for P2P"),
                 Err(e) => tracing::warn!(error = %e, "sink: Interface.Disconnect"),
             }
         }
@@ -360,15 +358,19 @@ impl LinuxP2pClient {
             // is what the phone screen's keypad expects — if we don't
             // display it the user sees the entry field but has nothing
             // to type.
-            let mut prov_pin =
-                match p2p_owned.receive_signal("ProvisionDiscoveryRequestDisplayPin").await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "sink: subscribe ProvDisc display-pin");
-                        return;
-                    }
-                };
-            let mut prov_pbc = match p2p_owned.receive_signal("ProvisionDiscoveryPBCRequest").await
+            let mut prov_pin = match p2p_owned
+                .receive_signal("ProvisionDiscoveryRequestDisplayPin")
+                .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(error = %e, "sink: subscribe ProvDisc display-pin");
+                    return;
+                }
+            };
+            let mut prov_pbc = match p2p_owned
+                .receive_signal("ProvisionDiscoveryPBCRequest")
+                .await
             {
                 Ok(s) => s,
                 Err(e) => {
@@ -381,14 +383,16 @@ impl LinuxP2pClient {
             // generate one, log it loudly for the user, and cache it
             // so the subsequent GON Request / Invitation can arm the
             // same PIN via `wps_method=display`.
-            let mut prov_keypad =
-                match p2p_owned.receive_signal("ProvisionDiscoveryRequestEnterPin").await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "sink: subscribe ProvDisc enter-pin");
-                        return;
-                    }
-                };
+            let mut prov_keypad = match p2p_owned
+                .receive_signal("ProvisionDiscoveryRequestEnterPin")
+                .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(error = %e, "sink: subscribe ProvDisc enter-pin");
+                    return;
+                }
+            };
             let mut prov_fail = match p2p_owned.receive_signal("ProvisionDiscoveryFailure").await {
                 Ok(s) => s,
                 Err(e) => {
@@ -456,20 +460,14 @@ impl LinuxP2pClient {
             // `InterfaceAdded` on the root path when the new p2p-*
             // virtual iface appears. Subscribe both so group formation
             // is detected either way.
-            let root_proxy = match Proxy::new(
-                &conn,
-                SUPPLICANT_BUS,
-                SUPPLICANT_ROOT_PATH,
-                ROOT_IFACE,
-            )
-            .await
-            {
-                Ok(p) => p,
-                Err(e) => {
-                    tracing::warn!(error = %e, "sink: root proxy");
-                    return;
-                }
-            };
+            let root_proxy =
+                match Proxy::new(&conn, SUPPLICANT_BUS, SUPPLICANT_ROOT_PATH, ROOT_IFACE).await {
+                    Ok(p) => p,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "sink: root proxy");
+                        return;
+                    }
+                };
             let mut iface_added = match root_proxy.receive_signal("InterfaceAdded").await {
                 Ok(s) => s,
                 Err(e) => {
@@ -491,14 +489,13 @@ impl LinuxP2pClient {
             // retries per second until the phone gives up ~30 s later.
             // Catch the signal and `RejectPeer` so the phone falls
             // back to a fresh GO negotiation.
-            let mut invitation_recv =
-                match p2p_owned.receive_signal("InvitationReceived").await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "sink: subscribe InvitationReceived");
-                        return;
-                    }
-                };
+            let mut invitation_recv = match p2p_owned.receive_signal("InvitationReceived").await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(error = %e, "sink: subscribe InvitationReceived");
+                    return;
+                }
+            };
             loop {
                 tokio::select! {
                     msg = prov_pin.next() => {
@@ -815,14 +812,14 @@ impl LinuxP2pClient {
                     }
                     msg = started.next() => {
                         let Some(sig) = msg else { break };
-                        if let Ok(dict) = sig.body().deserialize::<HashMap<String, OwnedValue>>() {
-                            if let Some(group) = parse_group_started(&dict) {
+                        if let Ok(dict) = sig.body().deserialize::<HashMap<String, OwnedValue>>()
+                            && let Some(group) = parse_group_started(&dict)
+                        {
                                 tracing::info!(iface = %group.interface_path, role = ?group.role, "sink: group started");
                                 group_formed.store(true, std::sync::atomic::Ordering::Release);
                                 if tx.send(group).await.is_err() {
                                     return;
                                 }
-                            }
                         }
                     }
                 }
@@ -938,14 +935,11 @@ mod pin_tests {
 /// Miracast picker even though probe responses keep arriving.
 async fn arm_find(p2p: &Proxy<'_>) -> Result<(), TransportError> {
     // Re-upload WFDIEs so we stay visible to Miracast scanners.
-    if let Ok(conn) = Connection::system().await {
-        if let Ok(root) = Proxy::new(&conn, SUPPLICANT_BUS, SUPPLICANT_ROOT_PATH, ROOT_IFACE).await
-        {
-            let ie = WfdIe::new(crate::ie::DeviceInformation::primary_sink()).to_subelements();
-            let _ = root
-                .set_property("WFDIEs", Value::from(ie.to_vec()))
-                .await;
-        }
+    if let Ok(conn) = Connection::system().await
+        && let Ok(root) = Proxy::new(&conn, SUPPLICANT_BUS, SUPPLICANT_ROOT_PATH, ROOT_IFACE).await
+    {
+        let ie = WfdIe::new(crate::ie::DeviceInformation::primary_sink()).to_subelements();
+        let _ = root.set_property("WFDIEs", Value::from(ie.to_vec())).await;
     }
     match p2p.call_method("Listen", &(0i32,)).await {
         Ok(_) => Ok(()),
@@ -999,7 +993,9 @@ async fn detect_sta_frequency(conn: &Connection, interface_path: &ObjectPath<'_>
     if bss_path.as_str() == "/" {
         return None;
     }
-    let bss = Proxy::new(conn, SUPPLICANT_BUS, bss_path, BSS_IFACE).await.ok()?;
+    let bss = Proxy::new(conn, SUPPLICANT_BUS, bss_path, BSS_IFACE)
+        .await
+        .ok()?;
     bss.get_property::<u16>("Frequency").await.ok()
 }
 
@@ -1029,7 +1025,10 @@ fn freq_to_channel_class(freq: u16) -> (u32, u32) {
 
 fn parse_group_started(dict: &HashMap<String, OwnedValue>) -> Option<GroupStarted> {
     let iface_val = dict.get("interface_object")?;
-    let path = iface_val.try_clone().ok().and_then(|v| ObjectPath::try_from(v).ok())?;
+    let path = iface_val
+        .try_clone()
+        .ok()
+        .and_then(|v| ObjectPath::try_from(v).ok())?;
     let role = dict
         .get("role")
         .and_then(|v| v.downcast_ref::<&str>().ok())
@@ -1046,12 +1045,14 @@ fn parse_group_started(dict: &HashMap<String, OwnedValue>) -> Option<GroupStarte
 }
 
 impl LinuxP2pClient {
-
     /// Read `fi.w1.wpa_supplicant1.Interface.Ifname` from the given
     /// supplicant interface path. For a Miracast group that reused
     /// `wlp7s0` (NoGroupIface=true) this returns `"wlp7s0"`; for a
     /// virtual group iface it returns `"p2p-wlp7s0-0"` and so on.
-    pub async fn resolve_group_ifname(&self, interface_path: &str) -> Result<String, TransportError> {
+    pub async fn resolve_group_ifname(
+        &self,
+        interface_path: &str,
+    ) -> Result<String, TransportError> {
         let path = ObjectPath::try_from(interface_path.to_string())
             .map_err(|e| TransportError::LinuxP2p(format!("bad iface path: {e}")))?;
         let iface = Proxy::new(&self.conn, SUPPLICANT_BUS, path, INTERFACE_IFACE)
@@ -1098,11 +1099,12 @@ pub enum GroupRole {
 /// - `0x0080` Push-Button
 /// - `0x0008` Display
 /// - `0x0100` Keypad
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum PairingMode {
     /// Push-Button Config. Peer sees the sink in its picker and
     /// taps "Connect"; sink auto-accepts, no PIN. Default — matches
     /// how most phones/TVs ship out of the box.
+    #[default]
     PushButton,
     /// Sink *displays* a fixed 4- or 8-digit PIN; the peer types it.
     /// Classic "TV Miracast" flow.
@@ -1141,12 +1143,6 @@ impl PairingMode {
             Self::PushButton => None,
             Self::DisplayPin(p) | Self::EnterPin(p) => Some(p.as_str()),
         }
-    }
-}
-
-impl Default for PairingMode {
-    fn default() -> Self {
-        Self::PushButton
     }
 }
 

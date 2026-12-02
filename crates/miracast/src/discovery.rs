@@ -66,9 +66,7 @@ impl Discovery for MiracastDiscovery {
                         // same process registers its `id` here; skip
                         // records that match so the GUI picker doesn't
                         // list ourselves.
-                        if let Some(id) = service
-                            .get_properties()
-                            .get_property_val_str("id")
+                        if let Some(id) = service.get_properties().get_property_val_str("id")
                             && crate::self_filter::contains(id)
                         {
                             tracing::debug!(id = %id, "miracast: skipping self-advertised sink");

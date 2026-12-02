@@ -82,20 +82,18 @@ fn base_message(mac: [u8; 6], xid: u32, msg_type: MessageType) -> Message {
         .set_opcode(Opcode::BootRequest)
         .set_xid(xid);
     m.opts_mut().insert(DhcpOption::MessageType(msg_type));
-    m.opts_mut()
-        .insert(DhcpOption::ClientIdentifier({
-            let mut cid = Vec::with_capacity(7);
-            cid.push(1); // hardware type: ethernet
-            cid.extend_from_slice(&mac);
-            cid
-        }));
-    m.opts_mut()
-        .insert(DhcpOption::ParameterRequestList(vec![
-            OptionCode::SubnetMask,
-            OptionCode::Router,
-            OptionCode::DomainNameServer,
-            OptionCode::DomainName,
-        ]));
+    m.opts_mut().insert(DhcpOption::ClientIdentifier({
+        let mut cid = Vec::with_capacity(7);
+        cid.push(1); // hardware type: ethernet
+        cid.extend_from_slice(&mac);
+        cid
+    }));
+    m.opts_mut().insert(DhcpOption::ParameterRequestList(vec![
+        OptionCode::SubnetMask,
+        OptionCode::Router,
+        OptionCode::DomainNameServer,
+        OptionCode::DomainName,
+    ]));
     m
 }
 
