@@ -37,6 +37,11 @@ pub(crate) async fn setup(rtsp: &mut RtspClient) -> Result<FairPlayKey> {
             reply.body.len()
         )));
     }
+    // KEY_MESSAGE answers Apple's fixed challenge for MODE. Receivers with
+    // their own FairPlay (AirServer) send a fresh random challenge instead,
+    // which only Apple's sender-side FairPlay can answer.
+    let canned_challenge = fp::setup1_reply(&fp::setup_message1(fp::MODE))
+        .is_ok_and(|expected| reply.body == expected);
     let reply = rtsp
         .request_with(
             "POST",
@@ -45,8 +50,15 @@ pub(crate) async fn setup(rtsp: &mut RtspClient) -> Result<FairPlayKey> {
             &fp::KEY_MESSAGE,
             &headers,
         )
-        .await?
-        .ensure_success("fp-setup (2)")?;
+        .await?;
+    if !reply.is_success() && !canned_challenge {
+        return Err(FerricastError::Protocol(format!(
+            "fp-setup (2) failed: {} {}; the receiver issues its own FairPlay \
+             challenge, which ferricast cannot answer",
+            reply.status, reply.reason
+        )));
+    }
+    let reply = reply.ensure_success("fp-setup (2)")?;
     if reply.body != fp::expected_reply2() {
         // Receivers that verify the key message answer a rejected one with
         // something else, then cannot unwrap the `ekey` and drop the
