@@ -38,6 +38,8 @@ pub enum BackendId {
     FdkAac,
     /// Symphonia, pure-Rust AAC-LC and ALAC decode.
     Symphonia,
+    /// Xiph libopus, the reference Opus codec.
+    Libopus,
     /// `opus-rs`, pure-Rust Opus.
     OpusRs,
     /// Raw PCM pass-through.
@@ -54,7 +56,7 @@ pub enum BackendId {
 
 impl BackendId {
     /// Every backend, in declaration order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::X264,
         Self::OpenH264,
         Self::Vaapi,
@@ -66,6 +68,7 @@ impl BackendId {
         Self::Rav1d,
         Self::FdkAac,
         Self::Symphonia,
+        Self::Libopus,
         Self::OpusRs,
         Self::Pcm,
         Self::MediaFoundation,
@@ -89,6 +92,7 @@ impl BackendId {
             Self::Rav1d => "rav1d",
             Self::FdkAac => "fdk-aac",
             Self::Symphonia => "symphonia",
+            Self::Libopus => "libopus",
             Self::OpusRs => "opus-rs",
             Self::Pcm => "pcm",
             Self::MediaFoundation => "media-foundation",

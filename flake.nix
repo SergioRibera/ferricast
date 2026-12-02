@@ -234,6 +234,9 @@
               cargo-release
               git-cliff
 
+              # opusic-sys builds the bundled libopus with cmake.
+              cmake
+
               # Freya shows a fatal panic in a dialog through rfd, which needs
               # zenity when the desktop portal cannot show message dialogs.
               zenity

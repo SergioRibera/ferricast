@@ -27,7 +27,7 @@ use ferricast_core::{
 use ferricast_encoder::aac::AacEncoder;
 #[cfg(feature = "fdk-aac")]
 use ferricast_encoder::aac::{ELD_SAMPLE_RATE, FdkEldEncoder};
-#[cfg(feature = "opus-rs")]
+#[cfg(any(feature = "libopus", feature = "opus-rs"))]
 use ferricast_encoder::opus::OpusEncoder;
 use ferricast_encoder::scale::FrameSize;
 
@@ -763,7 +763,7 @@ impl AudioStage {
 fn audio_encoder_available(codec: AudioCodec) -> bool {
     match codec {
         AudioCodec::Aac => true,
-        AudioCodec::Opus => cfg!(feature = "opus-rs"),
+        AudioCodec::Opus => cfg!(any(feature = "libopus", feature = "opus-rs")),
         AudioCodec::AacEld => cfg!(feature = "fdk-aac"),
         AudioCodec::Pcm | AudioCodec::Alac => false,
     }
@@ -1145,7 +1145,7 @@ where
 /// Capture system audio and encode it with `config.codec`.
 async fn run_audio_pipeline(config: AudioStreamConfig, tx: mpsc::Sender<AudioFrame>) -> Result<()> {
     match config.codec {
-        #[cfg(feature = "opus-rs")]
+        #[cfg(any(feature = "libopus", feature = "opus-rs"))]
         AudioCodec::Opus => run_audio_pipeline_with(OpusEncoder::new(), config, tx).await,
         AudioCodec::Aac => run_audio_pipeline_with(AacEncoder::new(), config, tx).await,
         // AirPlay decodes AAC-ELD at 44.1 kHz only; asking PipeWire for that
@@ -1604,7 +1604,7 @@ mod tests {
         assert_eq!(stage.running.as_ref().map(|p| p.task.id()), first);
         stage.sync_codec(AudioCodec::Opus).await;
         let after = stage.running.as_ref().map(|p| (p.codec, p.task.id()));
-        if cfg!(feature = "opus-rs") {
+        if cfg!(any(feature = "libopus", feature = "opus-rs")) {
             assert_eq!(after.map(|(c, _)| c), Some(AudioCodec::Opus));
             assert_ne!(after.map(|(_, id)| id), first);
         } else {

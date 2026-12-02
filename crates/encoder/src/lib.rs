@@ -6,6 +6,7 @@
 pub mod aac;
 #[cfg(any(
     feature = "fdk-aac",
+    feature = "libopus",
     feature = "opus-rs",
     all(target_os = "android", feature = "mediacodec"),
     all(any(target_os = "macos", target_os = "ios"), feature = "audiotoolbox"),

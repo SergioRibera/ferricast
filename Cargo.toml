@@ -84,6 +84,7 @@ default = [
     "aac",
     "airplay",
     "fdk-aac",
+    "libopus",
     "opus-rs",
     "hevc-decode",
     "vp8-decode",
@@ -143,8 +144,11 @@ opus-decode = ["ferricast-decoder/opus-decode"]
 # HE-AAC v1/v2 (SBR, PS) at full rate on top of the symphonia AAC-LC
 # decoder.
 fdk-aac = ["ferricast-encoder/fdk-aac", "ferricast-decoder/fdk-aac-decode"]
-# Pure-Rust Opus encoder for Cast Streaming (RTP mirror path).
-# No system-library dependency — opus-rs is 100% Rust.
+# Opus encoders for Cast Streaming (RTP mirror path). libopus is the
+# reference encoder, built from source and linked statically (needs
+# cmake). opus-rs is pure Rust, the fallback; it distorts above 96 kbps
+# and is capped there.
+libopus = ["ferricast-encoder/libopus", "ferricast-chromecast?/opus"]
 opus-rs = ["ferricast-encoder/opus-rs", "ferricast-chromecast?/opus"]
 # Platform codecs (see crates/encoder/Cargo.toml). Target-gated, so they
 # are inert off their own OS and stay in the defaults.

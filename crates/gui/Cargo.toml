@@ -21,6 +21,7 @@ default = [
     "aac",
     "airplay",
     "fdk-aac",
+    "libopus",
     "opus-rs",
     "hevc-decode",
     "vp8-decode",
@@ -52,7 +53,9 @@ opus-decode = ["ferricast/opus-decode"]
 # `StreamManager` panics on first PCM with `AacEncoder: no backend
 # compiled in` — video keeps working but audio is silent fallback.
 fdk-aac = ["ferricast/fdk-aac"]
-# Pure-Rust Opus encoder for Cast Streaming (RTP mirror path).
+# Opus encoders for Cast Streaming (RTP mirror path): libopus
+# (reference, preferred) and opus-rs (pure Rust, capped at 96 kbps).
+libopus = ["ferricast/libopus"]
 opus-rs = ["ferricast/opus-rs"]
 
 [dependencies]
