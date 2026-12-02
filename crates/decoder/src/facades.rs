@@ -181,12 +181,12 @@ fn opus_registry() -> AudioDecoderRegistry {
     )));
     #[cfg(feature = "opus-decode")]
     let registry = registry.candidate(Candidate::new(
-        BackendId::OpusRs,
+        BackendId::Libopus,
         Acceleration::Software,
-        ferricast_codec::open_audio_decoder::<crate::opus::OpusRsDecoder>,
+        ferricast_codec::open_audio_decoder::<crate::opus::LibopusDecoder>,
     ));
     #[cfg(not(feature = "opus-decode"))]
-    let registry = registry.missing(BackendId::OpusRs, "ferricast-decoder/opus-decode");
+    let registry = registry.missing(BackendId::Libopus, "ferricast-decoder/opus-decode");
     registry
 }
 

@@ -1,10 +1,10 @@
-//! Pure-Rust Opus decoder over `opus-rs`, for Opus tracks in `WebM`,
-//! Matroska and MP4.
+//! Opus decoder over libopus, for Opus tracks in `WebM`, Matroska and MP4.
 
 use ferricast_core::{
     AudioCodec, AudioDecoder, AudioDecoderConfig, AudioFrame, DecodedAudio, FerricastError, Result,
 };
 use ferricast_core::{BackendId, CodecError, CodecResult, Operation};
+use opus::{Channels, Decoder};
 
 /// Opus always decodes at 48 kHz (RFC 7845 §5.1).
 const RATE: u32 = 48_000;
@@ -12,73 +12,50 @@ const RATE: u32 = 48_000;
 const MAX_FRAME: usize = 5_760;
 
 #[derive(Default)]
-pub struct OpusRsDecoder {
+pub struct LibopusDecoder {
     channels: u16,
-    /// Decoder for packets coded with the stream's channel count.
-    native: Option<opus_rs::OpusDecoder>,
-    /// Stereo encoders may code quiet stretches as mono packets, which a
-    /// stereo `opus-rs` decoder rejects; those go through a mono decoder
-    /// and are duplicated to both channels.
-    mono: Option<opus_rs::OpusDecoder>,
+    decoder: Option<Decoder>,
 }
 
-impl OpusRsDecoder {
+impl LibopusDecoder {
     fn try_configure(&mut self, config: &AudioDecoderConfig) -> Result<()> {
         if config.codec != AudioCodec::Opus {
             return Err(FerricastError::Decode(format!(
-                "OpusRsDecoder asked to decode {:?}; only Opus supported",
+                "LibopusDecoder asked to decode {:?}; only Opus supported",
                 config.codec
             )));
         }
-        if !(1..=2).contains(&config.channels) {
-            return Err(FerricastError::Decode(format!(
-                "Opus with {} channels is not supported (mono and stereo only)",
-                config.channels
-            )));
-        }
+        let layout = match config.channels {
+            1 => Channels::Mono,
+            2 => Channels::Stereo,
+            n => {
+                return Err(FerricastError::Decode(format!(
+                    "Opus with {n} channels is not supported (mono and stereo only)"
+                )));
+            }
+        };
+        let decoder = Decoder::new(RATE, layout)
+            .map_err(|e| FerricastError::Decode(format!("Opus decoder: {e}")))?;
         self.channels = config.channels;
-        self.native = Some(new_decoder(config.channels)?);
-        self.mono = None;
+        self.decoder = Some(decoder);
         Ok(())
     }
 
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "samples are clamped to [-1, 1] before scaling to i16"
-    )]
     fn try_decode(&mut self, frame: &AudioFrame) -> Result<Option<DecodedAudio>> {
-        let Some(native) = self.native.as_mut() else {
+        let Some(decoder) = self.decoder.as_mut() else {
             return Err(FerricastError::Decode(
-                "OpusRsDecoder::decode before configure()".into(),
+                "LibopusDecoder::decode before configure()".into(),
             ));
         };
-        let Some(samples) = packet_samples(&frame.data) else {
-            return Err(FerricastError::Decode("Opus: malformed packet".into()));
-        };
-        let packet_stereo = frame.data.first().is_some_and(|toc| toc & 0x04 != 0);
         let channels = usize::from(self.channels);
-        let mut pcm = vec![0f32; samples * channels];
-        if packet_stereo || channels == 1 {
-            native
-                .decode(&frame.data, samples, &mut pcm)
-                .map_err(|e| FerricastError::Decode(format!("Opus decode: {e}")))?;
-        } else {
-            let mono = match self.mono.as_mut() {
-                Some(mono) => mono,
-                None => self.mono.insert(new_decoder(1)?),
-            };
-            let mut single = vec![0f32; samples];
-            mono.decode(&frame.data, samples, &mut single)
-                .map_err(|e| FerricastError::Decode(format!("Opus decode: {e}")))?;
-            for (pair, sample) in pcm.chunks_exact_mut(2).zip(single) {
-                pair.fill(sample);
-            }
-        }
+        // libopus mixes mono packets of a stereo stream to both channels.
+        let mut pcm = vec![0i16; MAX_FRAME * channels];
+        let samples = decoder
+            .decode(&frame.data, &mut pcm, false)
+            .map_err(|e| FerricastError::Decode(format!("Opus decode: {e}")))?;
+        pcm.truncate(samples * channels);
         Ok(Some(DecodedAudio {
-            pcm: pcm
-                .iter()
-                .map(|s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16)
-                .collect(),
+            pcm,
             sample_rate: RATE,
             channels: self.channels,
             timestamp_us: frame.timestamp_us,
@@ -86,19 +63,19 @@ impl OpusRsDecoder {
     }
 }
 
-impl AudioDecoder for OpusRsDecoder {
+impl AudioDecoder for LibopusDecoder {
     const CODEC: AudioCodec = AudioCodec::Opus;
 
     fn configure(&mut self, config: &AudioDecoderConfig) -> CodecResult<()> {
         self.try_configure(config).map_err(CodecError::from_backend(
-            BackendId::OpusRs,
+            BackendId::Libopus,
             Operation::Configure,
         ))
     }
 
     fn decode(&mut self, frame: AudioFrame) -> CodecResult<Option<DecodedAudio>> {
         self.try_decode(&frame).map_err(CodecError::from_backend(
-            BackendId::OpusRs,
+            BackendId::Libopus,
             Operation::Decode,
         ))
     }
@@ -108,39 +85,12 @@ impl AudioDecoder for OpusRsDecoder {
     }
 }
 
-fn new_decoder(channels: u16) -> Result<opus_rs::OpusDecoder> {
-    opus_rs::OpusDecoder::new(RATE.cast_signed(), usize::from(channels))
-        .map_err(|e| FerricastError::Decode(format!("Opus decoder: {e}")))
-}
-
-/// Samples per channel in one packet, from its TOC byte (RFC 6716 §3.1).
-fn packet_samples(packet: &[u8]) -> Option<usize> {
-    let toc = *packet.first()?;
-    let config = toc >> 3;
-    // Frame sizes in units of 2.5 ms (120 samples at 48 kHz).
-    let frame = match config {
-        0..=11 => [4, 8, 16, 24][usize::from(config % 4)],
-        12..=15 => [4, 8][usize::from(config % 2)],
-        _ => [1, 2, 4, 8][usize::from(config % 4)],
-    };
-    let frames = match toc & 3 {
-        0 => 1,
-        1 | 2 => 2,
-        _ => usize::from(packet.get(1)? & 0x3F),
-    };
-    let samples = frames * frame * 120;
-    (1..=MAX_FRAME).contains(&samples).then_some(samples)
-}
-
 #[cfg(test)]
-#[expect(
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    clippy::similar_names,
-    reason = "test signal generation over small positive packet indices"
-)]
 mod tests {
+    use std::f64::consts::TAU;
+
     use bytes::Bytes;
+    use opus::{Application, Bitrate, Encoder};
 
     use super::*;
 
@@ -154,58 +104,78 @@ mod tests {
         }
     }
 
-    #[test]
-    fn packet_sizes_follow_the_toc() {
-        assert_eq!(packet_samples(&[31 << 3]), Some(960));
-        assert_eq!(packet_samples(&[(3 << 3) | 1]), Some(5_760));
-        assert_eq!(packet_samples(&[(12 << 3) | 3, 3]), Some(1_440));
-        assert_eq!(packet_samples(&[(12 << 3) | 3, 0]), None);
-        assert_eq!(packet_samples(&[]), None);
+    /// 20 ms of a 440 Hz tone starting at packet `n`, `channels` interleaved.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the tone stays at half of full scale"
+    )]
+    fn tone(n: u32, channels: usize) -> Vec<i16> {
+        (0..960)
+            .flat_map(|i| {
+                let t = f64::from(n * 960 + i) / f64::from(RATE);
+                let s = ((t * 440.0 * TAU).sin() * 0.5 * f64::from(i16::MAX)) as i16;
+                std::iter::repeat_n(s, channels)
+            })
+            .collect()
+    }
+
+    fn packet(n: u32, data: Vec<u8>) -> AudioFrame {
+        AudioFrame {
+            codec: AudioCodec::Opus,
+            data: Bytes::from(data),
+            timestamp_us: u64::from(n) * 20_000,
+            sample_rate: RATE,
+            channels: 2,
+        }
+    }
+
+    /// Encodes 20 packets of the tone with `source` and decodes them as a
+    /// stereo stream; returns the decoded PCM after the codec warm-up.
+    fn round_trip(mut source: Encoder, channels: usize) -> Vec<i16> {
+        let mut sink = LibopusDecoder::default();
+        sink.configure(&config(2)).expect("configure");
+        let mut out = Vec::new();
+        for n in 0..20 {
+            let opus_packet = source
+                .encode_vec(&tone(n, channels), 1_500)
+                .expect("encode");
+            let audio = sink
+                .decode(packet(n, opus_packet))
+                .expect("decode")
+                .expect("pcm");
+            assert_eq!(audio.pcm.len(), 960 * 2);
+            assert_eq!(audio.timestamp_us, u64::from(n) * 20_000);
+            if n > 2 {
+                out.extend(audio.pcm);
+            }
+        }
+        out
     }
 
     #[test]
-    fn encoded_stereo_audio_round_trips() {
-        let mut encoder =
-            opus_rs::OpusEncoder::new(48_000, 2, opus_rs::Application::Audio).expect("encoder");
-        let mut decoder = OpusRsDecoder::default();
-        decoder.configure(&config(2)).unwrap();
-        let mut energy = 0f64;
-        for n in 0..20 {
-            let pcm: Vec<f32> = (0..960)
-                .flat_map(|i| {
-                    let t = (n * 960 + i) as f32 / 48_000.0;
-                    let s = (t * 440.0 * std::f32::consts::TAU).sin() * 0.5;
-                    [s, s]
-                })
-                .collect();
-            let mut packet = vec![0u8; 1500];
-            let len = encoder.encode(&pcm, 960, &mut packet).expect("encode");
-            packet.truncate(len);
-            let decoded = decoder
-                .decode(AudioFrame {
-                    codec: AudioCodec::Opus,
-                    data: Bytes::from(packet),
-                    timestamp_us: n as u64 * 20_000,
-                    sample_rate: RATE,
-                    channels: 2,
-                })
-                .unwrap()
-                .unwrap();
-            assert_eq!(decoded.pcm.len(), 960 * 2);
-            assert_eq!(decoded.timestamp_us, n as u64 * 20_000);
-            if n > 2 {
-                energy += decoded
-                    .pcm
-                    .iter()
-                    .map(|&s| f64::from(s).powi(2))
-                    .sum::<f64>();
-            }
-        }
+    fn stereo_round_trips_at_high_bitrate() {
+        let mut encoder = Encoder::new(RATE, Channels::Stereo, Application::Audio).expect("enc");
+        encoder
+            .set_bitrate(Bitrate::Bits(192_000))
+            .expect("bitrate");
+        let pcm = round_trip(encoder, 2);
+        let energy: f64 = pcm.iter().map(|&s| f64::from(s).powi(2)).sum();
         assert!(energy > 0.0, "decoded only silence");
+    }
+
+    /// A stereo stream may carry mono packets; both channels get them.
+    #[test]
+    fn mono_packets_fill_both_channels() {
+        let encoder = Encoder::new(RATE, Channels::Mono, Application::Audio).expect("enc");
+        let pcm = round_trip(encoder, 1);
+        assert!(pcm.iter().any(|&s| s != 0), "decoded only silence");
+        for pair in pcm.chunks_exact(2) {
+            assert_eq!(pair[0], pair[1]);
+        }
     }
 
     #[test]
     fn more_than_two_channels_are_refused() {
-        assert!(OpusRsDecoder::default().configure(&config(6)).is_err());
+        assert!(LibopusDecoder::default().configure(&config(6)).is_err());
     }
 }

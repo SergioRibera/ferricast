@@ -28,7 +28,8 @@ Notes:
 | HEVC | NVENC | `nvenc` + HEVC marker | 1 (if GPU) | encoder-level feature gate |
 | AAC | libfdk-aac | `fdk-aac` | 1 | AAC-LC for HLS audio path |
 | AAC | `oxideav-aac` (pure-Rust) | compiled-in fallback | 2 | kicks in when `fdk-aac` is off |
-| Opus | opus-rs | `opus-rs` | always | RTP mirror audio |
+| Opus | libopus (bundled, cmake) | `libopus` | 1 | RTP mirror audio |
+| Opus | opus-rs (pure-Rust) | `opus-rs` | 2 | fallback, capped at 96 kbps (distorts above) |
 
 ### Video decode (receiver)
 
@@ -46,7 +47,7 @@ Notes:
 | AAC-LC | symphonia | `aac` | 2 | `FERRICAST_AAC_DECODER=symphonia` to force | fallback |
 | AAC / HE-AAC v1/v2 | libfdk-aac | `fdk-aac` | 1 | — | adds SBR + PS |
 | ALAC | symphonia | `alac-decode` (pulled by airplay) | sole | — | AirPlay audio codec |
-| Opus | opus-rs | `opus-decode` | sole | — | progressive / Cast Streaming receive |
+| Opus | libopus (bundled, cmake) | `opus-decode` | sole | — | progressive / Cast Streaming receive |
 
 ### Progressive demuxers
 
