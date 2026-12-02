@@ -18,10 +18,12 @@ const FRAMES_PER_SECOND: u32 = 50;
 // (44.1 kHz in particular) needs resampling, which this crate lacks.
 const SUPPORTED_RATES: [u32; 5] = [8_000, 12_000, 16_000, 24_000, 48_000];
 
-// opus-rs 0.1.23 falls apart above ~172 kbps: libopus decodes its 48 kHz
-// stereo output at 0-7 dB SNR from 180 kbps up, against 29 dB at 160, and
-// receivers play that as distorted audio. Requests are capped below it.
-const MAX_BITRATE_KBPS: u32 = 160;
+// opus-rs 0.1.23 falls apart at high bitrates, at a point that depends on
+// the content: decoded with libopus, 48 kHz stereo speech drops to 8 dB SNR
+// at 128 kbps and below 0 dB at 160 (libopus itself: 24 and 27 dB), which
+// receivers play as distorted audio. At 96 kbps it matches libopus on
+// speech, music and tones, so requests are capped there.
+const MAX_BITRATE_KBPS: u32 = 96;
 
 // Generous upper bound for one encoded Opus packet (RFC 7587 §2.1.3
 // permits up to ~1275 bytes for the highest bitrate; 4 KiB is safe).
@@ -223,7 +225,7 @@ mod tests {
         })
         .expect("configure");
         let raw = enc.enc.as_ref().expect("configured");
-        assert_eq!(raw.bitrate_bps, 160_000);
+        assert_eq!(raw.bitrate_bps, 96_000);
     }
 
     /// 20 ms of input at a non-48 kHz rate yields exactly one packet.
