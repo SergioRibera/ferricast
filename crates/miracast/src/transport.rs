@@ -56,8 +56,8 @@ pub enum PeerAddress {
 
 #[derive(Debug, Error)]
 pub enum TransportError {
-    #[error("mDNS/MICE: {0}")]
-    Mice(String),
+    #[error("MICE signalling")]
+    Mice(#[from] mice::MiceError),
     #[cfg(target_os = "linux")]
     #[error("wpa_supplicant D-Bus: {0}")]
     LinuxP2p(String),

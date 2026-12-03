@@ -20,6 +20,7 @@
 //! [`StreamManager`]: ferricast_core
 
 pub mod discovery;
+pub mod error;
 pub mod handler;
 pub mod ie;
 pub mod parameters;
@@ -32,9 +33,22 @@ pub mod transport;
 pub mod ts;
 
 pub use discovery::MiracastDiscovery;
+pub use error::WfdError;
 pub use handler::MiracastHandler;
 pub use receiver::{MiracastReceiver, MiracastReceiverAdvertiser, MiracastReceiverControl};
 pub use session::MiracastSession;
 
 #[cfg(target_os = "linux")]
 pub use transport::linux_p2p::PairingMode;
+
+/// This machine's name, as shown to the user of the device at the
+/// other end.
+pub(crate) fn host_name() -> String {
+    ["HOSTNAME", "COMPUTERNAME"]
+        .into_iter()
+        .find_map(|var| std::env::var(var).ok())
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "ferricast".to_owned())
+}

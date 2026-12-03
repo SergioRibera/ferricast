@@ -12,11 +12,17 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::net::SocketAddr;
+use std::str::FromStr;
+use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 /// The `Require` tag every WFD 1.0 message carries.
 pub const WFD_REQUIRE_TAG: &str = "org.wfa.wfd1.0";
@@ -24,6 +30,9 @@ pub const WFD_REQUIRE_TAG: &str = "org.wfa.wfd1.0";
 pub const PARAM_CONTENT_TYPE: &str = "text/parameters";
 /// Default Session timeout in seconds. Clients send a keepalive at ~30 s.
 pub const SESSION_TIMEOUT_SECS: u32 = 60;
+/// Upper bound on a message body; WFD parameter bodies are a few
+/// hundred bytes, an EDID-carrying one a few kilobytes.
+const MAX_BODY_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum RtspError {
@@ -31,10 +40,6 @@ pub enum RtspError {
     Io(#[from] std::io::Error),
     #[error("malformed RTSP message: {0}")]
     Malformed(&'static str),
-    #[error("expected response, got request")]
-    UnexpectedRequest,
-    #[error("expected request, got response")]
-    UnexpectedResponse,
     #[error("connection closed mid-message")]
     Closed,
     #[error("bad status line: `{0}`")]
@@ -43,6 +48,10 @@ pub enum RtspError {
     BadRequestLine(String),
     #[error("unsupported RTSP version: `{0}`")]
     BadVersion(String),
+    #[error("unusable Transport header: `{0}`")]
+    BadTransport(String),
+    #[error("response answers CSeq {got}, request was CSeq {sent}")]
+    CSeqMismatch { sent: u32, got: u32 },
 }
 
 pub type Result<T> = std::result::Result<T, RtspError>;
@@ -128,6 +137,17 @@ impl Headers {
     pub fn session(&self) -> Option<&str> {
         self.get("session")
             .map(|v| v.split(';').next().unwrap_or(v).trim())
+    }
+
+    /// The `timeout` the `Session` header announces.
+    #[must_use]
+    pub fn session_timeout(&self) -> Option<Duration> {
+        self.get("session")?
+            .split(';')
+            .filter_map(|field| field.split_once('='))
+            .find(|(name, _)| name.trim().eq_ignore_ascii_case("timeout"))
+            .and_then(|(_, seconds)| seconds.trim().parse().ok())
+            .map(Duration::from_secs)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -274,55 +294,21 @@ pub enum Message {
     Response(Response),
 }
 
-/// Framed RTSP peer. Each direction (source and sink) owns its own
-/// `CSeq` counter; the frame struct tracks the one *we* allocate.
-pub struct RtspFramed {
-    reader: BufReader<tokio::io::ReadHalf<TcpStream>>,
-    writer: tokio::io::WriteHalf<TcpStream>,
-    outgoing_cseq: u32,
-    peer_addr: std::net::SocketAddr,
+/// Read half of an RTSP connection.
+pub struct RtspReader {
+    reader: BufReader<OwnedReadHalf>,
 }
 
-impl RtspFramed {
-    #[must_use]
-    pub fn new(stream: TcpStream) -> Self {
-        let peer_addr = stream
-            .peer_addr()
-            .unwrap_or_else(|_| "0.0.0.0:0".parse().expect("fallback"));
-        let (r, w) = tokio::io::split(stream);
-        Self {
-            reader: BufReader::new(r),
-            writer: w,
-            outgoing_cseq: 0,
-            peer_addr,
-        }
-    }
-
-    #[must_use]
-    pub const fn peer_addr(&self) -> std::net::SocketAddr {
-        self.peer_addr
-    }
-
-    /// Next CSeq to allocate for a message we initiate.
-    pub fn next_cseq(&mut self) -> u32 {
-        self.outgoing_cseq = self.outgoing_cseq.saturating_add(1);
-        self.outgoing_cseq
-    }
-
-    pub async fn send_request(&mut self, mut req: Request) -> Result<u32> {
-        let cseq = self.next_cseq();
-        req.headers.insert("cseq", cseq.to_string());
-        self.writer.write_all(req.to_string().as_bytes()).await?;
-        self.writer.flush().await?;
-        Ok(cseq)
-    }
-
-    pub async fn send_response(&mut self, resp: Response) -> Result<()> {
-        self.writer.write_all(resp.to_string().as_bytes()).await?;
-        self.writer.flush().await?;
-        Ok(())
-    }
-
+impl RtspReader {
+    /// Reads the next request or response.
+    ///
+    /// Not cancellation safe: dropping the future mid-message loses the
+    /// bytes read so far, so give a reader its own task instead of
+    /// racing it in a `select!`.
+    ///
+    /// # Errors
+    /// [`RtspError::Closed`] when the peer hung up, otherwise the I/O or
+    /// framing failure.
     pub async fn read_message(&mut self) -> Result<Message> {
         let mut head: Vec<u8> = Vec::new();
         loop {
@@ -335,6 +321,12 @@ impl RtspFramed {
             }
             if head.len() >= 2 && head.ends_with(b"\n\n") {
                 break;
+            }
+            // Some stacks pad messages with blank lines; a message
+            // cannot start with one.
+            if head == b"\r\n" || head == b"\n" {
+                head.clear();
+                continue;
             }
             if head.len() > 64 * 1024 {
                 return Err(RtspError::Malformed("header block > 64 KiB"));
@@ -363,6 +355,9 @@ impl RtspFramed {
             .get("content-length")
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(0);
+        if content_length > MAX_BODY_BYTES {
+            return Err(RtspError::Malformed("body > 1 MiB"));
+        }
         let mut body = BytesMut::with_capacity(content_length);
         body.resize(content_length, 0);
         if content_length > 0 {
@@ -415,6 +410,310 @@ impl RtspFramed {
     }
 }
 
+/// Write half of an RTSP connection. Source and sink each number the
+/// requests they originate; this tracks ours.
+pub struct RtspWriter {
+    writer: OwnedWriteHalf,
+    outgoing_cseq: u32,
+}
+
+impl RtspWriter {
+    /// Sends a request under the next `CSeq` and returns that number.
+    ///
+    /// # Errors
+    /// The connection's I/O failure.
+    pub async fn send_request(&mut self, mut req: Request) -> Result<u32> {
+        self.outgoing_cseq = self.outgoing_cseq.saturating_add(1);
+        let cseq = self.outgoing_cseq;
+        req.headers.insert("cseq", cseq.to_string());
+        self.writer.write_all(req.to_string().as_bytes()).await?;
+        self.writer.flush().await?;
+        Ok(cseq)
+    }
+
+    /// Sends a response; the caller has already echoed the request's
+    /// `CSeq` into it.
+    ///
+    /// # Errors
+    /// The connection's I/O failure.
+    pub async fn send_response(&mut self, resp: Response) -> Result<()> {
+        self.writer.write_all(resp.to_string().as_bytes()).await?;
+        self.writer.flush().await?;
+        Ok(())
+    }
+
+    /// Answers `request` with `response`, echoing its `CSeq`.
+    ///
+    /// # Errors
+    /// The connection's I/O failure.
+    pub async fn reply(&mut self, request: &Request, response: Response) -> Result<()> {
+        let response = match request.headers.get("cseq") {
+            Some(cseq) => response.with_header("cseq", cseq.trim()),
+            None => response,
+        };
+        self.send_response(response).await
+    }
+}
+
+/// One RTSP connection, both directions.
+pub struct RtspFramed {
+    reader: RtspReader,
+    writer: RtspWriter,
+    peer_addr: SocketAddr,
+    local_addr: SocketAddr,
+}
+
+impl RtspFramed {
+    /// Wraps a connected stream.
+    ///
+    /// # Errors
+    /// The socket no longer knows its own addresses, which means it is
+    /// already dead.
+    pub fn new(stream: TcpStream) -> Result<Self> {
+        let peer_addr = stream.peer_addr()?;
+        let local_addr = stream.local_addr()?;
+        // Control messages are tiny and each one waits for its answer.
+        if let Err(error) = stream.set_nodelay(true) {
+            tracing::debug!(%error, "RTSP: TCP_NODELAY not applied");
+        }
+        let (reader, writer) = stream.into_split();
+        Ok(Self {
+            reader: RtspReader {
+                reader: BufReader::new(reader),
+            },
+            writer: RtspWriter {
+                writer,
+                outgoing_cseq: 0,
+            },
+            peer_addr,
+            local_addr,
+        })
+    }
+
+    #[must_use]
+    pub const fn peer_addr(&self) -> SocketAddr {
+        self.peer_addr
+    }
+
+    /// Our own address on this connection: the one the peer can reach
+    /// us at.
+    #[must_use]
+    pub const fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    /// Separates the directions so one task can read while another
+    /// writes.
+    #[must_use]
+    pub fn into_split(self) -> (RtspReader, RtspWriter) {
+        (self.reader, self.writer)
+    }
+
+    /// See [`RtspWriter::send_request`].
+    ///
+    /// # Errors
+    /// The connection's I/O failure.
+    pub async fn send_request(&mut self, req: Request) -> Result<u32> {
+        self.writer.send_request(req).await
+    }
+
+    /// See [`RtspWriter::send_response`].
+    ///
+    /// # Errors
+    /// The connection's I/O failure.
+    pub async fn send_response(&mut self, resp: Response) -> Result<()> {
+        self.writer.send_response(resp).await
+    }
+
+    /// See [`RtspWriter::reply`].
+    ///
+    /// # Errors
+    /// The connection's I/O failure.
+    pub async fn reply(&mut self, request: &Request, response: Response) -> Result<()> {
+        self.writer.reply(request, response).await
+    }
+
+    /// See [`RtspReader::read_message`].
+    ///
+    /// # Errors
+    /// [`RtspError::Closed`] when the peer hung up, otherwise the I/O or
+    /// framing failure.
+    pub async fn read_message(&mut self) -> Result<Message> {
+        self.reader.read_message().await
+    }
+
+    /// Reads up to the next `wanted` request. Whatever else the peer
+    /// asks first is answered with what `answer` makes of it.
+    ///
+    /// # Errors
+    /// A read or write failure; a response arriving here is ignored.
+    pub async fn read_request_of(
+        &mut self,
+        wanted: Method,
+        mut answer: impl FnMut(&Request) -> Response,
+    ) -> Result<Request> {
+        loop {
+            match self.read_message().await? {
+                Message::Request(request) if request.method == wanted => return Ok(request),
+                Message::Request(request) => {
+                    let response = answer(&request);
+                    self.reply(&request, response).await?;
+                }
+                // A late answer to something we no longer wait for.
+                Message::Response(_) => {}
+            }
+        }
+    }
+
+    /// Sends `request` and waits for its answer. Requests the peer
+    /// sends in the meantime are answered with what `answer` makes of
+    /// them.
+    ///
+    /// # Errors
+    /// [`RtspError::CSeqMismatch`] when the peer answers something
+    /// else, or a connection failure. A non-200 status is not an error
+    /// here.
+    pub async fn request_with(
+        &mut self,
+        request: Request,
+        mut answer: impl FnMut(&Request) -> Response,
+    ) -> Result<Response> {
+        let sent = self.send_request(request).await?;
+        loop {
+            match self.read_message().await? {
+                Message::Response(response) => {
+                    return match response.headers.cseq() {
+                        Some(got) if got != sent => Err(RtspError::CSeqMismatch { sent, got }),
+                        // Peers that drop the header altogether exist;
+                        // one request is outstanding, so it is ours.
+                        Some(_) | None => Ok(response),
+                    };
+                }
+                Message::Request(request) => {
+                    let response = answer(&request);
+                    self.reply(&request, response).await?;
+                }
+            }
+        }
+    }
+}
+
+/// The messages of a connection, read by a task of their own.
+///
+/// Reading a message cannot be cancelled half-way without losing it,
+/// so whoever has to wait on the connection next to timers or other
+/// events waits on this instead. Dropping it stops the task and
+/// releases the read half.
+#[derive(Debug)]
+pub struct Incoming {
+    messages: mpsc::Receiver<Result<Message>>,
+    reader: JoinHandle<()>,
+}
+
+impl Incoming {
+    /// The next message, the error that ended the connection, or
+    /// `None` once that error has been handed out. Cancellation safe.
+    pub async fn recv(&mut self) -> Option<Result<Message>> {
+        self.messages.recv().await
+    }
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+impl From<RtspReader> for Incoming {
+    fn from(mut reader: RtspReader) -> Self {
+        let (sender, messages) = mpsc::channel(8);
+        let reader = tokio::spawn(async move {
+            loop {
+                let message = reader.read_message().await;
+                let failed = message.is_err();
+                if sender.send(message).await.is_err() || failed {
+                    break;
+                }
+            }
+        });
+        Self { messages, reader }
+    }
+}
+
+/// The RTP port of one end of a stream, and its RTCP port when the
+/// stream has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortPair {
+    pub rtp: u16,
+    pub rtcp: Option<u16>,
+}
+
+impl fmt::Display for PortPair {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.rtcp {
+            Some(rtcp) => write!(f, "{}-{rtcp}", self.rtp),
+            None => write!(f, "{}", self.rtp),
+        }
+    }
+}
+
+impl FromStr for PortPair {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.split_once('-') {
+            Some((rtp, rtcp)) => Ok(Self {
+                rtp: rtp.trim().parse()?,
+                rtcp: Some(rtcp.trim().parse()?),
+            }),
+            None => Ok(Self {
+                rtp: s.trim().parse()?,
+                rtcp: None,
+            }),
+        }
+    }
+}
+
+/// The `Transport` header of a SETUP request or its answer. Wi-Fi
+/// Display streams are always unicast RTP over UDP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Transport {
+    /// Where the sink receives.
+    pub client_port: PortPair,
+    /// Where the source sends from; only the answer carries it.
+    pub server_port: Option<PortPair>,
+}
+
+impl fmt::Display for Transport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RTP/AVP/UDP;unicast;client_port={}", self.client_port)?;
+        match self.server_port {
+            Some(server_port) => write!(f, ";server_port={server_port}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl FromStr for Transport {
+    type Err = RtspError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let port = |key: &str| {
+            s.split(';')
+                .filter_map(|field| field.split_once('='))
+                .find(|(name, _)| name.trim().eq_ignore_ascii_case(key))
+                .map(|(_, value)| value.parse::<PortPair>())
+                .transpose()
+                .map_err(|_| RtspError::BadTransport(s.to_owned()))
+        };
+        Ok(Self {
+            client_port: port("client_port")?
+                .ok_or_else(|| RtspError::BadTransport(s.to_owned()))?,
+            server_port: port("server_port")?,
+        })
+    }
+}
+
 /// Convenience to build M1-style OPTIONS.
 #[must_use]
 pub fn build_options(user_agent: &str) -> Request {
@@ -455,6 +754,44 @@ mod tests {
         let rendered = resp.to_string();
         assert!(rendered.contains("Content-Length"));
         assert!(rendered.contains("wfd_video_formats"));
+    }
+
+    #[test]
+    fn session_timeout_is_read_when_present() {
+        let mut h = Headers::new();
+        h.insert("Session", "0F93F363;timeout=30");
+        assert_eq!(h.session_timeout(), Some(Duration::from_secs(30)));
+        h.insert("Session", "0F93F363");
+        assert_eq!(h.session_timeout(), None);
+    }
+
+    #[test]
+    fn transport_parses_single_ports_and_pairs() {
+        let setup: Transport = "RTP/AVP/UDP;unicast;client_port=19000".parse().unwrap();
+        assert_eq!(
+            setup.client_port,
+            PortPair {
+                rtp: 19000,
+                rtcp: None
+            }
+        );
+        assert_eq!(setup.server_port, None);
+        let answer: Transport = "RTP/AVP/UDP;unicast;client_port=19000-19001;server_port=5000-5001"
+            .parse()
+            .unwrap();
+        assert_eq!(answer.client_port.rtcp, Some(19001));
+        assert_eq!(
+            answer.server_port,
+            Some(PortPair {
+                rtp: 5000,
+                rtcp: Some(5001)
+            })
+        );
+        assert_eq!(
+            answer.to_string(),
+            "RTP/AVP/UDP;unicast;client_port=19000-19001;server_port=5000-5001"
+        );
+        assert!("RTP/AVP/UDP;unicast".parse::<Transport>().is_err());
     }
 
     #[test]

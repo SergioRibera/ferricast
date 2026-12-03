@@ -1,76 +1,194 @@
-//! Miracast source session: drives M1-M7 against a discovered sink,
-//! then pumps MPEG2-TS/RTP MP2T to the negotiated UDP port.
+//! Miracast source session.
 //!
-//! The RTSP control plane is this type; the media plane is the
-//! `MpegTsMuxer` + `MpegTsRtpPacker` it owns. `send_frame` wraps an
-//! encoded H.264 access unit into TS packets, packs them 7-per-RTP,
-//! and ships the RTP on a bound UDP socket.
+//! The source listens for RTSP and the sink connects to it: over
+//! Wi-Fi Direct the sink dials the control port the source advertised
+//! in its WFD IE, over the LAN ([MS-MICE]) the source first tells the
+//! sink which port to dial. From there the source drives the exchange:
 //!
-//! Receiver-driven keyframe refresh (`wfd_idr_request`) is wired
-//! through [`CastSession::poll_keyframe_request`]; the state machine
-//! sets the flag when the sink sends the SET_PARAMETER mid-session.
+//! | | Direction | Message |
+//! |---|---|---|
+//! | M1 | source → sink | `OPTIONS` |
+//! | M2 | sink → source | `OPTIONS` |
+//! | M3 | source → sink | `GET_PARAMETER`: what the sink can do |
+//! | M4 | source → sink | `SET_PARAMETER`: the formats picked |
+//! | M5 | source → sink | `SET_PARAMETER wfd_trigger_method: SETUP` |
+//! | M6 | sink → source | `SETUP` |
+//! | M7 | sink → source | `PLAY` |
+//!
+//! After `PLAY` the media flows as MPEG2-TS over RTP while a task keeps
+//! the control connection: keep-alives (M16), `wfd_idr_request` from
+//! the sink, and teardown from either side.
+//!
+//! [MS-MICE]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-mice/
 
-use std::net::SocketAddr;
-use std::sync::Arc;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 use ferricast_core::{
-    AudioCodec, CastSession, ConnectOutcome, Device, EncodedFrame, FerricastError, Result,
-    StreamConfig,
+    AudioCodec, AudioFrame, CastSession, ConnectOutcome, Device, EncodedFrame, FerricastError,
+    Result, StreamConfig,
 };
 
+use crate::error::WfdError;
 use crate::parameters::{
-    AudioChoice, ClientRtpPorts, ContentProtection, H264Level, H264Profile, PresentationUrl,
-    TriggerMethod, VideoChoice, VideoFormats, VideoMode,
+    AudioChoice, AudioFormats, ClientRtpPorts, ParamBody, PresentationUrl, TriggerMethod,
+    VideoChoice, VideoFormats,
 };
-use crate::rtp::{MpegTsRtpPacker, RTP_TIMESTAMP_HZ};
+use crate::rtp::MpegTsRtpPacker;
 use crate::rtsp::{
-    Message, Method, Request, Response, RtspFramed, WFD_REQUIRE_TAG, build_options,
-    options_response,
+    Incoming, Message, Method, PortPair, Request, Response, RtspError, RtspFramed, RtspReader,
+    RtspWriter, Transport, WFD_REQUIRE_TAG, options_response,
 };
-use crate::transport::mice::{MICE_CONTROL_PORT, WFD_RTSP_PORT, mice_probe};
-use crate::ts::{MpegTsMuxer, TS_PACKET_SIZE};
+use crate::transport::mice::{MiceSignalling, WFD_RTSP_PORT};
+use crate::ts::{AudioStreamKind, LPCM_CHANNELS, LPCM_SAMPLE_RATE, MpegTsMuxer, TS_PACKET_SIZE};
 
-/// Timeouts tuned to the interop gotchas:
-/// - Keepalive at 30 s, sink timeout defaults to 60 s.
-/// - IDR response window ≤ 200 ms once the sink requests one.
-const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
-const RTSP_WALL_TIMEOUT: Duration = Duration::from_secs(10);
+const USER_AGENT: &str = concat!("FerriCast/", env!("CARGO_PKG_VERSION"));
+/// Request URI of every parameter exchange.
+const WFD_URI: &str = "rtsp://localhost/wfd1.0";
+/// Methods announced in the answer to M2.
+const SOURCE_METHODS: &[&str] = &[
+    WFD_REQUIRE_TAG,
+    "SETUP",
+    "TEARDOWN",
+    "PLAY",
+    "PAUSE",
+    "GET_PARAMETER",
+    "SET_PARAMETER",
+];
 
-/// Miracast source session.
-pub struct MiracastSession {
-    rtsp: Option<RtspFramed>,
-    rtp: Option<UdpSocket>,
-    rtp_peer: Option<SocketAddr>,
-    muxer: MpegTsMuxer,
-    packer: MpegTsRtpPacker,
-    session_token: Option<String>,
-    rtsp_url: String,
-    keyframe_requested: Arc<AtomicBool>,
-    last_keyframe_check: std::time::Instant,
-    alive: bool,
-    end_reason: Option<FerricastError>,
+/// How long the sink gets to connect back. Sinks that ask their user
+/// to allow the connection do so before dialling.
+const SINK_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const SIGNALLING_TIMEOUT: Duration = Duration::from_secs(10);
+/// Time limit of one request/response exchange.
+const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Session timeout announced in the answer to SETUP.
+const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+/// Keep-alives go out well inside the session timeout.
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+/// Keep-alives left unanswered before the sink counts as gone.
+const KEEPALIVE_MISSES: u8 = 2;
+/// How long the sink gets to send TEARDOWN once asked to.
+const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Stream time of the first frame. Above zero so the program clock,
+/// which trails the timestamps, and audio captured slightly before the
+/// first video frame both stay positive.
+const STREAM_ORIGIN_US: u64 = 1_000_000;
+
+/// Why a session ended without the caller stopping it.
+#[derive(Debug)]
+enum End {
+    /// The sink or its user ended it on purpose.
+    SinkStopped(&'static str),
+    /// The control connection failed.
+    Lost(String),
 }
 
-impl Default for MiracastSession {
-    fn default() -> Self {
-        Self {
-            rtsp: None,
-            rtp: None,
-            rtp_peer: None,
-            muxer: MpegTsMuxer::new(None),
-            packer: MpegTsRtpPacker::new(),
-            session_token: None,
-            rtsp_url: String::new(),
-            keyframe_requested: Arc::new(AtomicBool::new(false)),
-            last_keyframe_check: std::time::Instant::now(),
-            alive: false,
-            end_reason: None,
+/// State the control task shares with the session.
+#[derive(Debug, Default)]
+struct Shared {
+    keyframe_requested: AtomicBool,
+    end: OnceLock<End>,
+}
+
+impl Shared {
+    fn end(&self, end: End) {
+        // The first reason is the cause; later ones are fallout.
+        let _ = self.end.set(end);
+    }
+
+    /// Answers a request that needs no more than acknowledging, and
+    /// notes a request for a key frame.
+    fn answer(&self, request: &Request) -> Response {
+        match request.method {
+            Method::SetParameter => {
+                let body = String::from_utf8_lossy(&request.body);
+                if ParamBody::decode(&body).contains("wfd_idr_request") {
+                    self.keyframe_requested.store(true, Ordering::Release);
+                }
+                Response::ok()
+            }
+            Method::GetParameter | Method::Play | Method::Pause | Method::Teardown => {
+                Response::ok()
+            }
+            Method::Options => options_response(SOURCE_METHODS),
+            Method::Setup => Response::new(455, "Method Not Valid in This State"),
+            Method::Other => Response::not_implemented(),
         }
     }
+}
+
+/// What M3 and M4 settled.
+#[derive(Debug, Clone, Copy)]
+struct Negotiated {
+    video: VideoChoice,
+    audio: Option<AudioChoice>,
+}
+
+/// The media path of a playing session.
+struct Media {
+    socket: UdpSocket,
+    /// Bound only to keep the RTCP port the sink was told about ours.
+    _rtcp: Option<UdpSocket>,
+    muxer: MpegTsMuxer,
+    packer: MpegTsRtpPacker,
+    audio: Option<AudioChoice>,
+    /// Capture time of the first unit sent.
+    origin_us: Option<u64>,
+    warned_audio_format: bool,
+}
+
+impl Media {
+    /// Capture time to 90 kHz stream time.
+    fn stream_time(&mut self, timestamp_us: u64) -> u64 {
+        let origin = *self.origin_us.get_or_insert(timestamp_us);
+        (timestamp_us + STREAM_ORIGIN_US).saturating_sub(origin) * 9 / 100
+    }
+
+    async fn send(&mut self, ts: &[u8], stream_time: u64) {
+        let rtp_time = u32::try_from(stream_time & 0xFFFF_FFFF).unwrap_or(0);
+        let mut datagrams = Vec::new();
+        for packet in ts.chunks_exact(TS_PACKET_SIZE) {
+            datagrams.extend(self.packer.push_ts(packet, rtp_time));
+        }
+        // A unit never waits in the packer for the next one.
+        datagrams.extend(self.packer.flush(rtp_time));
+        for datagram in datagrams {
+            // A datagram that cannot leave is a lost packet like any
+            // other. Whether the sink is still there is for the
+            // control connection to say.
+            if let Err(error) = self.socket.send(&datagram).await {
+                tracing::debug!(%error, "miracast: RTP datagram not sent");
+            }
+        }
+    }
+}
+
+/// The task holding the control connection of a playing session.
+struct Control {
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+/// Miracast source session.
+#[derive(Default)]
+pub struct MiracastSession {
+    signalling: Option<MiceSignalling>,
+    /// The control connection between `connect` and `setup_stream`.
+    rtsp: Option<RtspFramed>,
+    media: Option<Media>,
+    control: Option<Control>,
+    negotiated: Option<Negotiated>,
+    shared: Arc<Shared>,
+    connected: bool,
+    #[cfg(target_os = "linux")]
+    p2p: Option<crate::transport::linux_p2p::LinuxP2pClient>,
 }
 
 impl MiracastSession {
@@ -79,343 +197,493 @@ impl MiracastSession {
         Self::default()
     }
 
-    async fn open_rtsp(&mut self, addr: SocketAddr) -> Result<()> {
-        tracing::info!(peer = %addr, "miracast: opening RTSP");
-        let stream = tokio::time::timeout(RTSP_WALL_TIMEOUT, TcpStream::connect(addr))
-            .await
-            .map_err(|_| FerricastError::Timeout(format!("RTSP connect {addr}")))?
-            .map_err(FerricastError::Io)?;
-        stream.set_nodelay(true).ok();
-        self.rtsp = Some(RtspFramed::new(stream));
-        Ok(())
+    /// The video mode and formats the sink was told to expect, once
+    /// `setup_stream` has run.
+    #[must_use]
+    pub fn negotiated_video(&self) -> Option<VideoChoice> {
+        self.negotiated.map(|negotiated| negotiated.video)
     }
 
-    async fn do_m1_options(&mut self) -> Result<()> {
-        let framed = self
-            .rtsp
-            .as_mut()
-            .ok_or_else(|| FerricastError::Rtsp("no RTSP channel".into()))?;
-        framed
-            .send_request(build_options("FerriCast/0.1"))
-            .await
-            .map_err(rtsp_err)?;
-        match framed.read_message().await.map_err(rtsp_err)? {
-            Message::Response(resp) if resp.status == 200 => Ok(()),
-            Message::Response(resp) => Err(FerricastError::Rtsp(format!(
-                "M1 OPTIONS rejected: {} {}",
-                resp.status, resp.reason
-            ))),
-            Message::Request(_) => Err(FerricastError::Rtsp("expected response to M1".into())),
-        }
-    }
+    /// Runs M1 to M7 on `rtsp` and returns the media path, ready to
+    /// send.
+    async fn negotiate(
+        rtsp: &mut RtspFramed,
+        shared: &Shared,
+        config: &StreamConfig,
+    ) -> std::result::Result<(Negotiated, Media, String), WfdError> {
+        let answer = |request: &Request| shared.answer(request);
 
-    async fn handle_m2_reverse_options(&mut self) -> Result<()> {
-        let framed = self
-            .rtsp
-            .as_mut()
-            .ok_or_else(|| FerricastError::Rtsp("no RTSP channel".into()))?;
-        let msg = framed.read_message().await.map_err(rtsp_err)?;
-        let Message::Request(req) = msg else {
-            return Err(FerricastError::Rtsp("expected M2 OPTIONS".into()));
-        };
-        if req.method != Method::Options {
-            return Err(FerricastError::Rtsp(format!(
-                "expected OPTIONS, got {}",
-                req.raw_method
-            )));
-        }
-        let cseq = req.headers.cseq().unwrap_or(1).to_string();
-        let resp = options_response(&[
-            "SETUP",
-            "PLAY",
-            "PAUSE",
-            "TEARDOWN",
-            "GET_PARAMETER",
-            "SET_PARAMETER",
-        ])
-        .with_header("cseq", cseq);
-        framed.send_response(resp).await.map_err(rtsp_err)?;
-        Ok(())
-    }
-
-    async fn do_m3_capability_probe(&mut self) -> Result<()> {
-        let framed = self
-            .rtsp
-            .as_mut()
-            .ok_or_else(|| FerricastError::Rtsp("no RTSP channel".into()))?;
-        let body = concat!(
-            "wfd_video_formats\r\n",
-            "wfd_audio_codecs\r\n",
-            "wfd_content_protection\r\n",
-            "wfd_client_rtp_ports\r\n",
-        );
-        let req = Request::new(Method::GetParameter, "rtsp://localhost/wfd1.0")
+        let m1 = Request::new(Method::Options, "*")
             .with_header("require", WFD_REQUIRE_TAG)
-            .with_body_params(body);
-        framed.send_request(req).await.map_err(rtsp_err)?;
-        match framed.read_message().await.map_err(rtsp_err)? {
-            Message::Response(resp) if resp.status == 200 => Ok(()),
-            Message::Response(resp) => Err(FerricastError::Rtsp(format!(
-                "M3 rejected: {} {}",
-                resp.status, resp.reason
-            ))),
-            Message::Request(_) => Err(FerricastError::Rtsp("expected response to M3".into())),
-        }
-    }
+            .with_header("user-agent", USER_AGENT);
+        let response =
+            WfdError::within("M1 OPTIONS", STEP_TIMEOUT, rtsp.request_with(m1, answer)).await?;
+        WfdError::accepted("M1 OPTIONS", response)?;
 
-    async fn do_m4_push_params(&mut self, local_ip: &str) -> Result<()> {
-        self.rtsp_url = format!("rtsp://{local_ip}/wfd1.0/streamid=0");
-        let video = VideoFormats::chosen(VideoChoice {
-            mode: VideoMode::lookup(crate::parameters::ResolutionTable::Cea, 5)
-                .unwrap_or(VideoMode::MANDATORY),
-            profile: H264Profile::ConstrainedBaseline,
-            level: H264Level::L3_1,
-        });
-        let audio = AudioChoice::Aac.format();
-        let rtp_ports = ClientRtpPorts::primary(19000);
-        let url = PresentationUrl::primary(self.rtsp_url.clone());
-        let body = format!(
-            "wfd_video_formats: {video}\r\n\
-             wfd_audio_codecs: {audio}\r\n\
-             wfd_content_protection: {cp}\r\n\
-             wfd_presentation_URL: {url}\r\n\
-             wfd_client_rtp_ports: {rtp_ports}\r\n",
-            cp = ContentProtection::None,
-        );
-        let req = Request::new(Method::SetParameter, "rtsp://localhost/wfd1.0")
-            .with_header("require", WFD_REQUIRE_TAG)
-            .with_body_params(body);
-        let framed = self
-            .rtsp
-            .as_mut()
-            .ok_or_else(|| FerricastError::Rtsp("no RTSP channel".into()))?;
-        framed.send_request(req).await.map_err(rtsp_err)?;
-        match framed.read_message().await.map_err(rtsp_err)? {
-            Message::Response(resp) if resp.status == 200 => Ok(()),
-            Message::Response(resp) => Err(FerricastError::Rtsp(format!(
-                "M4 rejected: {} {}",
-                resp.status, resp.reason
-            ))),
-            Message::Request(_) => Err(FerricastError::Rtsp("expected response to M4".into())),
-        }
-    }
+        let m2 = WfdError::within(
+            "M2 OPTIONS",
+            STEP_TIMEOUT,
+            rtsp.read_request_of(Method::Options, answer),
+        )
+        .await?;
+        WfdError::within(
+            "M2 OPTIONS",
+            STEP_TIMEOUT,
+            rtsp.reply(&m2, options_response(SOURCE_METHODS)),
+        )
+        .await?;
 
-    async fn do_m5_trigger_setup(&mut self) -> Result<()> {
-        let framed = self
-            .rtsp
-            .as_mut()
-            .ok_or_else(|| FerricastError::Rtsp("no RTSP channel".into()))?;
-        let req = Request::new(Method::SetParameter, "rtsp://localhost/wfd1.0")
-            .with_header("require", WFD_REQUIRE_TAG)
-            .with_body_params(format!("wfd_trigger_method: {}\r\n", TriggerMethod::Setup));
-        framed.send_request(req).await.map_err(rtsp_err)?;
-        match framed.read_message().await.map_err(rtsp_err)? {
-            Message::Response(resp) if resp.status == 200 => Ok(()),
-            Message::Response(resp) => Err(FerricastError::Rtsp(format!(
-                "M5 rejected: {} {}",
-                resp.status, resp.reason
-            ))),
-            Message::Request(_) => Err(FerricastError::Rtsp("expected response to M5".into())),
-        }
-    }
+        let asked = ParamBody::default()
+            .asking("wfd_video_formats")
+            .asking("wfd_audio_codecs")
+            .asking("wfd_client_rtp_ports");
+        let m3 = Request::new(Method::GetParameter, WFD_URI).with_body_params(asked.encode());
+        let response = WfdError::within(
+            "M3 GET_PARAMETER",
+            STEP_TIMEOUT,
+            rtsp.request_with(m3, answer),
+        )
+        .await?;
+        let response = WfdError::accepted("M3 GET_PARAMETER", response)?;
+        let capabilities = ParamBody::decode(&String::from_utf8_lossy(&response.body));
+        tracing::debug!(sink = ?capabilities, "miracast: sink capabilities");
 
-    async fn handle_m6_m7(&mut self, local_ip: &str) -> Result<()> {
-        let framed = self
-            .rtsp
-            .as_mut()
-            .ok_or_else(|| FerricastError::Rtsp("no RTSP channel".into()))?;
-        // M6 SETUP
-        let msg = framed.read_message().await.map_err(rtsp_err)?;
-        let Message::Request(setup) = msg else {
-            return Err(FerricastError::Rtsp("expected M6 SETUP".into()));
+        let video = capabilities
+            .parsed::<VideoFormats>("wfd_video_formats")?
+            .ok_or(WfdError::MissingParam("wfd_video_formats"))?
+            .choose(config.width, config.height, config.fps)
+            .ok_or(WfdError::NoVideoMode {
+                width: config.width,
+                height: config.height,
+                fps: config.fps,
+            })?;
+        let audio = match config.audio {
+            Some(_) => capabilities
+                .parsed::<AudioFormats>("wfd_audio_codecs")?
+                .and_then(|formats| formats.choose()),
+            None => None,
         };
-        if setup.method != Method::Setup {
-            return Err(FerricastError::Rtsp(format!(
-                "expected SETUP, got {}",
-                setup.raw_method
-            )));
+        let rtp_ports = capabilities
+            .parsed::<ClientRtpPorts>("wfd_client_rtp_ports")?
+            .ok_or(WfdError::MissingParam("wfd_client_rtp_ports"))?;
+        tracing::info!(
+            mode = %video.mode,
+            profile = ?video.profile,
+            level = ?video.level,
+            ?audio,
+            "miracast: formats picked"
+        );
+
+        let local_ip = rtsp.local_addr().ip();
+        let url = format!("rtsp://{local_ip}/wfd1.0/streamid=0");
+        let mut chosen =
+            ParamBody::default().with("wfd_video_formats", VideoFormats::chosen(video));
+        if let Some(audio) = audio {
+            chosen = chosen.with("wfd_audio_codecs", audio.format());
         }
-        let client_port = parse_client_port(setup.headers.get("transport").unwrap_or(""))
-            .ok_or_else(|| FerricastError::Rtsp("missing client_port in Transport".into()))?;
-        let udp = UdpSocket::bind(format!("{local_ip}:0"))
+        let chosen = chosen
+            .with("wfd_presentation_URL", PresentationUrl::primary(url))
+            .with("wfd_client_rtp_ports", rtp_ports);
+        let m4 = Request::new(Method::SetParameter, WFD_URI).with_body_params(chosen.encode());
+        let response = WfdError::within(
+            "M4 SET_PARAMETER",
+            STEP_TIMEOUT,
+            rtsp.request_with(m4, answer),
+        )
+        .await?;
+        WfdError::accepted("M4 SET_PARAMETER", response)?;
+
+        let trigger = ParamBody::default().with("wfd_trigger_method", TriggerMethod::Setup);
+        let m5 = Request::new(Method::SetParameter, WFD_URI).with_body_params(trigger.encode());
+        let response =
+            WfdError::within("M5 trigger", STEP_TIMEOUT, rtsp.request_with(m5, answer)).await?;
+        WfdError::accepted("M5 trigger", response)?;
+
+        let m6 = WfdError::within(
+            "M6 SETUP",
+            STEP_TIMEOUT,
+            rtsp.read_request_of(Method::Setup, answer),
+        )
+        .await?;
+        let wanted: Transport = m6
+            .headers
+            .get("transport")
+            .unwrap_or_default()
+            .parse()
+            .map_err(|source| WfdError::Rtsp {
+                step: "M6 SETUP",
+                source,
+            })?;
+        let (socket, rtcp) = bind_media_sockets(local_ip, wanted.client_port.rtcp.is_some())
             .await
-            .map_err(FerricastError::Io)?;
-        let server_port = udp.local_addr().map_err(FerricastError::Io)?.port();
-        let session_token = format!("{:08X}", rand::random::<u32>());
-        let transport = format!(
-            "RTP/AVP/UDP;unicast;client_port={client_port};server_port={server_port}-{server_port_plus1}",
-            server_port_plus1 = server_port + 1,
-        );
-        let cseq = setup.headers.cseq().unwrap_or(1).to_string();
-        let resp = Response::ok()
-            .with_header("cseq", cseq)
-            .with_header("session", format!("{session_token};timeout=60"))
-            .with_header("transport", transport);
-        framed.send_response(resp).await.map_err(rtsp_err)?;
-        self.rtp = Some(udp);
-        self.session_token = Some(session_token);
-
-        // M7 PLAY
-        let msg = framed.read_message().await.map_err(rtsp_err)?;
-        let Message::Request(play) = msg else {
-            return Err(FerricastError::Rtsp("expected M7 PLAY".into()));
+            .map_err(|source| WfdError::Io {
+                step: "binding the RTP socket",
+                source,
+            })?;
+        let io = |source| WfdError::Io {
+            step: "M6 SETUP",
+            source,
         };
-        if play.method != Method::Play {
-            return Err(FerricastError::Rtsp(format!(
-                "expected PLAY, got {}",
-                play.raw_method
-            )));
-        }
-        let cseq = play.headers.cseq().unwrap_or(2).to_string();
-        let resp = Response::ok()
-            .with_header("cseq", cseq)
-            .with_header("session", self.session_token.clone().unwrap_or_default());
-        framed.send_response(resp).await.map_err(rtsp_err)?;
+        let server_rtp = socket.local_addr().map_err(io)?.port();
+        let server_rtcp = match &rtcp {
+            Some(rtcp) => Some(rtcp.local_addr().map_err(io)?.port()),
+            None => None,
+        };
+        socket
+            .connect(SocketAddr::new(
+                rtsp.peer_addr().ip(),
+                wanted.client_port.rtp,
+            ))
+            .await
+            .map_err(io)?;
+        let session_id = format!("{:08X}", rand::random::<u32>());
+        let transport = Transport {
+            client_port: wanted.client_port,
+            server_port: Some(PortPair {
+                rtp: server_rtp,
+                rtcp: server_rtcp,
+            }),
+        };
+        let setup_answer = Response::ok()
+            .with_header(
+                "session",
+                format!("{session_id};timeout={}", SESSION_TIMEOUT.as_secs()),
+            )
+            .with_header("transport", transport.to_string());
+        WfdError::within("M6 SETUP", STEP_TIMEOUT, rtsp.reply(&m6, setup_answer)).await?;
 
-        let peer_ip = self
-            .rtsp
-            .as_ref()
-            .map(|f| f.peer_addr().ip())
-            .unwrap_or_else(|| "127.0.0.1".parse().expect("addr"));
-        self.rtp_peer = Some(SocketAddr::new(peer_ip, client_port));
-        Ok(())
+        let m7 = WfdError::within(
+            "M7 PLAY",
+            STEP_TIMEOUT,
+            rtsp.read_request_of(Method::Play, answer),
+        )
+        .await?;
+        let play_answer = Response::ok()
+            .with_header("session", session_id.clone())
+            .with_header("range", "npt=now-");
+        WfdError::within("M7 PLAY", STEP_TIMEOUT, rtsp.reply(&m7, play_answer)).await?;
+
+        let media = Media {
+            socket,
+            _rtcp: rtcp,
+            muxer: MpegTsMuxer::new(audio.map(|audio| match audio {
+                AudioChoice::Aac => AudioStreamKind::AacAdts,
+                AudioChoice::Lpcm => AudioStreamKind::Lpcm,
+            })),
+            packer: MpegTsRtpPacker::new(),
+            audio,
+            origin_us: None,
+            warned_audio_format: false,
+        };
+        Ok((Negotiated { video, audio }, media, session_id))
     }
 }
 
-fn parse_client_port(transport: &str) -> Option<u16> {
-    for tok in transport.split(';') {
-        if let Some(rest) = tok.trim().strip_prefix("client_port=") {
-            if let Some((p, _)) = rest.split_once('-') {
-                return p.parse().ok();
+/// Binds the RTP socket and, when the sink wants RTCP, the port above
+/// it.
+async fn bind_media_sockets(
+    local_ip: IpAddr,
+    with_rtcp: bool,
+) -> std::io::Result<(UdpSocket, Option<UdpSocket>)> {
+    const ATTEMPTS: usize = 16;
+    let mut last_error = None;
+    for _ in 0..ATTEMPTS {
+        let rtp = UdpSocket::bind(SocketAddr::new(local_ip, 0)).await?;
+        if !with_rtcp {
+            return Ok((rtp, None));
+        }
+        // RTCP sits on the port right above RTP, which may be taken.
+        let Some(rtcp_port) = rtp.local_addr()?.port().checked_add(1) else {
+            continue;
+        };
+        match UdpSocket::bind(SocketAddr::new(local_ip, rtcp_port)).await {
+            Ok(rtcp) => return Ok((rtp, Some(rtcp))),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| std::io::ErrorKind::AddrInUse.into()))
+}
+
+/// Listens where sinks expect a source's RTSP server. Over the LAN the
+/// port is announced, so any free one will do when 7236 is taken.
+async fn bind_rtsp_listener(fixed_port: bool) -> std::io::Result<TcpListener> {
+    let any = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+    match TcpListener::bind(SocketAddr::new(any, WFD_RTSP_PORT)).await {
+        Ok(listener) => Ok(listener),
+        Err(error) if fixed_port => Err(error),
+        Err(error) => {
+            tracing::debug!(%error, "miracast: port {WFD_RTSP_PORT} taken, using a free one");
+            TcpListener::bind(SocketAddr::new(any, 0)).await
+        }
+    }
+}
+
+/// Holds the control connection of a playing session until either side
+/// ends it.
+async fn run_control(
+    reader: RtspReader,
+    mut writer: RtspWriter,
+    session_id: String,
+    shared: Arc<Shared>,
+    mut stop: oneshot::Receiver<()>,
+) {
+    let mut incoming = Incoming::from(reader);
+    let mut keepalive = tokio::time::interval_at(
+        tokio::time::Instant::now() + KEEPALIVE_INTERVAL,
+        KEEPALIVE_INTERVAL,
+    );
+    let mut unanswered = 0u8;
+    loop {
+        tokio::select! {
+            message = incoming.recv() => match message {
+                Some(Ok(Message::Request(request))) => {
+                    let teardown = request.method == Method::Teardown;
+                    if let Err(error) = writer.reply(&request, shared.answer(&request)).await {
+                        shared.end(End::Lost(error.to_string()));
+                        break;
+                    }
+                    if teardown {
+                        shared.end(End::SinkStopped("the sink ended the session"));
+                        break;
+                    }
+                }
+                // Only keep-alives are outstanding here.
+                Some(Ok(Message::Response(_))) => unanswered = 0,
+                Some(Err(RtspError::Closed)) | None => {
+                    shared.end(End::SinkStopped("the sink closed the control connection"));
+                    break;
+                }
+                Some(Err(error)) => {
+                    shared.end(End::Lost(error.to_string()));
+                    break;
+                }
+            },
+            _ = keepalive.tick() => {
+                if unanswered >= KEEPALIVE_MISSES {
+                    shared.end(End::Lost("the sink stopped answering keep-alives".to_owned()));
+                    break;
+                }
+                unanswered += 1;
+                let m16 = Request::new(Method::GetParameter, WFD_URI)
+                    .with_header("session", session_id.clone());
+                if let Err(error) = writer.send_request(m16).await {
+                    shared.end(End::Lost(error.to_string()));
+                    break;
+                }
             }
-            return rest.parse().ok();
+            _ = &mut stop => {
+                teardown(&mut writer, &mut incoming, &session_id, &shared).await;
+                break;
+            }
         }
     }
-    None
 }
 
-fn rtsp_err(err: crate::rtsp::RtspError) -> FerricastError {
-    FerricastError::Rtsp(err.to_string())
+/// Ends the session from the source's side: the source asks, the sink
+/// sends the TEARDOWN.
+async fn teardown(
+    writer: &mut RtspWriter,
+    incoming: &mut Incoming,
+    session_id: &str,
+    shared: &Shared,
+) {
+    let trigger = ParamBody::default().with("wfd_trigger_method", TriggerMethod::Teardown);
+    let request = Request::new(Method::SetParameter, WFD_URI)
+        .with_header("session", session_id)
+        .with_body_params(trigger.encode());
+    if writer.send_request(request).await.is_err() {
+        return;
+    }
+    let sink_teardown = async {
+        while let Some(Ok(message)) = incoming.recv().await {
+            let Message::Request(request) = message else {
+                continue;
+            };
+            let done = request.method == Method::Teardown;
+            if writer
+                .reply(&request, shared.answer(&request))
+                .await
+                .is_err()
+                || done
+            {
+                break;
+            }
+        }
+    };
+    if tokio::time::timeout(TEARDOWN_TIMEOUT, sink_teardown)
+        .await
+        .is_err()
+    {
+        tracing::debug!("miracast: sink sent no TEARDOWN, closing anyway");
+    }
 }
 
 impl CastSession for MiracastSession {
     async fn connect(&mut self, device: &Device) -> Result<ConnectOutcome> {
-        // Wi-Fi Direct bridge (Linux): when the device was found via
-        // supplicant P2P discovery its metadata carries the peer object
-        // path. Trigger GO negotiation first and let the resulting
-        // group interface stand up before we even try RTSP.
+        let sink = device.addresses.primary();
+        let over_p2p = device.metadata.contains_key("p2p_peer_path");
+
+        // Listening comes first: a sink dials as soon as it can.
+        let listener = bind_rtsp_listener(over_p2p)
+            .await
+            .map_err(|source| WfdError::Io {
+                step: "listening for the sink",
+                source,
+            })?;
+        let rtsp_port = listener.local_addr()?.port();
+
         #[cfg(target_os = "linux")]
-        if let Some(peer_path) = device.metadata.get("p2p_peer_path").cloned() {
-            self.establish_wfd_p2p_group(&peer_path).await?;
+        if let Some(peer_path) = device.metadata.get("p2p_peer_path") {
+            self.join_p2p_group(peer_path).await?;
+        }
+        if !over_p2p {
+            let signalling =
+                MiceSignalling::announce(sink, &crate::host_name(), rtsp_port, SIGNALLING_TIMEOUT)
+                    .await
+                    .map_err(WfdError::from)?;
+            self.signalling = Some(signalling);
         }
 
-        let discovered = device.addresses.primary();
-        // The RTSP port lives on either a `rtsp_port` TXT record (MS-MICE
-        // advertises the MICE control port on its mDNS SRV and the WFD
-        // RTSP port separately in TXT) or falls back to the WFD-standard
-        // 7236 when discovery didn't carry it. Direct callers that don't
-        // go through discovery (loopback tests, manually-added devices)
-        // encode the real RTSP port in the device address itself.
-        let rtsp_port = device
-            .metadata
-            .get("rtsp_port")
-            .and_then(|v| v.parse::<u16>().ok())
-            .unwrap_or_else(|| {
-                // Heuristic: if the advertised port is the MICE control
-                // port we fall back to WFD_RTSP_PORT; otherwise trust
-                // whatever was put in the address.
-                if discovered.port() == MICE_CONTROL_PORT {
-                    WFD_RTSP_PORT
-                } else {
-                    discovered.port()
-                }
-            });
-        let mice_addr = SocketAddr::new(discovered.ip(), MICE_CONTROL_PORT);
-        match mice_probe(mice_addr, RTSP_WALL_TIMEOUT).await {
-            Ok(h) if h.is_ok() => tracing::debug!("miracast MICE probe OK"),
-            Ok(h) => {
-                tracing::warn!(status = h.status, "MICE probe non-zero status");
-            }
-            Err(e) => tracing::warn!(error = %e, "MICE probe skipped; attempting direct RTSP"),
-        }
-        let rtsp_addr = SocketAddr::new(discovered.ip(), rtsp_port);
-        self.open_rtsp(rtsp_addr).await?;
-        self.alive = true;
+        tracing::info!(%sink, rtsp_port, "miracast: waiting for the sink to connect");
+        let (stream, peer) = tokio::time::timeout(SINK_CONNECT_TIMEOUT, listener.accept())
+            .await
+            .map_err(|_| WfdError::Timeout {
+                step: "waiting for the sink to connect",
+                after: SINK_CONNECT_TIMEOUT,
+            })??;
+        tracing::info!(%peer, "miracast: sink connected");
+        self.rtsp = Some(RtspFramed::new(stream).map_err(|source| WfdError::Rtsp {
+            step: "accepting the sink",
+            source,
+        })?);
+        self.shared = Arc::default();
+        self.connected = true;
         Ok(ConnectOutcome::Ready)
     }
 
-    async fn setup_stream(&mut self, _config: &StreamConfig) -> Result<()> {
-        // Source-side M1-M7.
-        self.do_m1_options().await?;
-        self.handle_m2_reverse_options().await?;
-        self.do_m3_capability_probe().await?;
-        let local_ip = local_ip_string(&self.rtsp)?;
-        self.do_m4_push_params(&local_ip).await?;
-        self.do_m5_trigger_setup().await?;
-        self.handle_m6_m7(&local_ip).await?;
+    async fn setup_stream(&mut self, config: &StreamConfig) -> Result<()> {
+        let mut rtsp = self
+            .rtsp
+            .take()
+            .ok_or(WfdError::WrongState("setup_stream"))?;
+        let (negotiated, media, session_id) =
+            match Self::negotiate(&mut rtsp, &self.shared, config).await {
+                Ok(done) => done,
+                Err(error) => {
+                    self.connected = false;
+                    return Err(error.into());
+                }
+            };
+        let (reader, writer) = rtsp.into_split();
+        let (stop, stopped) = oneshot::channel();
+        self.control = Some(Control {
+            stop,
+            task: tokio::spawn(run_control(
+                reader,
+                writer,
+                session_id,
+                Arc::clone(&self.shared),
+                stopped,
+            )),
+        });
+        self.negotiated = Some(negotiated);
+        self.media = Some(media);
         Ok(())
     }
 
     async fn send_frame(&mut self, frame: &EncodedFrame) -> Result<()> {
-        let rtp = self
-            .rtp
-            .as_ref()
-            .ok_or_else(|| FerricastError::Streaming("RTP socket not bound".into()))?;
-        let peer = self
-            .rtp_peer
-            .ok_or_else(|| FerricastError::Streaming("RTP peer not negotiated".into()))?;
-
-        let pts_90khz = frame.timestamp_us * u64::from(RTP_TIMESTAMP_HZ) / 1_000_000;
-        let rtp_time = u32::try_from(pts_90khz & 0xFFFF_FFFF).unwrap_or(0);
-        let ts = self
+        let media = self
+            .media
+            .as_mut()
+            .ok_or(WfdError::WrongState("send_frame"))?;
+        let stream_time = media.stream_time(frame.timestamp_us);
+        let ts = media
             .muxer
-            .pack_video(&frame.data, pts_90khz, frame.is_keyframe);
-        let mut datagrams = Vec::new();
-        for ts_packet in ts.chunks_exact(TS_PACKET_SIZE) {
-            datagrams.extend(self.packer.push_ts(ts_packet, rtp_time));
-        }
-        // An access unit never waits in the packer for the next one.
-        datagrams.extend(self.packer.flush(rtp_time));
-        for datagram in datagrams {
-            rtp.send_to(&datagram, peer)
-                .await
-                .map_err(FerricastError::Io)?;
-        }
+            .pack_video(&frame.data, stream_time, frame.is_keyframe);
+        media.send(&ts, stream_time).await;
+        Ok(())
+    }
+
+    async fn send_audio_frame(&mut self, frame: &AudioFrame) -> Result<()> {
+        let Some(media) = self.media.as_mut() else {
+            return Ok(());
+        };
+        let stream_time = media.stream_time(frame.timestamp_us);
+        let ts = match (media.audio, frame.codec) {
+            (Some(AudioChoice::Aac), AudioCodec::Aac) => {
+                media.muxer.pack_aac(&frame.data, stream_time)
+            }
+            (Some(AudioChoice::Lpcm), AudioCodec::Pcm)
+                if frame.sample_rate == LPCM_SAMPLE_RATE
+                    && frame.channels == u16::from(LPCM_CHANNELS) =>
+            {
+                media.muxer.pack_lpcm(&frame.data, stream_time)
+            }
+            (None, _) => return Ok(()),
+            (Some(negotiated), _) => {
+                if !media.warned_audio_format {
+                    media.warned_audio_format = true;
+                    tracing::warn!(
+                        ?negotiated,
+                        codec = ?frame.codec,
+                        sample_rate = frame.sample_rate,
+                        channels = frame.channels,
+                        "miracast: audio is not in the negotiated format, dropping it"
+                    );
+                }
+                return Ok(());
+            }
+        };
+        media.send(&ts, stream_time).await;
         Ok(())
     }
 
     async fn stop(&mut self) -> Result<()> {
-        if let Some(mut framed) = self.rtsp.take() {
-            let req = Request::new(Method::Teardown, self.rtsp_url.clone());
-            let _ = framed.send_request(req).await;
+        self.connected = false;
+        self.media = None;
+        self.rtsp = None;
+        if let Some(Control { stop, mut task }) = self.control.take() {
+            // The task is gone already when the sink ended the session.
+            let _ = stop.send(());
+            if tokio::time::timeout(TEARDOWN_TIMEOUT * 2, &mut task)
+                .await
+                .is_err()
+            {
+                task.abort();
+            }
         }
-        self.rtp = None;
-        self.rtp_peer = None;
-        self.alive = false;
+        if let Some(signalling) = self.signalling.take()
+            && let Err(error) = signalling.stop().await
+        {
+            tracing::debug!(%error, "miracast: STOP_PROJECTION not delivered");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.p2p = None;
+        }
         Ok(())
     }
 
     fn is_alive(&self) -> bool {
-        self.alive
+        self.connected && self.shared.end.get().is_none()
     }
 
     fn end_reason(&self) -> Option<FerricastError> {
-        self.end_reason.as_ref().map(|e| match e {
-            FerricastError::RemoteStopped(s) => FerricastError::RemoteStopped(s.clone()),
-            other => FerricastError::Streaming(other.to_string()),
+        self.shared.end.get().map(|end| match end {
+            End::SinkStopped(reason) => FerricastError::RemoteStopped((*reason).to_owned()),
+            End::Lost(reason) => FerricastError::Connection(reason.clone()),
         })
     }
 
     fn poll_keyframe_request(&mut self) -> bool {
-        if self.last_keyframe_check.elapsed() < Duration::from_millis(50) {
-            return false;
-        }
-        self.last_keyframe_check = std::time::Instant::now();
-        self.keyframe_requested.swap(false, Ordering::AcqRel)
+        self.shared.keyframe_requested.swap(false, Ordering::AcqRel)
     }
 
     fn preferred_audio_codec(&self) -> AudioCodec {
-        AudioCodec::Aac
+        match self.negotiated.and_then(|negotiated| negotiated.audio) {
+            Some(AudioChoice::Lpcm) => AudioCodec::Pcm,
+            Some(AudioChoice::Aac) | None => AudioCodec::Aac,
+        }
     }
 
     fn feeds_adaptive_bitrate(&self) -> bool {
@@ -423,40 +691,24 @@ impl CastSession for MiracastSession {
     }
 
     fn forced_keyframe_interval(&self) -> Option<Duration> {
-        // Miracast is receiver-driven via wfd_idr_request; don't pulse
-        // IDRs on a wall clock on top of that.
+        // The sink asks for a key frame when it needs one.
         None
     }
 }
 
-fn local_ip_string(_rtsp: &Option<RtspFramed>) -> Result<String> {
-    // Best-effort local IP: use the first non-loopback IPv4 advertised
-    // by the OS. Miracast requires the source's actual IP in the
-    // presentation URL — localhost breaks on real sinks.
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").map_err(FerricastError::Io)?;
-    socket.connect("8.8.8.8:80").map_err(FerricastError::Io)?;
-    Ok(socket
-        .local_addr()
-        .map_err(FerricastError::Io)?
-        .ip()
-        .to_string())
+impl Drop for MiracastSession {
+    fn drop(&mut self) {
+        if let Some(control) = self.control.take() {
+            control.task.abort();
+        }
+    }
 }
-
-/// Idle keep-alive timer: send `GET_PARAMETER` empty body every
-/// [`KEEPALIVE_INTERVAL`] to avoid the 60 s sink timeout. The caller
-/// wires this into its hot loop; the function is documented so callers
-/// don't accidentally drop it.
-#[doc(alias = "wfd_keepalive")]
-pub const KEEPALIVE: Duration = KEEPALIVE_INTERVAL;
 
 #[cfg(target_os = "linux")]
 impl MiracastSession {
-    /// Open a short-lived supplicant client, trigger GO negotiation
-    /// with `peer_path`, and wait for the `GroupStarted` signal. On
-    /// success the virtual group interface is up and routable; by WFD
-    /// convention the GO advertises itself on `192.168.49.1` so RTSP
-    /// goes there unless the caller overrode the device address.
-    async fn establish_wfd_p2p_group(&mut self, peer_path: &str) -> Result<()> {
+    /// Forms the Wi-Fi Direct group with the sink. The group, and with
+    /// it the link, lasts as long as the supplicant client is kept.
+    async fn join_p2p_group(&mut self, peer_path: &str) -> Result<()> {
         use crate::ie::{DeviceInformation, WfdIe};
         use crate::transport::linux_p2p::LinuxP2pClient;
 
@@ -473,9 +725,7 @@ impl MiracastSession {
             role = ?group.role,
             "miracast: Wi-Fi Direct group up"
         );
-        // Give supplicant a beat to publish a DHCP lease on the new
-        // iface — stream open wrangles the rest.
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        self.p2p = Some(client);
         Ok(())
     }
 }
