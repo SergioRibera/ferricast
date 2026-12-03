@@ -27,7 +27,7 @@ use crate::rtsp::{
     Headers, Message, Method, Request, Response, RtspFramed, WFD_REQUIRE_TAG, options_response,
 };
 use crate::transport::mice::{MICE_SERVICE_TYPE, WFD_RTSP_PORT};
-use crate::ts::{AUDIO_PID, MpegTsDemuxer, VIDEO_PID};
+use crate::ts::{MpegTsDemuxer, StreamKind};
 
 /// Push channel capacity: ~1 s of 1080p30 video at 5 Mbps is a few
 /// hundred packets. 1024 keeps the decoder on real hardware from
@@ -634,7 +634,7 @@ fn rtsp_err(err: crate::rtsp::RtspError) -> FerricastError {
 /// EncodedFrame / AudioFrame into the push stream. Exits on socket
 /// error, task abort, or when every receiver dropped.
 async fn rtp_pump(socket: UdpSocket, tx: PushSender) {
-    let mut demux = MpegTsDemuxer::new();
+    let mut demux = MpegTsDemuxer::default();
     let mut buf = vec![0u8; RTP_PACKET_SIZE.max(2048)];
     loop {
         let (n, _src) = match socket.recv_from(&mut buf).await {
@@ -670,8 +670,8 @@ async fn rtp_pump(socket: UdpSocket, tx: PushSender) {
 fn pes_to_media_packet(unit: &crate::ts::PesUnit) -> Option<MediaPacket> {
     // 90 kHz PTS → µs at the receiver side.
     let timestamp_us = unit.pts_90khz.map_or(0, |pts| pts * 1_000_000 / 90_000);
-    match unit.pid {
-        VIDEO_PID => {
+    match unit.kind {
+        StreamKind::H264 => {
             let is_keyframe = detect_h264_idr(&unit.payload);
             Some(MediaPacket::Video(EncodedFrame {
                 codec: Codec::H264,
@@ -682,14 +682,21 @@ fn pes_to_media_packet(unit: &crate::ts::PesUnit) -> Option<MediaPacket> {
                 pts_dts: (timestamp_us, timestamp_us),
             }))
         }
-        AUDIO_PID => Some(MediaPacket::Audio(AudioFrame {
+        StreamKind::AacAdts => Some(MediaPacket::Audio(AudioFrame {
             codec: AudioCodec::Aac,
             data: unit.payload.clone(),
             timestamp_us,
             sample_rate: 48_000,
             channels: 2,
         })),
-        _ => None,
+        StreamKind::Lpcm { sample_rate } => Some(MediaPacket::Audio(AudioFrame {
+            codec: AudioCodec::Pcm,
+            data: unit.payload.clone(),
+            timestamp_us,
+            sample_rate,
+            channels: 2,
+        })),
+        StreamKind::Other(_) => None,
     }
 }
 

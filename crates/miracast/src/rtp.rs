@@ -1,20 +1,18 @@
 //! RTP MP2T packer/parser for Miracast.
 //!
-//! RFC 2250 payload type **33** (MP2T). Miracast mandates **exactly
-//! 7 TS packets per RTP packet** → 7 × 188 = 1316 B payload + 12 B RTP
-//! header = 1328 B UDP payload. Timestamp clock is 90 kHz, derived
-//! from the first TS packet's PCR. Marker bit is always 0. SSRC is
-//! random and stable for the whole session.
-//!
-//! No RTCP — Miracast disables it by default; don't advertise an RTCP
-//! port and ignore stray RTCP from well-meaning stacks.
+//! RFC 2250 payload type **33** (MP2T). An RTP packet carries up to
+//! seven TS packets: 7 × 188 = 1316 B of payload plus the 12 B header
+//! stays under an Ethernet MTU. A packet may be shorter, which is how
+//! the tail of an access unit leaves without waiting for the next one.
+//! The timestamp clock is 90 kHz, the marker bit is always 0 and the
+//! SSRC is random and stable for the whole session.
 
 use bytes::{BufMut, Bytes, BytesMut};
 use thiserror::Error;
 
 use crate::ts::TS_PACKET_SIZE;
 
-/// WFD-mandated TS packets per RTP packet.
+/// Most TS packets one RTP packet carries.
 pub const TS_PER_RTP: usize = 7;
 /// RTP header size in bytes (no CSRC, no extension).
 pub const RTP_HEADER_SIZE: usize = 12;
@@ -92,9 +90,9 @@ impl MpegTsRtpPacker {
     }
 
     /// Flush any buffered TS packets even if we don't have a full 7.
-    /// Used at end-of-stream only; mid-stream calls to this skip the
-    /// WFD constraint that every RTP packet carry exactly 7 TS
-    /// packets and some sinks will close the connection.
+    /// Called after every access unit: holding its last TS packets
+    /// back until the next unit fills the RTP packet would add a frame
+    /// of latency.
     pub fn flush(&mut self, timestamp_90khz: u32) -> Option<Bytes> {
         if self.pending.is_empty() {
             None

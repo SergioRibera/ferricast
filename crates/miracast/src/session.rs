@@ -32,7 +32,7 @@ use crate::rtsp::{
     options_response,
 };
 use crate::transport::mice::{MICE_CONTROL_PORT, WFD_RTSP_PORT, mice_probe};
-use crate::ts::{MpegTsMuxer, VideoAccessUnit};
+use crate::ts::{MpegTsMuxer, TS_PACKET_SIZE};
 
 /// Timeouts tuned to the interop gotchas:
 /// - Keepalive at 30 s, sink timeout defaults to 60 s.
@@ -61,7 +61,7 @@ impl Default for MiracastSession {
             rtsp: None,
             rtp: None,
             rtp_peer: None,
-            muxer: MpegTsMuxer::new(false),
+            muxer: MpegTsMuxer::new(None),
             packer: MpegTsRtpPacker::new(),
             session_token: None,
             rtsp_url: String::new(),
@@ -366,22 +366,20 @@ impl CastSession for MiracastSession {
             .ok_or_else(|| FerricastError::Streaming("RTP peer not negotiated".into()))?;
 
         let pts_90khz = frame.timestamp_us * u64::from(RTP_TIMESTAMP_HZ) / 1_000_000;
-        let au = VideoAccessUnit {
-            nalus: &frame.data,
-            pts_90khz,
-            is_keyframe: frame.is_keyframe,
-            carry_pcr: true,
-        };
-        for ts_packet in self.muxer.pack_video(&au) {
-            let completed = self.packer.push_ts(
-                &ts_packet,
-                u32::try_from(pts_90khz & 0xFFFF_FFFF).unwrap_or(0),
-            );
-            for rtp_pkt in completed {
-                rtp.send_to(&rtp_pkt, peer)
-                    .await
-                    .map_err(FerricastError::Io)?;
-            }
+        let rtp_time = u32::try_from(pts_90khz & 0xFFFF_FFFF).unwrap_or(0);
+        let ts = self
+            .muxer
+            .pack_video(&frame.data, pts_90khz, frame.is_keyframe);
+        let mut datagrams = Vec::new();
+        for ts_packet in ts.chunks_exact(TS_PACKET_SIZE) {
+            datagrams.extend(self.packer.push_ts(ts_packet, rtp_time));
+        }
+        // An access unit never waits in the packer for the next one.
+        datagrams.extend(self.packer.flush(rtp_time));
+        for datagram in datagrams {
+            rtp.send_to(&datagram, peer)
+                .await
+                .map_err(FerricastError::Io)?;
         }
         Ok(())
     }
