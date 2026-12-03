@@ -7,9 +7,12 @@
 //! The timestamp clock is 90 kHz, the marker bit is always 0 and the
 //! SSRC is random and stable for the whole session.
 
+use std::time::SystemTime;
+
 use bytes::{BufMut, Bytes, BytesMut};
 use thiserror::Error;
 
+use crate::rtcp::SenderReport;
 use crate::ts::TS_PACKET_SIZE;
 
 /// Most TS packets one RTP packet carries.
@@ -44,6 +47,10 @@ pub struct MpegTsRtpPacker {
     ssrc: u32,
     /// Pending TS packets that haven't yet filled a full RTP packet.
     pending: Vec<u8>,
+    /// Packets and payload bytes sent so far, as sender reports count
+    /// them.
+    packets: u32,
+    octets: u32,
 }
 
 impl MpegTsRtpPacker {
@@ -61,12 +68,27 @@ impl MpegTsRtpPacker {
             seq: rng.r#gen(),
             ssrc: rng.r#gen(),
             pending: Vec::with_capacity(RTP_PAYLOAD_SIZE),
+            packets: 0,
+            octets: 0,
         }
     }
 
     #[must_use]
     pub const fn ssrc(&self) -> u32 {
         self.ssrc
+    }
+
+    /// The sender report on what left so far. `rtp_time` is the stream
+    /// time at `at`.
+    #[must_use]
+    pub fn sender_report(&self, at: SystemTime, rtp_time: u32) -> SenderReport {
+        SenderReport {
+            ssrc: self.ssrc,
+            ntp: at.into(),
+            rtp_time,
+            packets: self.packets,
+            octets: self.octets,
+        }
     }
 
     /// Feed one 188-byte TS packet into the packer. Returns any RTP
@@ -117,6 +139,10 @@ impl MpegTsRtpPacker {
         // Rotate pending: drain the TS packets we just shipped.
         self.pending.drain(..payload_len);
         self.seq = self.seq.wrapping_add(1);
+        self.packets = self.packets.wrapping_add(1);
+        self.octets = self
+            .octets
+            .wrapping_add(u32::try_from(payload_len).unwrap_or(0));
         buf.freeze()
     }
 }

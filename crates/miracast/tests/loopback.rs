@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -17,6 +17,7 @@ use ferricast_core::{
     MediaPuller, PushedStream, ReceiverProtocol, StreamConfig,
 };
 use ferricast_miracast::parameters::{ClientRtpPorts, ParamBody, VideoFormats};
+use ferricast_miracast::rtcp::Report;
 use ferricast_miracast::rtp::MpegTsRtpPacker;
 use ferricast_miracast::rtsp::{
     Message, Method, Request, Response, RtspFramed, Transport, WFD_REQUIRE_TAG, options_response,
@@ -315,7 +316,7 @@ async fn source_sets_up_a_sink_that_wants_rtcp_and_tears_it_down() {
     init_logging();
     let signalling = TcpListener::bind((LOCALHOST, 0)).await.unwrap();
     let signalling_addr = signalling.local_addr().unwrap();
-    let rtp = UdpSocket::bind((LOCALHOST, 0)).await.unwrap();
+    let (rtp, rtcp) = port_pair().await;
     let rtp_port = rtp.local_addr().unwrap().port();
     let (idr_sent, idr_seen) = oneshot::channel();
 
@@ -413,6 +414,24 @@ async fn source_sets_up_a_sink_that_wants_rtcp_and_tears_it_down() {
         assert_eq!((len - 12) % TS_PACKET_SIZE, 0);
         assert_eq!(datagram[12], 0x47, "TS sync byte");
 
+        // The first sender report leaves with the first media, and
+        // the source takes the sink's reports where it sends its own.
+        let (len, from) = soon("RTCP", rtcp.recv_from(&mut datagram)).await.unwrap();
+        assert_eq!(from.port(), server.rtp + 1);
+        let reports = Report::parse_compound(&datagram[..len]);
+        let [Report::Sender { report, reception }] = reports.as_slice() else {
+            panic!("expected one sender report, got {reports:?}");
+        };
+        assert!(report.packets > 0 && report.octets > 0);
+        assert!(reception.is_empty());
+        let answer = Report::Receiver {
+            ssrc: 1,
+            reception: Vec::new(),
+        };
+        rtcp.send_to(&answer.encode("scripted-sink"), from)
+            .await
+            .unwrap();
+
         let idr = Request::new(Method::SetParameter, WFD_URI)
             .with_header("session", session)
             .with_body_params("wfd_idr_request\r\n");
@@ -465,6 +484,20 @@ const ANDROID_SOURCE_QUESTIONS: &[&str] = &[
     "microsoft_latency_management_capability",
     "intel_sink_version",
 ];
+
+/// An RTP socket with a second one on the port above it, where RTCP
+/// goes.
+async fn port_pair() -> (UdpSocket, UdpSocket) {
+    loop {
+        let rtp = UdpSocket::bind((LOCALHOST, 0)).await.unwrap();
+        let above = rtp.local_addr().unwrap().port().checked_add(1);
+        if let Some(port) = above
+            && let Ok(rtcp) = UdpSocket::bind((LOCALHOST, port)).await
+        {
+            return (rtp, rtcp);
+        }
+    }
+}
 
 /// Sends one unit as the source would: packed into RTP, flushed at
 /// its end.
@@ -560,7 +593,7 @@ async fn sink_answers_a_source_that_asks_for_everything_and_plays_lpcm() {
         assert_eq!(m6.uri, url);
         let transport: Transport = m6.headers.get("transport").unwrap().parse().unwrap();
         assert_eq!(transport.client_port.rtp, ports.rtp_port0);
-        let rtp = UdpSocket::bind((LOCALHOST, 0)).await.unwrap();
+        let (rtp, rtcp) = port_pair().await;
         rtp.connect((LOCALHOST, transport.client_port.rtp))
             .await
             .unwrap();
@@ -571,8 +604,9 @@ async fn sink_answers_a_source_that_asks_for_everything_and_plays_lpcm() {
                 .with_header(
                     "transport",
                     format!(
-                        "{transport};server_port={}",
-                        rtp.local_addr().unwrap().port()
+                        "{transport};server_port={}-{}",
+                        rtp.local_addr().unwrap().port(),
+                        rtcp.local_addr().unwrap().port()
                     ),
                 ),
         )
@@ -606,6 +640,38 @@ async fn sink_answers_a_source_that_asks_for_everything_and_plays_lpcm() {
             send_unit(&rtp, &mut packer, &ts, time).await;
             let ts = muxer.pack_lpcm(&[0u8; 1920], u64::from(time));
             send_unit(&rtp, &mut packer, &ts, time).await;
+        }
+
+        // The sink reports on the stream to the port named in the
+        // answer to its SETUP, and echoes the sender report it got.
+        let sent = packer.sender_report(SystemTime::now(), 105_000);
+        let sender_report = Report::Sender {
+            report: sent,
+            reception: Vec::new(),
+        };
+        rtcp.send_to(
+            &sender_report.encode("scripted-source"),
+            (LOCALHOST, transport.client_port.rtp + 1),
+        )
+        .await
+        .unwrap();
+        // A report that left before the sender report reached the
+        // sink does not echo it yet; the next one does.
+        let mut datagram = [0u8; 1500];
+        loop {
+            let (len, _) = soon("receiver report", rtcp.recv_from(&mut datagram))
+                .await
+                .unwrap();
+            let reports = Report::parse_compound(&datagram[..len]);
+            let [Report::Receiver { reception, .. }] = reports.as_slice() else {
+                panic!("expected one receiver report, got {reports:?}");
+            };
+            assert_eq!(reception.len(), 1);
+            assert_eq!(reception[0].source, sent.ssrc);
+            assert_eq!(reception[0].lost, 0);
+            if reception[0].last_sender_report == sent.ntp.middle() {
+                break;
+            }
         }
         (rtsp, mice, url)
     });

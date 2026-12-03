@@ -41,6 +41,7 @@ use crate::parameters::{
     AudioFormat, AudioFormats, ClientRtpPorts, ParamBody, PresentationUrl, TriggerMethod,
     VideoFormats,
 };
+use crate::rtcp::{REPORT_INTERVAL, Reception, Report};
 use crate::rtp::{RTP_PACKET_SIZE, RtpMp2tPacket};
 use crate::rtsp::{
     Incoming, Message, Method, PortPair, Request, Response, RtspError, RtspFramed, RtspWriter,
@@ -54,6 +55,8 @@ const USER_AGENT: &str = concat!("FerriCast/", env!("CARGO_PKG_VERSION"));
 const WFD_URI: &str = "rtsp://localhost/wfd1.0";
 /// Methods announced in the answer to M1.
 const SINK_METHODS: &[&str] = &[WFD_REQUIRE_TAG, "GET_PARAMETER", "SET_PARAMETER"];
+/// How this sink names itself in its RTCP reports.
+const RTCP_CNAME: &str = "ferricast-sink";
 
 /// How long a source gets to say where it listens once it connected.
 const SOURCE_READY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -163,6 +166,8 @@ struct Agreed {
     url: String,
     session_id: String,
     timeout: Duration,
+    /// Where the source takes RTCP, when it said.
+    source_rtcp: Option<u16>,
 }
 
 impl Negotiation {
@@ -296,6 +301,12 @@ impl Negotiation {
         )
         .await?;
         let response = WfdError::accepted("M6 SETUP", response)?;
+        let source_rtcp = response
+            .headers
+            .get("transport")
+            .and_then(|transport| transport.parse::<Transport>().ok())
+            .and_then(|transport| transport.server_port)
+            .and_then(|ports| ports.rtcp);
         let session_id = response
             .headers
             .session()
@@ -319,6 +330,7 @@ impl Negotiation {
             url,
             session_id,
             timeout,
+            source_rtcp,
         })
     }
 
@@ -380,17 +392,108 @@ struct Pump {
     /// Video is dropped up to the next key frame: at the start, and
     /// after frames were lost to a full queue.
     awaiting_keyframe: bool,
+    feedback: Option<Feedback>,
+}
+
+/// The RTCP side of the stream. The socket sits on the port above the
+/// RTP one, where a source sends its reports by convention; reception
+/// reports go back once the source said, or showed, where it takes
+/// them.
+struct Feedback {
+    socket: UdpSocket,
+    source: Option<SocketAddr>,
+    ssrc: u32,
+    reception: Reception,
+}
+
+impl Feedback {
+    /// Binds the port above `rtp_port`. `None` when it is taken: the
+    /// stream plays the same without reports.
+    async fn above(rtp_port: u16) -> Option<Self> {
+        let port = rtp_port.checked_add(1)?;
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).await.ok()?;
+        Some(Self {
+            socket,
+            source: None,
+            ssrc: rand::random(),
+            reception: Reception::default(),
+        })
+    }
+
+    /// The next RTCP datagram. Never resolves for a stream without
+    /// RTCP.
+    async fn recv(feedback: Option<&Self>, datagram: &mut [u8]) -> (usize, SocketAddr) {
+        let Some(feedback) = feedback else {
+            return std::future::pending().await;
+        };
+        loop {
+            // A failure here is a source that takes no reports
+            // (an ICMP error to one of ours), not the end of the
+            // stream.
+            if let Ok(received) = feedback.socket.recv_from(datagram).await {
+                return received;
+            }
+        }
+    }
+
+    fn heard(&mut self, datagram: &[u8], from: SocketAddr) {
+        for report in Report::parse_compound(datagram) {
+            if let Report::Sender { report, .. } = report {
+                self.reception
+                    .sender_reported(&report, std::time::Instant::now());
+                // A source that sends reports takes them where it
+                // sends from.
+                self.source.get_or_insert(from);
+            }
+        }
+    }
+
+    async fn report(&mut self) {
+        let Some(source) = self.source else {
+            return;
+        };
+        let Some(block) = self.reception.report(std::time::Instant::now()) else {
+            return;
+        };
+        let report = Report::Receiver {
+            ssrc: self.ssrc,
+            reception: vec![block],
+        };
+        if let Err(error) = self
+            .socket
+            .send_to(&report.encode(RTCP_CNAME), source)
+            .await
+        {
+            tracing::debug!(%error, "miracast sink: receiver report not sent");
+        }
+    }
 }
 
 impl Pump {
     async fn run(mut self) {
         let mut datagram = vec![0u8; RTP_PACKET_SIZE.max(2048)];
+        let mut control = [0u8; 1500];
+        let mut report_due = tokio::time::interval(REPORT_INTERVAL);
         loop {
-            let (len, from) = match self.socket.recv_from(&mut datagram).await {
-                Ok(received) => received,
-                Err(error) => {
-                    tracing::warn!(%error, "miracast sink: RTP socket failed");
-                    return;
+            let (len, from) = tokio::select! {
+                received = self.socket.recv_from(&mut datagram) => match received {
+                    Ok(received) => received,
+                    Err(error) => {
+                        tracing::warn!(%error, "miracast sink: RTP socket failed");
+                        return;
+                    }
+                },
+                (len, from) = Feedback::recv(self.feedback.as_ref(), &mut control) => {
+                    if from.ip() == self.source && let Some(feedback) = &mut self.feedback {
+                        feedback.heard(&control[..len], from);
+                    }
+                    continue;
+                }
+                _ = report_due.tick() => {
+                    if let Some(feedback) = &mut self.feedback {
+                        feedback.report().await;
+                    }
+                    continue;
                 }
             };
             if from.ip() != self.source {
@@ -400,6 +503,14 @@ impl Pump {
             let Ok(rtp) = RtpMp2tPacket::parse(&datagram[..len]) else {
                 continue;
             };
+            if let Some(feedback) = &mut self.feedback {
+                feedback.reception.record(
+                    rtp.ssrc,
+                    rtp.sequence,
+                    rtp.timestamp_90khz,
+                    std::time::Instant::now(),
+                );
+            }
             for ts_packet in rtp.ts_packets() {
                 for unit in self.demuxer.push_packet(ts_packet) {
                     if self.deliver(&unit).is_err() {
@@ -667,8 +778,13 @@ impl Session {
         };
         // Bound before the setup: the source learns the port in M3.
         let socket = bind_rtp_socket().map_err(io)?;
-        let mut params = Negotiation::new(socket.local_addr().map_err(io)?.port());
+        let rtp_port = socket.local_addr().map_err(io)?.port();
+        let mut feedback = Feedback::above(rtp_port).await;
+        let mut params = Negotiation::new(rtp_port);
         let agreed = params.run(&mut rtsp).await?;
+        if let (Some(feedback), Some(port)) = (&mut feedback, agreed.source_rtcp) {
+            feedback.source = Some(SocketAddr::new(rtsp.peer_addr().ip(), port));
+        }
         let info = params.media_info();
         tracing::info!(
             source = %arrival.rtsp,
@@ -690,6 +806,7 @@ impl Session {
                 demuxer: MpegTsDemuxer::default(),
                 discontinuities: 0,
                 awaiting_keyframe: true,
+                feedback,
             }
             .run(),
         );

@@ -25,6 +25,7 @@ pub mod handler;
 pub mod ie;
 pub mod parameters;
 pub mod receiver;
+pub mod rtcp;
 pub mod rtp;
 pub mod rtsp;
 pub(crate) mod self_filter;

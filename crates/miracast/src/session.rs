@@ -24,7 +24,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::oneshot;
@@ -40,6 +40,7 @@ use crate::parameters::{
     AudioChoice, AudioFormats, ClientRtpPorts, ParamBody, PresentationUrl, TriggerMethod,
     VideoChoice, VideoFormats,
 };
+use crate::rtcp::{REPORT_INTERVAL, Report};
 use crate::rtp::MpegTsRtpPacker;
 use crate::rtsp::{
     Incoming, Message, Method, PortPair, Request, Response, RtspError, RtspFramed, RtspReader,
@@ -49,6 +50,8 @@ use crate::transport::mice::{MiceSignalling, WFD_RTSP_PORT};
 use crate::ts::{AudioStreamKind, LPCM_CHANNELS, LPCM_SAMPLE_RATE, MpegTsMuxer, TS_PACKET_SIZE};
 
 const USER_AGENT: &str = concat!("FerriCast/", env!("CARGO_PKG_VERSION"));
+/// How this source names itself in its RTCP reports.
+const RTCP_CNAME: &str = "ferricast-source";
 /// Request URI of every parameter exchange.
 const WFD_URI: &str = "rtsp://localhost/wfd1.0";
 /// Methods announced in the answer to M2.
@@ -134,8 +137,8 @@ struct Negotiated {
 /// The media path of a playing session.
 struct Media {
     socket: UdpSocket,
-    /// Bound only to keep the RTCP port the sink was told about ours.
-    _rtcp: Option<UdpSocket>,
+    /// Reports to a sink that asked for RTCP.
+    reports: Option<Reports>,
     muxer: MpegTsMuxer,
     packer: MpegTsRtpPacker,
     audio: Option<AudioChoice>,
@@ -166,6 +169,55 @@ impl Media {
             if let Err(error) = self.socket.send(&datagram).await {
                 tracing::debug!(%error, "miracast: RTP datagram not sent");
             }
+        }
+        if let Some(reports) = &mut self.reports {
+            reports.exchange(&self.packer, rtp_time).await;
+        }
+    }
+}
+
+/// The RTCP side of the media path.
+struct Reports {
+    /// Connected to the sink's RTCP port.
+    socket: UdpSocket,
+    /// When the next sender report leaves.
+    due: Instant,
+}
+
+impl Reports {
+    /// Reads what the sink reported and sends a report of ours when
+    /// one is due. Called as media leaves, so a stream that stalls
+    /// reports nothing, which is what its sink should hear.
+    async fn exchange(&mut self, packer: &MpegTsRtpPacker, rtp_time: u32) {
+        let mut datagram = [0u8; 1500];
+        while let Ok(len) = self.socket.try_recv(&mut datagram) {
+            for report in Report::parse_compound(&datagram[..len]) {
+                let (Report::Sender { reception, .. } | Report::Receiver { reception, .. }) =
+                    report;
+                for block in reception
+                    .iter()
+                    .filter(|block| block.source == packer.ssrc())
+                {
+                    tracing::debug!(
+                        fraction_lost = block.fraction_lost,
+                        lost = block.lost,
+                        jitter = block.jitter,
+                        "miracast: sink reception report"
+                    );
+                }
+            }
+        }
+        let now = Instant::now();
+        if now < self.due {
+            return;
+        }
+        self.due = now + REPORT_INTERVAL;
+        let report = Report::Sender {
+            report: packer.sender_report(SystemTime::now(), rtp_time),
+            reception: Vec::new(),
+        };
+        if let Err(error) = self.socket.send(&report.encode(RTCP_CNAME)).await {
+            tracing::debug!(%error, "miracast: sender report not sent");
         }
     }
 }
@@ -336,6 +388,18 @@ impl MiracastSession {
             ))
             .await
             .map_err(io)?;
+        let reports = match (rtcp, wanted.client_port.rtcp) {
+            (Some(rtcp), Some(port)) => {
+                rtcp.connect(SocketAddr::new(rtsp.peer_addr().ip(), port))
+                    .await
+                    .map_err(io)?;
+                Some(Reports {
+                    socket: rtcp,
+                    due: Instant::now(),
+                })
+            }
+            _ => None,
+        };
         let session_id = format!("{:08X}", rand::random::<u32>());
         let transport = Transport {
             client_port: wanted.client_port,
@@ -365,7 +429,7 @@ impl MiracastSession {
 
         let media = Media {
             socket,
-            _rtcp: rtcp,
+            reports,
             muxer: MpegTsMuxer::new(audio.map(|audio| match audio {
                 AudioChoice::Aac => AudioStreamKind::AacAdts,
                 AudioChoice::Lpcm => AudioStreamKind::Lpcm,
