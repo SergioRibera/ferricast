@@ -116,7 +116,7 @@ pub fn open_pairing_dialog(
     });
 }
 
-/// Show `pin`, the code an `AirPlay` sender asks its user to type, in its
+/// Show `pin`, the code a sender asks its user to type, in its
 /// own always-on-top window. The caller closes it.
 pub async fn open_pin_window(platform: &Platform, pin: String) -> freya::winit::window::WindowId {
     let config = WindowConfig::new_app(PinDisplay { pin })
@@ -126,7 +126,7 @@ pub async fn open_pin_window(platform: &Platform, pin: String) -> freya::winit::
         .with_app_id("rs.sergioribera.ferricast.Pin")
         .with_window_attributes(|attrs, _| {
             attrs
-                .with_title("AirPlay PIN")
+                .with_title("Pairing PIN")
                 .with_window_level(WindowLevel::AlwaysOnTop)
         });
     platform.launch_window(config).await

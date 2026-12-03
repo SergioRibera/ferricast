@@ -246,6 +246,9 @@ pub enum GroupEvent {
     },
     /// The group is gone and the sink is listening again.
     Finished,
+    /// The PIN the source's user has to type, `None` once pairing is
+    /// over either way.
+    Pin(Option<String>),
 }
 
 /// The group a negotiation produced.
@@ -560,6 +563,7 @@ impl LinuxP2pClient {
             events,
             offered_pin: None,
             pin_due: None,
+            pin_shown: false,
             answered: None,
             negotiating: false,
             give_up_at: None,
@@ -736,6 +740,8 @@ struct Sink {
     offered_pin: Option<(OwnedObjectPath, String)>,
     /// When to tell the user that PIN.
     pin_due: Option<Instant>,
+    /// A PIN was reported and not withdrawn yet.
+    pin_shown: bool,
     /// The peer last answered. The supplicant can report one request
     /// twice, and a second `Connect` aborts the first.
     answered: Option<(OwnedObjectPath, Instant)>,
@@ -777,6 +783,8 @@ impl Sink {
                     self.pin_due = None;
                     if let Some((peer, pin)) = &self.offered_pin {
                         tracing::warn!(peer = %peer.as_str(), %pin, "miracast sink: PIN to type on the source → **{pin}** ←");
+                        let pin = pin.clone();
+                        self.show_pin(pin).await;
                     }
                 }
                 Some(message) = signals.pin_asked.next() => {
@@ -786,6 +794,7 @@ impl Sink {
                     if let Ok(peer) = message.body().deserialize::<OwnedObjectPath>() {
                         let pin = generate_wps_pin();
                         tracing::warn!(peer = %peer.as_str(), %pin, "miracast sink: PIN to type on the source → **{pin}** ←");
+                        self.show_pin(pin.clone()).await;
                         self.offered_pin = Some((peer, pin));
                         self.set_negotiating(true);
                     }
@@ -892,8 +901,22 @@ impl Sink {
         }
     }
 
+    /// Puts the PIN the source's user has to type in front of ours.
+    async fn show_pin(&mut self, pin: String) {
+        self.pin_shown = true;
+        // A closed channel ends the sink from its loop.
+        let _ = self.events.send(GroupEvent::Pin(Some(pin))).await;
+    }
+
+    async fn withdraw_pin(&mut self) {
+        if std::mem::take(&mut self.pin_shown) {
+            let _ = self.events.send(GroupEvent::Pin(None)).await;
+        }
+    }
+
     async fn negotiation_over(&mut self) {
         self.set_negotiating(false);
+        self.withdraw_pin().await;
         self.arm().await;
     }
 
@@ -922,6 +945,7 @@ impl Sink {
         self.group_up = true;
         self.unclaimed = None;
         self.set_negotiating(false);
+        self.withdraw_pin().await;
         let started = GroupEvent::Started {
             group,
             source_port: self.source_port,
@@ -965,9 +989,14 @@ impl Sink {
                 (PairingMode::PushButton, None) => {
                     let pin = generate_wps_pin();
                     tracing::warn!(%pin, "miracast sink: PIN to type on the source → **{pin}** ←");
+                    self.show_pin(pin.clone()).await;
                     ("display", Some(pin))
                 }
-                (PairingMode::DisplayPin(pin), None) => ("display", Some(pin.clone())),
+                (PairingMode::DisplayPin(pin), None) => {
+                    let pin = pin.clone();
+                    self.show_pin(pin.clone()).await;
+                    ("display", Some(pin))
+                }
                 (PairingMode::EnterPin(pin), None) => ("keypad", Some(pin.clone())),
             }
         };

@@ -242,5 +242,13 @@ pub trait ControlSession: Send + Sync {
         self.report_state(status.state)
     }
     fn close(&mut self) -> impl Future<Output = Result<()>> + Send;
+    /// Pairing codes to show before any sender is accepted, for
+    /// protocols whose pairing precedes the connection (a Wi-Fi Direct
+    /// PIN is typed before there is an IP link). `Some(pin)` is shown
+    /// until `None` withdraws it.
+    #[cfg(feature = "net")]
+    fn pairing_pins(&self) -> Option<tokio::sync::watch::Receiver<Option<String>>> {
+        None
+    }
     fn is_alive(&self) -> bool;
 }

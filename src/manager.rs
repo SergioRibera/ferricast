@@ -246,10 +246,12 @@ pub enum ManagerEvent {
         protocol: &'static str,
         remote: RemoteSender,
     },
-    /// The sender connected as `receiver_id` asks to pair with a PIN
-    /// (AirPlay `pair-pin-start`): show `Some(pin)` to the user, who types
-    /// it on the sender. `None` withdraws a PIN shown before (pairing
+    /// A sender asks to pair with a PIN (AirPlay `pair-pin-start`, Wi-Fi
+    /// Direct provisioning): show `Some(pin)` to the user, who types it
+    /// on the sender. `None` withdraws a PIN shown before (pairing
     /// finished or was abandoned); the session ending withdraws it too.
+    /// `receiver_id` is the session of a connected sender, or an id of
+    /// its own for a sender that pairs before it connects.
     ReceiverPin {
         receiver_id: Uuid,
         pin: Option<String>,

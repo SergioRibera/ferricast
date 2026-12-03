@@ -934,6 +934,10 @@ impl ControlSession for MiracastReceiverControl {
         Ok(())
     }
 
+    fn pairing_pins(&self) -> Option<watch::Receiver<Option<String>>> {
+        Some(self.rendezvous.pins())
+    }
+
     async fn close(&mut self) -> Result<()> {
         self.listener = None;
         let Some(mut session) = self.session.take() else {

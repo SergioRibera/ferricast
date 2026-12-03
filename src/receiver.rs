@@ -57,9 +57,13 @@ trait ErasedControlSession: Send + Sync {
     fn next_command(&mut self) -> BoxFut<'_, Result<MediaCommand>>;
     fn report_status(&mut self, status: PlaybackStatus) -> BoxFut<'_, Result<()>>;
     fn close(&mut self) -> BoxFut<'_, Result<()>>;
+    fn pairing_pins(&self) -> Option<watch::Receiver<Option<String>>>;
 }
 
 impl<T: ControlSession> ErasedControlSession for T {
+    fn pairing_pins(&self) -> Option<watch::Receiver<Option<String>>> {
+        ControlSession::pairing_pins(self)
+    }
     fn accept(&mut self) -> BoxFut<'_, Result<RemoteSender>> {
         Box::pin(ControlSession::accept(self))
     }
@@ -396,6 +400,16 @@ impl ReceiverHost {
     }
 }
 
+/// The next pairing code of a protocol that reports them, `None` once
+/// it stopped reporting. Pends for protocols that never do.
+async fn next_pin(pins: &mut Option<watch::Receiver<Option<String>>>) -> Option<Option<String>> {
+    let Some(pins) = pins else {
+        return std::future::pending().await;
+    };
+    pins.changed().await.ok()?;
+    Some(pins.borrow_and_update().clone())
+}
+
 /// Accept loop of one receiver protocol: every accepted control
 /// connection gets its own session task, so several senders can be
 /// connected at once.
@@ -410,6 +424,10 @@ impl Supervisor {
         let protocol = self.ctx.protocol;
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let mut sessions = JoinSet::new();
+        // Every control of a protocol reports the same codes.
+        let mut pins = first_control.pairing_pins();
+        // Codes shown before a sender connects belong to no session.
+        let pairing_id = Uuid::new_v4();
         let mut control = Some(first_control);
         let mut backoff = ACCEPT_BACKOFF_START;
 
@@ -431,6 +449,16 @@ impl Supervisor {
             };
             tokio::select! {
                 _ = self.cancel_rx.recv() => break,
+                changed = next_pin(&mut pins) => match changed {
+                    Some(pin) => {
+                        let _ = self
+                            .ctx
+                            .event_tx
+                            .send(ManagerEvent::ReceiverPin { receiver_id: pairing_id, pin })
+                            .await;
+                    }
+                    None => pins = None,
+                },
                 Some(joined) = sessions.join_next() => {
                     if let Err(e) = joined {
                         tracing::warn!(protocol, ?e, "receiver session task failed");

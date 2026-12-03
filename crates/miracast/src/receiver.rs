@@ -17,7 +17,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 use uuid::Uuid;
 
 use ferricast_core::{
@@ -36,6 +36,8 @@ pub use control::MiracastReceiverControl;
 pub(crate) struct Rendezvous {
     arrivals: mpsc::UnboundedSender<SocketAddr>,
     waiting: Arc<Mutex<mpsc::UnboundedReceiver<SocketAddr>>>,
+    /// The PIN a source pairing over Wi-Fi Direct has to be given.
+    pins: watch::Sender<Option<String>>,
 }
 
 impl Default for Rendezvous {
@@ -44,6 +46,7 @@ impl Default for Rendezvous {
         Self {
             arrivals,
             waiting: Arc::new(Mutex::new(waiting)),
+            pins: watch::Sender::default(),
         }
     }
 }
@@ -60,6 +63,20 @@ impl Rendezvous {
     fn announce(&self, rtsp: SocketAddr) {
         // The receiver lives as long as this handle does.
         let _ = self.arrivals.send(rtsp);
+    }
+
+    /// Shows the user the PIN to type on the source, or withdraws it.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only the Linux Wi-Fi Direct path pairs")
+    )]
+    fn offer(&self, pin: Option<String>) {
+        self.pins.send_replace(pin);
+    }
+
+    /// The PINs offered from now on.
+    fn pins(&self) -> watch::Receiver<Option<String>> {
+        self.pins.subscribe()
     }
 
     /// The next announced source. Cancellation safe.
@@ -269,6 +286,7 @@ impl Advertiser for MiracastReceiverAdvertiser {
         #[cfg(target_os = "linux")]
         if let Some(task) = self.p2p_task.take() {
             task.abort();
+            self.rendezvous.offer(None);
         }
         Ok(())
     }
@@ -312,6 +330,10 @@ impl MiracastReceiverAdvertiser {
                     GroupEvent::Started { group, source_port } => (group, source_port),
                     GroupEvent::Finished => {
                         link = None;
+                        continue;
+                    }
+                    GroupEvent::Pin(pin) => {
+                        rendezvous.offer(pin);
                         continue;
                     }
                 };
