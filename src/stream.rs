@@ -762,10 +762,10 @@ impl AudioStage {
 
 fn audio_encoder_available(codec: AudioCodec) -> bool {
     match codec {
-        AudioCodec::Aac => true,
+        AudioCodec::Aac | AudioCodec::Pcm => true,
         AudioCodec::Opus => cfg!(any(feature = "libopus", feature = "opus-rs")),
         AudioCodec::AacEld => cfg!(feature = "fdk-aac"),
-        AudioCodec::Pcm | AudioCodec::Alac => false,
+        AudioCodec::Alac => false,
     }
 }
 
@@ -1148,6 +1148,7 @@ async fn run_audio_pipeline(config: AudioStreamConfig, tx: mpsc::Sender<AudioFra
         #[cfg(any(feature = "libopus", feature = "opus-rs"))]
         AudioCodec::Opus => run_audio_pipeline_with(OpusEncoder::new(), config, tx).await,
         AudioCodec::Aac => run_audio_pipeline_with(AacEncoder::new(), config, tx).await,
+        AudioCodec::Pcm => run_pcm_pipeline(config, tx).await,
         // AirPlay decodes AAC-ELD at 44.1 kHz only; asking PipeWire for that
         // rate lets its resampler do the conversion.
         #[cfg(feature = "fdk-aac")]
@@ -1162,6 +1163,26 @@ async fn run_audio_pipeline(config: AudioStreamConfig, tx: mpsc::Sender<AudioFra
             "no {other:?} audio encoder in this build"
         ))),
     }
+}
+
+/// System audio capture as it comes, for receivers that take PCM,
+/// until the receiving side goes away.
+async fn run_pcm_pipeline(config: AudioStreamConfig, tx: mpsc::Sender<AudioFrame>) -> Result<()> {
+    let mut capture = NativeAudioCapture::new();
+    let cap_cfg = AudioCaptureConfig {
+        sample_rate: config.sample_rate,
+        channels: config.channels,
+    };
+    capture
+        .start(AudioSource::DefaultMonitor, cap_cfg, config.mute)
+        .await?;
+    let result = async {
+        while tx.send(capture.next_frame().await?).await.is_ok() {}
+        Ok(())
+    }
+    .await;
+    let _ = capture.stop().await;
+    result
 }
 
 /// System audio capture → encoder, until the receiving side goes
