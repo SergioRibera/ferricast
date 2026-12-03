@@ -712,7 +712,9 @@ impl MiracastSession {
         use crate::ie::{DeviceInformation, WfdIe};
         use crate::transport::linux_p2p::LinuxP2pClient;
 
-        let wfd_ie = WfdIe::new(DeviceInformation::linux_dual_role());
+        let wfd_ie = WfdIe::new(DeviceInformation::available(
+            crate::ie::DeviceRole::DualRole,
+        ));
         let client = LinuxP2pClient::connect(&wfd_ie)
             .await
             .map_err(|e| FerricastError::Connection(format!("wpa_supplicant: {e}")))?;

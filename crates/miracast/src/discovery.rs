@@ -172,7 +172,9 @@ fn is_mice(service: &mdns_sd::ResolvedService) -> bool {
 #[cfg(target_os = "linux")]
 impl MiracastDiscovery {
     async fn start_linux_p2p(&self, tx: mpsc::Sender<DiscoveryEvent>) -> Result<()> {
-        let wfd_ie = WfdIe::new(DeviceInformation::linux_dual_role());
+        let wfd_ie = WfdIe::new(DeviceInformation::available(
+            crate::ie::DeviceRole::DualRole,
+        ));
         let client = LinuxP2pClient::connect(&wfd_ie)
             .await
             .map_err(|e| FerricastError::Discovery(format!("wpa_supplicant: {e}")))?;

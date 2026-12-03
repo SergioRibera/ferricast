@@ -938,7 +938,10 @@ async fn arm_find(p2p: &Proxy<'_>) -> Result<(), TransportError> {
     if let Ok(conn) = Connection::system().await
         && let Ok(root) = Proxy::new(&conn, SUPPLICANT_BUS, SUPPLICANT_ROOT_PATH, ROOT_IFACE).await
     {
-        let ie = WfdIe::new(crate::ie::DeviceInformation::primary_sink()).to_subelements();
+        let ie = WfdIe::new(crate::ie::DeviceInformation::available(
+            crate::ie::DeviceRole::PrimarySink,
+        ))
+        .to_subelements();
         let _ = root.set_property("WFDIEs", Value::from(ie.to_vec())).await;
     }
     match p2p.call_method("Listen", &(0i32,)).await {
@@ -1264,8 +1267,10 @@ fn extract_wfd(bytes: &[u8]) -> Option<WfdIe> {
 /// GUI calls this to tell users "install wpa_supplicant" or "your
 /// adapter does not expose P2P" without blowing up on D-Bus errors.
 pub async fn probe_supplicant() -> Result<(), TransportError> {
-    let _ = LinuxP2pClient::connect(&WfdIe::new(crate::ie::DeviceInformation::linux_dual_role()))
-        .await?;
+    let _ = LinuxP2pClient::connect(&WfdIe::new(crate::ie::DeviceInformation::available(
+        crate::ie::DeviceRole::DualRole,
+    )))
+    .await?;
     Ok(())
 }
 

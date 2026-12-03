@@ -267,7 +267,9 @@ impl MiracastReceiverAdvertiser {
         use crate::transport::linux_p2p::LinuxP2pClient;
         use crate::transport::mice::WFD_RTSP_PORT;
 
-        let wfd_ie = WfdIe::new(DeviceInformation::primary_sink());
+        let wfd_ie = WfdIe::new(DeviceInformation::available(
+            crate::ie::DeviceRole::PrimarySink,
+        ));
         let client = LinuxP2pClient::connect(&wfd_ie)
             .await
             .map_err(|e| FerricastError::Receiver(format!("wpa_supplicant: {e}")))?;
