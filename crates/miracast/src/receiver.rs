@@ -244,6 +244,14 @@ impl Advertiser for MiracastReceiverAdvertiser {
         // loop can short-circuit when it encounters our own record.
         let mut txt = info.txt.clone();
         txt.insert("id".to_string(), info.device_id.clone());
+        // Windows only lists a sink found over mDNS that carries this
+        // key (MS-MICE: a GUID that identifies the receiver).
+        if let Ok(id) = Uuid::parse_str(&info.device_id) {
+            txt.insert(
+                "container_id".to_string(),
+                format!("{{{}}}", id.hyphenated().to_string().to_uppercase()),
+            );
+        }
         let service = mdns_sd::ServiceInfo::new(
             MICE_SERVICE_TYPE,
             &info.friendly_name,
