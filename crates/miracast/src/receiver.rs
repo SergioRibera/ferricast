@@ -19,8 +19,8 @@ use ferricast_core::{
 };
 
 use crate::parameters::{
-    AudioFormat, AudioFormats, ClientRtpPorts, ContentProtection, PresentationUrl, TriggerMethod,
-    VideoFormat,
+    AudioFormats, ClientRtpPorts, ContentProtection, ParamBody, PresentationUrl, TriggerMethod,
+    VideoFormats,
 };
 use crate::rtp::{RTP_PACKET_SIZE, RtpMp2tPacket};
 use crate::rtsp::{
@@ -443,8 +443,8 @@ async fn drive_sink_m1_m7(
     // --- M3: Source → Sink GET_PARAMETER probe. Respond with caps.
     let m3 = read_request(&mut framed).await?;
     expect_method(&m3, Method::GetParameter)?;
-    let video = VideoFormat::baseline_720p30();
-    let audio = AudioFormats(vec![AudioFormat::aac_mandatory()]);
+    let video = VideoFormats::sink_capabilities();
+    let audio = AudioFormats::sink_capabilities();
     let rtp_ports = ClientRtpPorts::primary(19000);
     let body = format!(
         "wfd_audio_codecs: {audio}\r\n\
@@ -474,17 +474,13 @@ async fn drive_sink_m1_m7(
     expect_method(&m4, Method::SetParameter)?;
     let m4_body = std::str::from_utf8(&m4.body)
         .map_err(|_| FerricastError::Rtsp("non-UTF8 M4 body".into()))?;
-    let m4_params = crate::parameters::decode_body(m4_body);
+    let m4_params = ParamBody::decode(m4_body);
     let presentation_url: PresentationUrl = m4_params
-        .iter()
-        .find(|p| p.name.eq_ignore_ascii_case("wfd_presentation_URL"))
-        .and_then(|p| p.value.as_deref())
+        .value("wfd_presentation_URL")
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| FerricastError::Rtsp("M4 missing wfd_presentation_URL".into()))?;
     let client_ports: ClientRtpPorts = m4_params
-        .iter()
-        .find(|p| p.name.eq_ignore_ascii_case("wfd_client_rtp_ports"))
-        .and_then(|p| p.value.as_deref())
+        .value("wfd_client_rtp_ports")
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| ClientRtpPorts::primary(19000));
     framed
@@ -499,10 +495,8 @@ async fn drive_sink_m1_m7(
     expect_method(&m5, Method::SetParameter)?;
     let m5_body = std::str::from_utf8(&m5.body)
         .map_err(|_| FerricastError::Rtsp("non-UTF8 M5 body".into()))?;
-    let trigger: TriggerMethod = crate::parameters::decode_body(m5_body)
-        .into_iter()
-        .find(|p| p.name.eq_ignore_ascii_case("wfd_trigger_method"))
-        .and_then(|p| p.value)
+    let trigger: TriggerMethod = ParamBody::decode(m5_body)
+        .value("wfd_trigger_method")
         .and_then(|v| v.parse().ok())
         .ok_or_else(|| FerricastError::Rtsp("M5 missing wfd_trigger_method".into()))?;
     if !matches!(trigger, TriggerMethod::Setup) {

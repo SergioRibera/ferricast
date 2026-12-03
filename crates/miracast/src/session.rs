@@ -23,7 +23,8 @@ use ferricast_core::{
 };
 
 use crate::parameters::{
-    ClientRtpPorts, ContentProtection, PresentationUrl, TriggerMethod, VideoFormat,
+    AudioChoice, ClientRtpPorts, ContentProtection, H264Level, H264Profile, PresentationUrl,
+    TriggerMethod, VideoChoice, VideoFormats, VideoMode,
 };
 use crate::rtp::{MpegTsRtpPacker, RTP_TIMESTAMP_HZ};
 use crate::rtsp::{
@@ -164,9 +165,13 @@ impl MiracastSession {
 
     async fn do_m4_push_params(&mut self, local_ip: &str) -> Result<()> {
         self.rtsp_url = format!("rtsp://{local_ip}/wfd1.0/streamid=0");
-        let video = VideoFormat::baseline_720p30();
-        let audio =
-            crate::parameters::AudioFormats(vec![crate::parameters::AudioFormat::aac_mandatory()]);
+        let video = VideoFormats::chosen(VideoChoice {
+            mode: VideoMode::lookup(crate::parameters::ResolutionTable::Cea, 5)
+                .unwrap_or(VideoMode::MANDATORY),
+            profile: H264Profile::ConstrainedBaseline,
+            level: H264Level::L3_1,
+        });
+        let audio = AudioChoice::Aac.format();
         let rtp_ports = ClientRtpPorts::primary(19000);
         let url = PresentationUrl::primary(self.rtsp_url.clone());
         let body = format!(
