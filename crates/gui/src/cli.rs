@@ -57,6 +57,14 @@ pub struct Cli {
     #[arg(long)]
     pub no_airplay_receiver: bool,
 
+    /// Disconnect from the Wi-Fi network while waiting for Miracast
+    /// sources over Wi-Fi Direct, and run their group on the freed
+    /// interface. For Wi-Fi drivers that cannot hold a second interface
+    /// next to the network (mt7925e). Linux only.
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    pub miracast_release_wifi: bool,
+
     /// Do not play the videos `AirPlay` senders hand over by URL (`AirPlay`
     /// video, what apps that cast videos rather than the screen use);
     /// only screen mirroring and audio are offered.

@@ -128,6 +128,12 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
             args.receiver_name.clone(),
             uuid::Uuid::new_v4().to_string(),
         );
+        #[cfg(target_os = "linux")]
+        let miracast_sink = if args.miracast_release_wifi {
+            miracast_sink.with_station_link(ferricast::miracast::StationLink::Release)
+        } else {
+            miracast_sink
+        };
         manager_builder.with_miracast_receiver(miracast_sink)
     };
     #[cfg(feature = "airplay")]
