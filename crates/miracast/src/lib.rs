@@ -39,7 +39,7 @@ pub use receiver::{MiracastReceiver, MiracastReceiverAdvertiser, MiracastReceive
 pub use session::MiracastSession;
 
 #[cfg(target_os = "linux")]
-pub use transport::linux_p2p::PairingMode;
+pub use transport::linux_p2p::{PairingMode, StationLink};
 
 /// This machine's name, as shown to the user of the device at the
 /// other end.

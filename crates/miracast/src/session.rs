@@ -188,7 +188,7 @@ pub struct MiracastSession {
     shared: Arc<Shared>,
     connected: bool,
     #[cfg(target_os = "linux")]
-    p2p: Option<crate::transport::linux_p2p::LinuxP2pClient>,
+    p2p: Option<WifiDirect>,
 }
 
 impl MiracastSession {
@@ -658,8 +658,10 @@ impl CastSession for MiracastSession {
             tracing::debug!(%error, "miracast: STOP_PROJECTION not delivered");
         }
         #[cfg(target_os = "linux")]
+        if let Some(WifiDirect { client, joined, .. }) = self.p2p.take()
+            && let Err(error) = client.leave(&joined.group).await
         {
-            self.p2p = None;
+            tracing::debug!(%error, "miracast: Wi-Fi Direct group not left");
         }
         Ok(())
     }
@@ -704,30 +706,55 @@ impl Drop for MiracastSession {
     }
 }
 
+/// The Wi-Fi Direct group a session runs over and the IP link on it.
+#[cfg(target_os = "linux")]
+struct WifiDirect {
+    client: crate::transport::linux_p2p::LinuxP2pClient,
+    joined: crate::transport::linux_p2p::JoinedGroup,
+    _link: crate::transport::dhcp::GroupLink,
+}
+
 #[cfg(target_os = "linux")]
 impl MiracastSession {
-    /// Forms the Wi-Fi Direct group with the sink. The group, and with
-    /// it the link, lasts as long as the supplicant client is kept.
+    /// Forms the Wi-Fi Direct group with the sink and gets both ends
+    /// an address on it, so the sink can reach the RTSP listener.
     async fn join_p2p_group(&mut self, peer_path: &str) -> Result<()> {
-        use crate::ie::{DeviceInformation, WfdIe};
-        use crate::transport::linux_p2p::LinuxP2pClient;
+        use crate::transport::dhcp::GroupLink;
+        use crate::transport::linux_p2p::{LinuxP2pClient, LocalRole};
 
-        let wfd_ie = WfdIe::new(DeviceInformation::available(
-            crate::ie::DeviceRole::DualRole,
-        ));
-        let client = LinuxP2pClient::connect(&wfd_ie)
+        let client = LinuxP2pClient::connect(LocalRole::Source)
             .await
             .map_err(|e| FerricastError::Connection(format!("wpa_supplicant: {e}")))?;
-        let group = client
+        let joined = client
             .connect_peer(peer_path)
             .await
-            .map_err(|e| FerricastError::Connection(format!("GO negotiation: {e}")))?;
-        tracing::info!(
-            interface = %group.interface_path,
-            role = ?group.role,
-            "miracast: Wi-Fi Direct group up"
-        );
-        self.p2p = Some(client);
-        Ok(())
+            .map_err(|e| FerricastError::Connection(format!("Wi-Fi Direct group: {e}")))?;
+        let link = async {
+            let ifname = client
+                .resolve_group_ifname(&joined.group.interface_path)
+                .await
+                .map_err(|e| FerricastError::Connection(format!("Wi-Fi Direct group: {e}")))?;
+            GroupLink::bring_up(&ifname, joined.group.role)
+                .await
+                .map_err(|e| FerricastError::Connection(format!("Wi-Fi Direct link: {e}")))
+        };
+        match link.await {
+            Ok(link) => {
+                tracing::info!(local = %link.local(), role = ?joined.group.role, "miracast: Wi-Fi Direct link up");
+                self.p2p = Some(WifiDirect {
+                    client,
+                    joined,
+                    _link: link,
+                });
+                Ok(())
+            }
+            Err(error) => {
+                // A group without a link is of no use to either end.
+                if let Err(error) = client.leave(&joined.group).await {
+                    tracing::debug!(%error, "miracast: Wi-Fi Direct group not left");
+                }
+                Err(error)
+            }
+        }
     }
 }

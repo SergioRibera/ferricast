@@ -80,6 +80,8 @@ pub struct MiracastReceiver {
     pub bind_port: u16,
     #[cfg(target_os = "linux")]
     pub pairing: crate::transport::linux_p2p::PairingMode,
+    #[cfg(target_os = "linux")]
+    pub station: crate::transport::linux_p2p::StationLink,
     rendezvous: Rendezvous,
 }
 
@@ -92,6 +94,8 @@ impl MiracastReceiver {
             bind_port: MICE_CONTROL_PORT,
             #[cfg(target_os = "linux")]
             pairing: crate::transport::linux_p2p::PairingMode::PushButton,
+            #[cfg(target_os = "linux")]
+            station: crate::transport::linux_p2p::StationLink::Keep,
             rendezvous: Rendezvous::default(),
         }
     }
@@ -115,6 +119,22 @@ impl MiracastReceiver {
     #[must_use]
     pub fn with_pairing(mut self, mode: crate::transport::linux_p2p::PairingMode) -> Self {
         self.pairing = mode;
+        self
+    }
+
+    /// What to do with the Wi-Fi network while listening for Wi-Fi
+    /// Direct sources (Linux only). The default keeps it; drivers
+    /// that cannot run a group next to it need
+    /// [`StationLink::Release`].
+    ///
+    /// [`StationLink::Release`]: crate::transport::linux_p2p::StationLink::Release
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub const fn with_station_link(
+        mut self,
+        station: crate::transport::linux_p2p::StationLink,
+    ) -> Self {
+        self.station = station;
         self
     }
 }
@@ -142,6 +162,8 @@ impl ReceiverProtocol for MiracastReceiver {
             p2p_task: None,
             #[cfg(target_os = "linux")]
             pairing: self.pairing.clone(),
+            #[cfg(target_os = "linux")]
+            station: self.station,
             #[cfg(target_os = "linux")]
             rendezvous: self.rendezvous.clone(),
         }
@@ -188,6 +210,8 @@ pub struct MiracastReceiverAdvertiser {
     p2p_task: Option<tokio::task::JoinHandle<()>>,
     #[cfg(target_os = "linux")]
     pairing: crate::transport::linux_p2p::PairingMode,
+    #[cfg(target_os = "linux")]
+    station: crate::transport::linux_p2p::StationLink,
     #[cfg(target_os = "linux")]
     rendezvous: Rendezvous,
 }
@@ -256,6 +280,10 @@ impl Advertiser for MiracastReceiverAdvertiser {
 
 #[cfg(target_os = "linux")]
 impl MiracastReceiverAdvertiser {
+    /// How long a source that joined our group gets to ask for an
+    /// address.
+    const SOURCE_ADDRESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
     /// Makes the sink visible to Wi-Fi Direct sources and, for every
     /// group one of them forms, brings the link up and announces the
     /// source to the control session.
@@ -263,58 +291,61 @@ impl MiracastReceiverAdvertiser {
         &self,
         device_name: String,
     ) -> Result<tokio::task::JoinHandle<()>> {
-        use crate::ie::{DeviceInformation, WfdIe};
-        use crate::transport::linux_p2p::LinuxP2pClient;
-        use crate::transport::mice::WFD_RTSP_PORT;
+        use crate::transport::dhcp::GroupLink;
+        use crate::transport::linux_p2p::{GroupEvent, LinuxP2pClient, LocalRole};
 
-        let wfd_ie = WfdIe::new(DeviceInformation::available(
-            crate::ie::DeviceRole::PrimarySink,
-        ));
-        let client = LinuxP2pClient::connect(&wfd_ie)
+        let client = LinuxP2pClient::connect(LocalRole::Sink)
             .await
             .map_err(|e| FerricastError::Receiver(format!("wpa_supplicant: {e}")))?;
         let mut groups = client
-            .listen_as_sink(&device_name, &self.pairing)
+            .listen_as_sink(&device_name, &self.pairing, self.station)
             .await
             .map_err(|e| FerricastError::Receiver(format!("Listen: {e}")))?;
         let rendezvous = self.rendezvous.clone();
 
         Ok(tokio::spawn(async move {
-            // `client` lives in this task: the WFD IE is advertised
-            // for as long as the supplicant connection is open.
-            while let Some(group) = groups.recv().await {
-                tracing::info!(
-                    iface = %group.interface_path,
-                    role = ?group.role,
-                    "miracast sink: Wi-Fi Direct group formed"
-                );
-                let ifname = match client.resolve_group_ifname(&group.interface_path).await {
-                    Ok(ifname) => ifname,
-                    Err(error) => {
-                        tracing::warn!(%error, "miracast sink: cannot resolve group interface");
+            // `client` lives in this task: the host advertises as a
+            // sink for as long as it does.
+            let mut link: Option<GroupLink> = None;
+            while let Some(event) = groups.recv().await {
+                let (group, source_port) = match event {
+                    GroupEvent::Started { group, source_port } => (group, source_port),
+                    GroupEvent::Finished => {
+                        link = None;
                         continue;
                     }
                 };
-                let lease = match crate::transport::dhcp::acquire_on(&ifname).await {
-                    Ok(lease) => lease,
-                    Err(error) => {
-                        tracing::error!(%error, %ifname, "miracast sink: no address on the group");
-                        continue;
-                    }
+                let up = async {
+                    let ifname = client
+                        .resolve_group_ifname(&group.interface_path)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let mut link = GroupLink::bring_up(&ifname, group.role)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let source = link
+                        .peer(Self::SOURCE_ADDRESS_TIMEOUT)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    Ok::<_, String>((link, source))
                 };
-                tracing::info!(addr = %lease.addr, %ifname, "miracast sink: group link up");
-                // The group owner hands out the addresses and is the
-                // source.
-                match lease.router {
-                    Some(source) => {
-                        rendezvous.announce(SocketAddr::new(source.into(), WFD_RTSP_PORT));
+                match up.await {
+                    Ok((up, source)) => {
+                        tracing::info!(local = %up.local(), %source, role = ?group.role, "miracast sink: Wi-Fi Direct link up");
+                        link = Some(up);
+                        rendezvous.announce(SocketAddr::new(source.into(), source_port));
                     }
-                    None => tracing::warn!(
-                        %ifname,
-                        "miracast sink: lease names no group owner, cannot reach the source"
-                    ),
+                    Err(error) => {
+                        tracing::error!(%error, "miracast sink: no link on the Wi-Fi Direct group");
+                        // Leaving it puts the sink back in the
+                        // source's picker for another try.
+                        if let Err(error) = client.leave(&group).await {
+                            tracing::debug!(%error, "miracast sink: Wi-Fi Direct group not left");
+                        }
+                    }
                 }
             }
+            drop(link);
         }))
     }
 }
