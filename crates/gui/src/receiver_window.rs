@@ -492,7 +492,10 @@ impl App for ReceiverWindowApp {
                     audio_counters.audio_output.store(true, Ordering::Relaxed);
                     loop {
                         let buf = tokio::select! {
-                            buf = rx.recv() => buf,
+                            // The flush first: taken after a buffer queued
+                            // behind it, it would also drop that buffer, which
+                            // then counts as backlog for good.
+                            biased;
                             () = audio_counters.audio_flushed.notified() => {
                                 // Stale audio (before a seek or a pause) must
                                 // not be heard; `clear` also pauses the sink.
@@ -500,6 +503,7 @@ impl App for ReceiverWindowApp {
                                 sink.play();
                                 continue;
                             }
+                            buf = rx.recv() => buf,
                         };
                         let Some(buf) = buf else { break };
                         if buf.epoch != audio_counters.audio_epoch() {
