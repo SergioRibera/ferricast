@@ -11,7 +11,7 @@
 //! consistent.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -97,6 +97,8 @@ struct Radio {
     searched_at: Option<Instant>,
     /// A burst was started and its end not seen yet.
     bursting: bool,
+    /// What the clients do with the Wi-Fi network the radio is on.
+    station: StationLink,
 }
 
 /// What the radio does between groups.
@@ -119,6 +121,7 @@ static RADIO: Mutex<Radio> = Mutex::new(Radio {
     incoming: false,
     searched_at: None,
     bursting: false,
+    station: StationLink::Keep,
 });
 
 impl Radio {
@@ -412,68 +415,136 @@ pub enum StationLink {
     Release,
 }
 
-/// NetworkManager kept from reconnecting the station while a sink
-/// runs its groups on the station interface. Left alone it tries the
-/// network again within seconds of every disconnect: the radio then
-/// sits on that network's channel instead of the listen channel, and
-/// its scans take the results a group being formed was waiting for.
+impl StationLink {
+    /// Makes this the choice of every client that connects from here
+    /// on. They share one radio: a client that had kept the station
+    /// would lose its interface to the one that releases it.
+    pub(crate) fn adopt(self) {
+        Radio::lock().station = self;
+    }
+}
+
+/// The Wi-Fi interface taken out of NetworkManager's hands while
+/// clients here run groups on it. Left in charge it reconnects the
+/// network within seconds of every disconnect and, between attempts,
+/// scans from a random address: the radio leaves the listen channel,
+/// the scans take the results a group being formed waits for, and a
+/// group on an address other than the radio's own gets no traffic.
 #[derive(Debug)]
 struct StationHold {
-    conn: Connection,
     device: OwnedObjectPath,
 }
 
+/// The hold the clients alive right now share.
+static STATION: tokio::sync::Mutex<Weak<StationHold>> = tokio::sync::Mutex::const_new(Weak::new());
+
 impl StationHold {
-    /// Has NetworkManager disconnect `ifname` and stay away from it.
-    /// `None` without a NetworkManager that knows the interface.
-    async fn take(conn: &Connection, ifname: &str) -> Option<Self> {
-        let manager = Proxy::new(
+    /// How long NetworkManager gets to let go of the interface.
+    const HANDOVER: Duration = Duration::from_secs(3);
+
+    /// The hold of every client, taken by the first. `None` when the
+    /// station is kept or NetworkManager does not manage it.
+    async fn shared(conn: &Connection) -> Option<Arc<Self>> {
+        let released = Radio::lock().station == StationLink::Release;
+        if !released {
+            return None;
+        }
+        let mut shared = STATION.lock().await;
+        if let Some(hold) = shared.upgrade() {
+            return Some(hold);
+        }
+        let hold = Arc::new(Self::take(conn).await?);
+        *shared = Arc::downgrade(&hold);
+        Some(hold)
+    }
+
+    async fn take(conn: &Connection) -> Option<Self> {
+        let root = Proxy::new(conn, SUPPLICANT_BUS, SUPPLICANT_ROOT_PATH, ROOT_IFACE)
+            .await
+            .ok()?;
+        let mut radio = None;
+        for path in root
+            .get_property::<Vec<OwnedObjectPath>>("Interfaces")
+            .await
+            .ok()?
+        {
+            if supports_p2p(conn, &path).await {
+                radio = Some(path);
+                break;
+            }
+        }
+        let radio = radio?;
+        let ifname: String = Proxy::new(conn, SUPPLICANT_BUS, radio.clone(), INTERFACE_IFACE)
+            .await
+            .ok()?
+            .get_property("Ifname")
+            .await
+            .ok()?;
+        let device: OwnedObjectPath = Proxy::new(
             conn,
             NETWORK_MANAGER_BUS,
             NETWORK_MANAGER_PATH,
             NETWORK_MANAGER_BUS,
         )
         .await
+        .ok()?
+        .call("GetDeviceByIpIface", &(ifname.as_str(),))
+        .await
         .ok()?;
-        let device: OwnedObjectPath = manager.call("GetDeviceByIpIface", &(ifname,)).await.ok()?;
-        let hold = Self {
-            conn: conn.clone(),
-            device,
-        };
-        let proxy = hold.proxy().await?;
-        // Covers a station that is not connected right now, which
-        // `Disconnect` refuses to touch.
-        if let Err(error) = proxy.set_property("Autoconnect", false).await {
-            tracing::debug!(%error, "sink: NetworkManager autoconnect not held");
-        }
-        if let Err(error) = proxy.call_method("Disconnect", &()).await {
-            tracing::debug!(%error, "sink: NetworkManager Device.Disconnect");
-        }
-        tracing::info!(
-            ifname,
-            "sink: NetworkManager holds the station off until the sink stops"
-        );
-        Some(hold)
-    }
-
-    async fn proxy(&self) -> Option<Proxy<'static>> {
-        Proxy::new(
-            &self.conn,
+        let managed = Proxy::new(
+            conn,
             NETWORK_MANAGER_BUS,
-            self.device.clone(),
+            device.clone(),
             NETWORK_MANAGER_DEVICE_IFACE,
         )
         .await
-        .ok()
+        .ok()?;
+        // A client that was killed leaves the interface as it held it.
+        let inherited = managed
+            .get_property::<bool>("Managed")
+            .await
+            .is_ok_and(|managed| !managed);
+        if let Err(error) = managed.set_property("Managed", false).await {
+            tracing::warn!(%error, ifname, "miracast: NetworkManager keeps the station");
+            return None;
+        }
+        let hold = Self { device };
+
+        // NetworkManager takes the link down and its supplicant
+        // interface with it on the way out.
+        let removed = async {
+            while root
+                .get_property::<Vec<OwnedObjectPath>>("Interfaces")
+                .await
+                .is_ok_and(|interfaces| interfaces.contains(&radio))
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        if !inherited && tokio::time::timeout(Self::HANDOVER, removed).await.is_ok() {
+            let mut args: HashMap<&str, Value> = HashMap::new();
+            args.insert("Ifname", Value::from(ifname.as_str()));
+            args.insert("Driver", Value::from("nl80211"));
+            if let Err(error) = root.call_method("CreateInterface", &(args,)).await {
+                tracing::warn!(%error, ifname, "miracast: CreateInterface after the handover");
+            }
+        } else if let Err(error) = super::dhcp::Link::raise(&ifname).await {
+            tracing::warn!(%error, ifname, "miracast: station interface left down");
+        }
+        tracing::info!(
+            ifname,
+            "miracast: station taken from NetworkManager until Wi-Fi Direct stops"
+        );
+        Some(hold)
     }
 }
 
 impl Drop for StationHold {
-    /// Lets NetworkManager reconnect the station.
+    /// Hands the interface back, and NetworkManager reconnects.
     fn drop(&mut self) {
         let device = self.device.clone();
         // On a thread and a connection of its own: this also runs
-        // while the runtime that owns `conn` is shutting down, where
+        // while the runtime the clients used is shutting down, where
         // nothing spawned on it would get to run.
         let handed_back = std::thread::Builder::new()
             .name("miracast-station-release".into())
@@ -492,7 +563,7 @@ impl Drop for StationHold {
                     )
                     .await
                     .ok()?
-                    .set_property("Autoconnect", true)
+                    .set_property("Managed", true)
                     .await
                     .ok()
                 })
@@ -501,8 +572,8 @@ impl Drop for StationHold {
             .and_then(|thread| thread.join().ok())
             .flatten();
         match handed_back {
-            Some(()) => tracing::info!("sink: station handed back to NetworkManager"),
-            None => tracing::warn!("sink: station not handed back, reconnect it by hand"),
+            Some(()) => tracing::info!("miracast: station handed back to NetworkManager"),
+            None => tracing::warn!("miracast: station not handed back to NetworkManager"),
         }
     }
 }
@@ -542,6 +613,7 @@ async fn until(deadline: Option<Instant>) {
 pub struct LinuxP2pClient {
     conn: Connection,
     interface_path: OwnedObjectPath,
+    _station: Option<Arc<StationHold>>,
     _presence: Presence,
 }
 
@@ -559,11 +631,14 @@ impl LinuxP2pClient {
         let conn = Connection::system()
             .await
             .map_err(|e| TransportError::LinuxP2p(format!("system bus: {e}")))?;
+        // Before the interface is looked up: the hold replaces it.
+        let station = StationHold::shared(&conn).await;
         let interface_path = resolve_or_create_interface(&conn).await?;
         tracing::info!(iface = %interface_path.as_str(), ?role, "miracast linux p2p: ready");
         Ok(Self {
             conn,
             interface_path,
+            _station: station,
             _presence: Presence::register(role),
         })
     }
@@ -727,18 +802,11 @@ impl LinuxP2pClient {
             );
         }
 
-        let mut hold = None;
         if station == StationLink::Release {
             // Now, not when a negotiation request arrives: the answer
             // is due within about 500 ms, less than the driver takes
             // to retune, and a phone that hears nothing gives up
             // silently.
-            if let Ok(ifname) = self
-                .resolve_group_ifname(self.interface_path.as_str())
-                .await
-            {
-                hold = StationHold::take(&self.conn, &ifname).await;
-            }
             let station_iface = Proxy::new(
                 &self.conn,
                 SUPPLICANT_BUS,
@@ -791,7 +859,6 @@ impl LinuxP2pClient {
             group_up: false,
             unclaimed: None,
             source_port: WFD_RTSP_PORT,
-            _station: hold,
         };
         tokio::spawn(sink.run(signals));
         Ok(groups)
@@ -957,8 +1024,6 @@ struct SinkSignals {
 /// A listening sink: answers the sources that ask for a group.
 struct Sink {
     conn: Connection,
-    /// The station held off the radio for as long as the sink runs.
-    _station: Option<StationHold>,
     p2p: Proxy<'static>,
     pairing: PairingMode,
     events: mpsc::Sender<GroupEvent>,

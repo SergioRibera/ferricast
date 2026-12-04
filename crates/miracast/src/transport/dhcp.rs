@@ -115,13 +115,18 @@ impl Lease {
 }
 
 /// A network interface, by the index netlink knows it under.
-struct Link {
+pub(super) struct Link {
     handle: rtnetlink::Handle,
     index: u32,
     iface: String,
 }
 
 impl Link {
+    /// Brings `iface` up.
+    pub(super) async fn raise(iface: &str) -> Result<(), DhcpError> {
+        Self::open(iface).await?.up().await
+    }
+
     async fn open(iface: &str) -> Result<Self, DhcpError> {
         let (connection, handle, _) =
             rtnetlink::new_connection().map_err(|source| DhcpError::Io {

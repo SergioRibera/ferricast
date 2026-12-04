@@ -163,13 +163,14 @@ impl MiracastReceiver {
     /// that cannot run a group next to it need
     /// [`StationLink::Release`].
     ///
+    /// Every Wi-Fi Direct client in the process follows the choice,
+    /// since they share the radio.
+    ///
     /// [`StationLink::Release`]: crate::transport::linux_p2p::StationLink::Release
     #[cfg(target_os = "linux")]
     #[must_use]
-    pub const fn with_station_link(
-        mut self,
-        station: crate::transport::linux_p2p::StationLink,
-    ) -> Self {
+    pub fn with_station_link(mut self, station: crate::transport::linux_p2p::StationLink) -> Self {
+        station.adopt();
         self.station = station;
         self
     }
