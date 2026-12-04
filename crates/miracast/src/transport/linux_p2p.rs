@@ -53,6 +53,16 @@ const SINK_CONFIG_METHODS: &str = "virtual_push_button virtual_display keypad";
 /// clears both, and its reported state is not reliable), so both are
 /// asked for again this often.
 const REARM_EVERY: Duration = Duration::from_secs(20);
+/// With a sink here a source searches in bursts this far apart: a
+/// search leaves the listen channel two thirds of the time, and a
+/// phone gives its user's tap about 30 s to become a picture, most of
+/// which went on reaching a sink that was away scanning.
+const SEARCH_EVERY: Duration = Duration::from_secs(30);
+/// How long one such burst searches.
+const SEARCH_BURST: Duration = Duration::from_secs(5);
+/// How long past its end a burst may go unreported before the radio
+/// is parked again anyway.
+const SEARCH_BURST_SLACK: Duration = Duration::from_secs(2);
 /// Phones repeat a provision discovery request and the supplicant
 /// makes a new PIN for each; the phone expects the last one.
 const PIN_SETTLE: Duration = Duration::from_millis(800);
@@ -80,6 +90,23 @@ struct Radio {
     /// A source out there is forming, or has formed, a group with the
     /// sink here.
     incoming: bool,
+    /// When the last search burst began.
+    searched_at: Option<Instant>,
+    /// A burst was started and its end not seen yet.
+    bursting: bool,
+}
+
+/// What the radio does between groups.
+#[derive(Debug, Clone, Copy)]
+enum Search {
+    /// Sits on the listen channel.
+    Parked,
+    /// Searches until told otherwise.
+    Unending,
+    /// Searches for [`SEARCH_BURST`].
+    Burst,
+    /// A burst is under way and is left alone.
+    Running,
 }
 
 static RADIO: Mutex<Radio> = Mutex::new(Radio {
@@ -87,6 +114,8 @@ static RADIO: Mutex<Radio> = Mutex::new(Radio {
     sinks: 0,
     outgoing: 0,
     incoming: false,
+    searched_at: None,
+    bursting: false,
 });
 
 impl Radio {
@@ -109,17 +138,47 @@ impl Radio {
         self.outgoing > 0 || self.incoming
     }
 
+    /// Picks what to do now. A source alone searches without end; a
+    /// sink alone stays parked; together the sink's listening comes
+    /// first.
+    fn next_search(&mut self, now: Instant) -> Search {
+        match (self.sources, self.sinks) {
+            (0, _) => Search::Parked,
+            (_, 0) => Search::Unending,
+            _ => match self.searched_at {
+                Some(at) if self.bursting && now < at + SEARCH_BURST + SEARCH_BURST_SLACK => {
+                    Search::Running
+                }
+                Some(at) if now < at + SEARCH_EVERY => {
+                    self.bursting = false;
+                    Search::Parked
+                }
+                _ => {
+                    self.searched_at = Some(now);
+                    self.bursting = true;
+                    Search::Burst
+                }
+            },
+        }
+    }
+
+    /// Whether a search that just stopped was a burst of ours, which
+    /// leaves the radio idle until it is armed again.
+    fn burst_over() -> bool {
+        std::mem::take(&mut Self::lock().bursting)
+    }
+
     /// Makes the radio visible to peers, and searching for them when a
     /// source here wants a list. Does nothing while a group is forming
     /// or up: `Find` and `Listen` both cancel a negotiation.
     async fn arm(conn: &Connection, p2p: &Proxy<'_>) -> Result<(), TransportError> {
-        let (role, searching, busy) = {
-            let radio = Self::lock();
-            (radio.role(), radio.sources > 0, radio.busy())
+        let (role, search) = {
+            let mut radio = Self::lock();
+            if radio.busy() {
+                return Ok(());
+            }
+            (radio.role(), radio.next_search(Instant::now()))
         };
-        if busy {
-            return Ok(());
-        }
         if let Some(role) = role {
             // Bare subelements: the supplicant wraps them in the
             // vendor IE itself. It can drop them along with the
@@ -132,20 +191,28 @@ impl Radio {
                 .await
                 .map_err(|e| TransportError::LinuxP2p(format!("set WFDIEs: {e}")))?;
         }
-        if searching {
-            // A find alternates scanning with listening, so a sink
-            // here stays visible. Without a timeout it never ends.
-            let forever: HashMap<&str, Value<'_>> = HashMap::new();
-            p2p.call_method("Find", &(forever,))
-                .await
-                .map_err(|e| TransportError::LinuxP2p(format!("Find: {e}")))?;
-        } else {
-            // Parked on the listen channel a sink never blinks in and
-            // out of a phone's picker the way it does between scans.
-            p2p.call_method("Listen", &(0i32,))
-                .await
-                .map_err(|e| TransportError::LinuxP2p(format!("Listen: {e}")))?;
+        let mut find: HashMap<&str, Value<'_>> = HashMap::new();
+        match search {
+            Search::Running => return Ok(()),
+            Search::Parked => {
+                // Parked on the listen channel a sink never blinks in and
+                // out of a phone's picker the way it does between scans.
+                return p2p
+                    .call_method("Listen", &(0i32,))
+                    .await
+                    .map(drop)
+                    .map_err(|e| TransportError::LinuxP2p(format!("Listen: {e}")));
+            }
+            // Without a timeout a find never ends.
+            Search::Unending => {}
+            Search::Burst => {
+                let seconds = i32::try_from(SEARCH_BURST.as_secs()).unwrap_or(i32::MAX);
+                find.insert("Timeout", Value::from(seconds));
+            }
         }
+        p2p.call_method("Find", &(find,))
+            .await
+            .map_err(|e| TransportError::LinuxP2p(format!("Find: {e}")))?;
         Ok(())
     }
 }
@@ -598,6 +665,7 @@ impl LinuxP2pClient {
             wps_failed: signal(&p2p, "WpsFailed").await?,
             negotiation_failed: signal(&p2p, "GONegotiationFailure").await?,
             invited: signal(&p2p, "InvitationReceived").await?,
+            find_stopped: signal(&p2p, "FindStopped").await?,
             interface_added: signal(&root, "InterfaceAdded").await?,
         };
         Radio::arm(&self.conn, &p2p).await?;
@@ -777,6 +845,7 @@ struct SinkSignals {
     wps_failed: SignalStream<'static>,
     negotiation_failed: SignalStream<'static>,
     invited: SignalStream<'static>,
+    find_stopped: SignalStream<'static>,
     interface_added: SignalStream<'static>,
 }
 
@@ -884,6 +953,11 @@ impl Sink {
                     self.negotiation_over().await;
                 }
                 _ = rearm.tick() => self.arm().await,
+                Some(_) = signals.find_stopped.next() => {
+                    if Radio::burst_over() {
+                        self.arm().await;
+                    }
+                }
                 () = until(self.invitation.as_ref().map(|(_, deadline)| *deadline)) => {
                     if let Some((peer, _)) = self.invitation.take() {
                         self.join_invited(peer).await;
