@@ -37,6 +37,9 @@ const BSS_IFACE: &str = "fi.w1.wpa_supplicant1.BSS";
 const JOIN_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a source gets to finish a negotiation it started.
 const NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long an invitation waits for the negotiation request that
+/// usually follows it.
+const INVITATION_GRACE: Duration = Duration::from_secs(3);
 /// The supplicant drops out of listen and find on its own (a `Connect`
 /// clears both, and its reported state is not reliable), so both are
 /// asked for again this often.
@@ -568,6 +571,7 @@ impl LinuxP2pClient {
             answered: None,
             negotiating: false,
             give_up_at: None,
+            invitation: None,
             group_up: false,
             unclaimed: None,
             source_port: WFD_RTSP_PORT,
@@ -752,6 +756,9 @@ struct Sink {
     negotiating: bool,
     /// When an answered negotiation counts as abandoned by the peer.
     give_up_at: Option<Instant>,
+    /// The source that invited us to its group, and when to join it
+    /// unless it asks to negotiate one first.
+    invitation: Option<(OwnedObjectPath, Instant)>,
     group_up: bool,
     /// A group interface that appeared without a `GroupStarted` yet,
     /// and until when to wait for one.
@@ -830,9 +837,14 @@ impl Sink {
                     self.negotiation_over().await;
                 }
                 _ = rearm.tick() => self.arm().await,
+                () = until(self.invitation.as_ref().map(|(_, deadline)| *deadline)) => {
+                    if let Some((peer, _)) = self.invitation.take() {
+                        self.join_invited(peer).await;
+                    }
+                }
                 Some(message) = signals.invited.next() => {
                     if let Ok(invitation) = message.body().deserialize::<HashMap<String, OwnedValue>>() {
-                        self.join_invited(&invitation).await;
+                        self.invited(&invitation);
                     }
                 }
                 Some(message) = signals.request.next() => {
@@ -960,10 +972,11 @@ impl Sink {
         self.events.send(started).await.is_ok()
     }
 
-    /// Joins the group a source that already owns one invites us to.
-    /// Windows starts its group first and invites, where phones ask
-    /// to negotiate one.
-    async fn join_invited(&mut self, invitation: &HashMap<String, OwnedValue>) {
+    /// Notes an invitation. Most are a source reviving a group we no
+    /// longer know: the supplicant declines those and the source asks
+    /// to negotiate a new one right after, so the invitation is only
+    /// taken up when nothing else follows.
+    fn invited(&mut self, invitation: &HashMap<String, OwnedValue>) {
         let address = |key: &str| {
             invitation
                 .get(key)
@@ -980,19 +993,42 @@ impl Sink {
             return;
         }
         let hex: String = owner.iter().map(|byte| format!("{byte:02x}")).collect();
-        let Ok(peer) = OwnedObjectPath::try_from(format!("{}/Peers/{hex}", self.p2p.path())) else {
+        if let Ok(peer) = OwnedObjectPath::try_from(format!("{}/Peers/{hex}", self.p2p.path())) {
+            tracing::debug!(peer = %peer.as_str(), "sink: invited to a group");
+            self.invitation = Some((peer, Instant::now() + INVITATION_GRACE));
+        }
+    }
+
+    /// Joins the group of a source that invited us and did not ask to
+    /// negotiate one, when it does run a group to join.
+    async fn join_invited(&mut self, peer: OwnedObjectPath) {
+        /// P2P Group Capability bit of a device that owns a group.
+        const GROUP_OWNER: u8 = 0x01;
+
+        if self.group_up || self.negotiating {
             return;
-        };
+        }
+        let capability =
+            match Proxy::new(&self.conn, SUPPLICANT_BUS, peer.clone(), PEER_IFACE).await {
+                Ok(proxy) => proxy.get_property::<u8>("groupcapability").await.ok(),
+                Err(_) => None,
+            };
+        if capability.is_none_or(|capability| capability & GROUP_OWNER == 0) {
+            tracing::debug!(peer = %peer.as_str(), ?capability, "sink: the inviting source runs no group, waiting for its request");
+            return;
+        }
         self.set_negotiating(true);
         self.source_port = match read_peer(&self.conn, &peer).await {
             Ok(source) => source.control_port(),
             Err(_) => WFD_RTSP_PORT,
         };
-        tracing::info!(peer = %peer.as_str(), "sink: joining the group we were invited to");
+        let (wps_method, pin) = self.pin_exchange(&peer).await;
+        tracing::info!(peer = %peer.as_str(), wps_method, "sink: joining the group we were invited to");
 
         let mut args: HashMap<&str, Value> = HashMap::new();
         args.insert("peer", Value::ObjectPath(peer.as_ref().to_owned()));
-        args.insert("wps_method", Value::from("pbc"));
+        args.insert("wps_method", Value::from(wps_method));
+        args.insert("pin", Value::from(pin));
         args.insert("join", Value::from(true));
         let now = Instant::now();
         self.answered = Some((peer, now));
@@ -1005,12 +1041,39 @@ impl Sink {
         }
     }
 
+    /// How a PIN is exchanged with `peer`, and the PIN. The one from
+    /// provisioning is what the source's user is looking at or typing,
+    /// whatever the configured pairing says.
+    async fn pin_exchange(&mut self, peer: &OwnedObjectPath) -> (&'static str, String) {
+        let offered = self
+            .offered_pin
+            .as_ref()
+            .filter(|(offered_to, _)| offered_to == peer)
+            .map(|(_, pin)| pin.clone());
+        match (&self.pairing, offered) {
+            (_, Some(pin)) => ("display", pin),
+            (PairingMode::PushButton, None) => {
+                let pin = generate_wps_pin();
+                tracing::warn!(%pin, "miracast sink: PIN to type on the source → **{pin}** ←");
+                self.show_pin(pin.clone()).await;
+                ("display", pin)
+            }
+            (PairingMode::DisplayPin(pin), None) => {
+                let pin = pin.clone();
+                self.show_pin(pin.clone()).await;
+                ("display", pin)
+            }
+            (PairingMode::EnterPin(pin), None) => ("keypad", pin.clone()),
+        }
+    }
+
     /// Accepts a source's request to negotiate a group.
     async fn answer(&mut self, peer: OwnedObjectPath, password_id: u16) {
         /// WSC Device Password ID for push button.
         const PUSH_BUTTON: u16 = 0x0004;
         const SAME_REQUEST: Duration = Duration::from_secs(5);
 
+        self.invitation = None;
         self.set_negotiating(true);
         let now = Instant::now();
         if let Some((last, at)) = &self.answered
@@ -1026,31 +1089,11 @@ impl Sink {
             Err(_) => WFD_RTSP_PORT,
         };
 
-        // The PIN from provisioning is the one the source's user is
-        // looking at or typing, whatever the configured pairing says.
-        let offered = self
-            .offered_pin
-            .as_ref()
-            .filter(|(offered_to, _)| *offered_to == peer)
-            .map(|(_, pin)| pin.clone());
         let (wps_method, pin) = if password_id == PUSH_BUTTON {
             ("pbc", None)
         } else {
-            match (&self.pairing, offered) {
-                (_, Some(pin)) => ("display", Some(pin)),
-                (PairingMode::PushButton, None) => {
-                    let pin = generate_wps_pin();
-                    tracing::warn!(%pin, "miracast sink: PIN to type on the source → **{pin}** ←");
-                    self.show_pin(pin.clone()).await;
-                    ("display", Some(pin))
-                }
-                (PairingMode::DisplayPin(pin), None) => {
-                    let pin = pin.clone();
-                    self.show_pin(pin.clone()).await;
-                    ("display", Some(pin))
-                }
-                (PairingMode::EnterPin(pin), None) => ("keypad", Some(pin.clone())),
-            }
+            let (wps_method, pin) = self.pin_exchange(&peer).await;
+            (wps_method, Some(pin))
         };
         tracing::info!(
             peer = %peer.as_str(),
