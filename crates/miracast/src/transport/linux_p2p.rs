@@ -40,6 +40,10 @@ const NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long an invitation waits for the negotiation request that
 /// usually follows it.
 const INVITATION_GRACE: Duration = Duration::from_secs(3);
+/// The 2.4 GHz social channel the sink listens on, and its operating
+/// class.
+const SOCIAL_CHANNEL: u32 = 6;
+const SOCIAL_REG_CLASS: u32 = 81;
 /// The supplicant drops out of listen and find on its own (a `Connect`
 /// clears both, and its reported state is not reliable), so both are
 /// asked for again this often.
@@ -492,15 +496,17 @@ impl LinuxP2pClient {
             "PrimaryDeviceType",
             Value::from(PRIMARY_DEVICE_TYPE_DISPLAY_TV.to_vec()),
         );
-        // The channel the station is on: a single radio cannot be on
-        // two, and the source is most likely on that network too, so
-        // it can own the group without leaving it. No station: social
-        // channel 6.
+        // Sources look for sinks on the social channels only: a phone
+        // meets one listening elsewhere by chance, in a full scan, and
+        // loses it again.
+        cfg.insert("ListenRegClass", Value::from(SOCIAL_REG_CLASS));
+        cfg.insert("ListenChannel", Value::from(SOCIAL_CHANNEL));
+        // The group goes where the station is: a single radio cannot
+        // serve two channels, and the source is most likely on that
+        // network too, so it can own the group without leaving it.
         let (ch, reg) = detect_sta_channel(&self.conn, &self.interface_path.as_ref())
             .await
-            .unwrap_or((6, 81));
-        cfg.insert("ListenRegClass", Value::from(reg));
-        cfg.insert("ListenChannel", Value::from(ch));
+            .unwrap_or((SOCIAL_CHANNEL, SOCIAL_REG_CLASS));
         cfg.insert("OperRegClass", Value::from(reg));
         cfg.insert("OperChannel", Value::from(ch));
         // Used when the supplicant answers a negotiation before the
@@ -513,9 +519,10 @@ impl LinuxP2pClient {
         } else {
             tracing::info!(
                 name = %device_name,
-                p2p_channel = ch,
+                listen_channel = SOCIAL_CHANNEL,
+                group_channel = ch,
                 reg_class = reg,
-                "miracast sink: P2PDeviceConfig set (channel matched to STA band)"
+                "miracast sink: P2PDeviceConfig set"
             );
         }
 
@@ -1181,7 +1188,7 @@ async fn detect_sta_channel(
         freq_mhz = freq,
         channel = ch,
         reg_class = reg,
-        "sink: STA current channel detected — pinning P2P to match band"
+        "sink: the group channel follows the station"
     );
     Some((ch, reg))
 }
