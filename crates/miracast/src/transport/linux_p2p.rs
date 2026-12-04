@@ -514,6 +514,11 @@ impl LinuxP2pClient {
         // channel above.
         cfg.insert("GOIntent", Value::from(15u32));
         cfg.insert("NoGroupIface", Value::from(station == StationLink::Release));
+        // The supplicant puts off a new listen channel until it is idle,
+        // which a search by a source here never lets it be.
+        if let Err(error) = p2p.call_method("StopFind", &()).await {
+            tracing::debug!(%error, "sink: StopFind before configuring");
+        }
         if let Err(e) = p2p.set_property("P2PDeviceConfig", Value::from(cfg)).await {
             tracing::error!(error = %e, "miracast sink: P2PDeviceConfig set FAILED — peers will see us as unnamed");
         } else {
