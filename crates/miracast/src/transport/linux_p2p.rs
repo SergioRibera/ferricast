@@ -45,6 +45,7 @@ const INVITATION_GRACE: Duration = Duration::from_secs(3);
 /// class.
 const SOCIAL_CHANNEL: u32 = 6;
 const SOCIAL_REG_CLASS: u32 = 81;
+const SOCIAL_FREQ_MHZ: i32 = 2437;
 /// WPS methods the sink offers: push button first, the one a phone can
 /// finish without its user typing anything.
 const SINK_CONFIG_METHODS: &str = "virtual_push_button virtual_display keypad";
@@ -505,12 +506,19 @@ impl LinuxP2pClient {
         // loses it again.
         cfg.insert("ListenRegClass", Value::from(SOCIAL_REG_CLASS));
         cfg.insert("ListenChannel", Value::from(SOCIAL_CHANNEL));
-        // The group goes where the station is: a single radio cannot
-        // serve two channels, and the source is most likely on that
-        // network too, so it can own the group without leaving it.
-        let (ch, reg) = detect_sta_channel(&self.conn, &self.interface_path.as_ref())
-            .await
-            .unwrap_or((SOCIAL_CHANNEL, SOCIAL_REG_CLASS));
+        // With the station kept, the group goes where it is: a single
+        // radio cannot serve two channels. With it released the group
+        // stays on the social channel, the one band every country
+        // allows: the kernel takes the country a source's group
+        // announces, and a minute later leaves a channel that country
+        // forbids.
+        let followed = match station {
+            StationLink::Keep => {
+                detect_sta_channel(&self.conn, &self.interface_path.as_ref()).await
+            }
+            StationLink::Release => None,
+        };
+        let (ch, reg) = followed.unwrap_or((SOCIAL_CHANNEL, SOCIAL_REG_CLASS));
         cfg.insert("OperRegClass", Value::from(reg));
         cfg.insert("OperChannel", Value::from(ch));
         // Used when the supplicant answers a negotiation before the
@@ -605,6 +613,7 @@ impl LinuxP2pClient {
             answered: None,
             negotiating: false,
             give_up_at: None,
+            group_freq: (station == StationLink::Release).then_some(SOCIAL_FREQ_MHZ),
             invitation: None,
             group_up: false,
             unclaimed: None,
@@ -793,6 +802,9 @@ struct Sink {
     /// The source that invited us to its group, and when to join it
     /// unless it asks to negotiate one first.
     invitation: Option<(OwnedObjectPath, Instant)>,
+    /// The frequency a negotiated group is held to, when not left to
+    /// the source.
+    group_freq: Option<i32>,
     group_up: bool,
     /// A group interface that appeared without a `GroupStarted` yet,
     /// and until when to wait for one.
@@ -1149,6 +1161,9 @@ impl Sink {
         // source that owns the group also picks a channel it can
         // stay on.
         args.insert("go_intent", Value::from(0i32));
+        if let Some(freq) = self.group_freq {
+            args.insert("frequency", Value::from(freq));
+        }
         // Before the call, so a repeat is skipped even when it fails.
         self.answered = Some((peer, now));
         match self.p2p.call_method("Connect", &(args,)).await {
