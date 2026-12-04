@@ -30,6 +30,7 @@ const SUPPLICANT_ROOT_PATH: &str = "/fi/w1/wpa_supplicant1";
 const ROOT_IFACE: &str = "fi.w1.wpa_supplicant1";
 const INTERFACE_IFACE: &str = "fi.w1.wpa_supplicant1.Interface";
 const P2P_IFACE: &str = "fi.w1.wpa_supplicant1.Interface.P2PDevice";
+const WPS_IFACE: &str = "fi.w1.wpa_supplicant1.Interface.WPS";
 const PEER_IFACE: &str = "fi.w1.wpa_supplicant1.Peer";
 const BSS_IFACE: &str = "fi.w1.wpa_supplicant1.BSS";
 
@@ -44,6 +45,9 @@ const INVITATION_GRACE: Duration = Duration::from_secs(3);
 /// class.
 const SOCIAL_CHANNEL: u32 = 6;
 const SOCIAL_REG_CLASS: u32 = 81;
+/// WPS methods the sink offers: push button first, the one a phone can
+/// finish without its user typing anything.
+const SINK_CONFIG_METHODS: &str = "virtual_push_button virtual_display keypad";
 /// The supplicant drops out of listen and find on its own (a `Connect`
 /// clears both, and its reported state is not reliable), so both are
 /// asked for again this often.
@@ -514,6 +518,24 @@ impl LinuxP2pClient {
         // channel above.
         cfg.insert("GOIntent", Value::from(15u32));
         cfg.insert("NoGroupIface", Value::from(station == StationLink::Release));
+        // Left alone the supplicant offers PIN methods only, and a
+        // phone that sees no push button asks for a PIN it never lets
+        // its user type.
+        match Proxy::new(
+            &self.conn,
+            SUPPLICANT_BUS,
+            self.interface_path.clone(),
+            WPS_IFACE,
+        )
+        .await
+        {
+            Ok(wps) => {
+                if let Err(error) = wps.set_property("ConfigMethods", SINK_CONFIG_METHODS).await {
+                    tracing::warn!(%error, "sink: WPS ConfigMethods not set, sources may insist on a PIN");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "sink: WPS proxy"),
+        }
         // The supplicant puts off a new listen channel until it is idle,
         // which a search by a source here never lets it be.
         if let Err(error) = p2p.call_method("StopFind", &()).await {
