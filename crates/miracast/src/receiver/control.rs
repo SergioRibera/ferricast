@@ -669,6 +669,8 @@ struct Link {
     watcher: Option<JoinHandle<()>>,
     player: PushSender,
     ended: watch::Sender<bool>,
+    /// Whom to tell that the session with this source is over.
+    departure: (Rendezvous, SocketAddr),
 }
 
 impl Drop for Link {
@@ -689,6 +691,8 @@ impl Link {
         // end from the queue closing.
         let _ = self.player.try_push(MediaPacket::Eos);
         let _ = self.ended.send(true);
+        let (rendezvous, source) = &self.departure;
+        rendezvous.depart(*source);
     }
 
     fn request(&self, method: Method, uri: &str) -> Request {
@@ -801,7 +805,10 @@ struct Session {
 impl Session {
     /// Connects to the source, sets the session up and starts
     /// receiving.
-    async fn start(arrival: Arrival) -> std::result::Result<Self, WfdError> {
+    async fn start(
+        arrival: Arrival,
+        rendezvous: &Rendezvous,
+    ) -> std::result::Result<Self, WfdError> {
         let stream = arrival.connect().await?;
         let mut rtsp = RtspFramed::new(stream).map_err(|source| WfdError::Rtsp {
             step: "connecting to the source",
@@ -862,6 +869,7 @@ impl Session {
             watcher,
             player,
             ended: ended_sender,
+            departure: (rendezvous.clone(), arrival.rtsp),
         };
         Ok(Self {
             stream: Some(stream),
@@ -945,7 +953,12 @@ impl ControlSession for MiracastReceiverControl {
             addr: arrival.rtsp.ip(),
             name: arrival.name.clone(),
         };
-        self.session = Some(Session::start(arrival).await?);
+        let rtsp = arrival.rtsp;
+        let session = Session::start(arrival, &self.rendezvous).await;
+        if session.is_err() {
+            self.rendezvous.depart(rtsp);
+        }
+        self.session = Some(session?);
         self.listener = None;
         Ok(remote)
     }

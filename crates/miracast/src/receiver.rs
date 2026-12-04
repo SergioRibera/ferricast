@@ -38,6 +38,8 @@ pub(crate) struct Rendezvous {
     waiting: Arc<Mutex<mpsc::UnboundedReceiver<SocketAddr>>>,
     /// The PIN a source pairing over Wi-Fi Direct has to be given.
     pins: watch::Sender<Option<String>>,
+    /// The source whose session ended last.
+    departures: watch::Sender<Option<SocketAddr>>,
 }
 
 impl Default for Rendezvous {
@@ -47,6 +49,7 @@ impl Default for Rendezvous {
             arrivals,
             waiting: Arc::new(Mutex::new(waiting)),
             pins: watch::Sender::default(),
+            departures: watch::Sender::default(),
         }
     }
 }
@@ -77,6 +80,22 @@ impl Rendezvous {
     /// The PINs offered from now on.
     fn pins(&self) -> watch::Receiver<Option<String>> {
         self.pins.subscribe()
+    }
+
+    /// Reports the session with the source at `rtsp` over. A source
+    /// that came over Wi-Fi Direct leaves a group behind which only
+    /// the side that formed it can take down.
+    fn depart(&self, rtsp: SocketAddr) {
+        self.departures.send_replace(Some(rtsp));
+    }
+
+    /// The sessions reported over from now on.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only the Linux Wi-Fi Direct path forms groups")
+    )]
+    fn departures(&self) -> watch::Receiver<Option<SocketAddr>> {
+        self.departures.subscribe()
     }
 
     /// The next announced source. Cancellation safe.
@@ -318,7 +337,7 @@ impl MiracastReceiverAdvertiser {
         device_name: String,
     ) -> Result<tokio::task::JoinHandle<()>> {
         use crate::transport::dhcp::GroupLink;
-        use crate::transport::linux_p2p::{GroupEvent, LinuxP2pClient, LocalRole};
+        use crate::transport::linux_p2p::{GroupEvent, GroupStarted, LinuxP2pClient, LocalRole};
 
         let client = LinuxP2pClient::connect(LocalRole::Sink)
             .await
@@ -333,11 +352,34 @@ impl MiracastReceiverAdvertiser {
             // `client` lives in this task: the host advertises as a
             // sink for as long as it does.
             let mut link: Option<GroupLink> = None;
-            while let Some(event) = groups.recv().await {
+            let mut playing: Option<(GroupStarted, SocketAddr)> = None;
+            let mut departures = rendezvous.departures();
+            loop {
+                let event = tokio::select! {
+                    event = groups.recv() => match event {
+                        Some(event) => event,
+                        None => break,
+                    },
+                    Ok(()) = departures.changed() => {
+                        let gone = *departures.borrow_and_update();
+                        // A source may end the session and keep the
+                        // group, or drop off it unannounced. Either
+                        // way the sink stays out of every picker
+                        // until the group is gone.
+                        if let Some((group, _)) =
+                            playing.take_if(|(_, source)| Some(*source) == gone)
+                            && let Err(error) = client.leave(&group).await
+                        {
+                            tracing::debug!(%error, "miracast sink: Wi-Fi Direct group not left");
+                        }
+                        continue;
+                    }
+                };
                 let (group, source_port) = match event {
                     GroupEvent::Started { group, source_port } => (group, source_port),
                     GroupEvent::Finished => {
                         link = None;
+                        playing = None;
                         continue;
                     }
                     GroupEvent::Pin(pin) => {
@@ -363,7 +405,9 @@ impl MiracastReceiverAdvertiser {
                     Ok((up, source)) => {
                         tracing::info!(local = %up.local(), %source, role = ?group.role, "miracast sink: Wi-Fi Direct link up");
                         link = Some(up);
-                        rendezvous.announce(SocketAddr::new(source.into(), source_port));
+                        let rtsp = SocketAddr::new(source.into(), source_port);
+                        playing = Some((group, rtsp));
+                        rendezvous.announce(rtsp);
                     }
                     Err(error) => {
                         tracing::error!(%error, "miracast sink: no link on the Wi-Fi Direct group");
