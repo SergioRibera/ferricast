@@ -512,11 +512,13 @@ impl StationHold {
 
         // NetworkManager takes the link down and its supplicant
         // interface with it on the way out.
+        // Asked for by name each time: the property a proxy reads is
+        // a copy that can still list an interface already gone.
         let removed = async {
             while root
-                .get_property::<Vec<OwnedObjectPath>>("Interfaces")
+                .call::<_, _, OwnedObjectPath>("GetInterface", &(ifname.as_str(),))
                 .await
-                .is_ok_and(|interfaces| interfaces.contains(&radio))
+                .is_ok()
             {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
