@@ -551,6 +551,7 @@ impl LinuxP2pClient {
             formation_failed: signal(&p2p, "GroupFormationFailure").await?,
             wps_failed: signal(&p2p, "WpsFailed").await?,
             negotiation_failed: signal(&p2p, "GONegotiationFailure").await?,
+            invited: signal(&p2p, "InvitationReceived").await?,
             interface_added: signal(&root, "InterfaceAdded").await?,
         };
         Radio::arm(&self.conn, &p2p).await?;
@@ -727,6 +728,7 @@ struct SinkSignals {
     formation_failed: SignalStream<'static>,
     wps_failed: SignalStream<'static>,
     negotiation_failed: SignalStream<'static>,
+    invited: SignalStream<'static>,
     interface_added: SignalStream<'static>,
 }
 
@@ -828,6 +830,11 @@ impl Sink {
                     self.negotiation_over().await;
                 }
                 _ = rearm.tick() => self.arm().await,
+                Some(message) = signals.invited.next() => {
+                    if let Ok(invitation) = message.body().deserialize::<HashMap<String, OwnedValue>>() {
+                        self.join_invited(&invitation).await;
+                    }
+                }
                 Some(message) = signals.request.next() => {
                     if let Ok((peer, password_id, _go_intent)) =
                         message.body().deserialize::<(OwnedObjectPath, u16, u8)>()
@@ -951,6 +958,51 @@ impl Sink {
             source_port: self.source_port,
         };
         self.events.send(started).await.is_ok()
+    }
+
+    /// Joins the group a source that already owns one invites us to.
+    /// Windows starts its group first and invites, where phones ask
+    /// to negotiate one.
+    async fn join_invited(&mut self, invitation: &HashMap<String, OwnedValue>) {
+        let address = |key: &str| {
+            invitation
+                .get(key)
+                .and_then(|value| value.try_clone().ok())
+                .and_then(|value| Vec::<u8>::try_from(value).ok())
+                .filter(|address| address.len() == 6)
+        };
+        let Some(owner) = address("go_dev_addr").or_else(|| address("sa")) else {
+            tracing::debug!(?invitation, "sink: invitation without an address");
+            return;
+        };
+        if self.group_up || self.negotiating {
+            tracing::debug!("sink: invitation ignored, already busy with a source");
+            return;
+        }
+        let hex: String = owner.iter().map(|byte| format!("{byte:02x}")).collect();
+        let Ok(peer) = OwnedObjectPath::try_from(format!("{}/Peers/{hex}", self.p2p.path())) else {
+            return;
+        };
+        self.set_negotiating(true);
+        self.source_port = match read_peer(&self.conn, &peer).await {
+            Ok(source) => source.control_port(),
+            Err(_) => WFD_RTSP_PORT,
+        };
+        tracing::info!(peer = %peer.as_str(), "sink: joining the group we were invited to");
+
+        let mut args: HashMap<&str, Value> = HashMap::new();
+        args.insert("peer", Value::ObjectPath(peer.as_ref().to_owned()));
+        args.insert("wps_method", Value::from("pbc"));
+        args.insert("join", Value::from(true));
+        let now = Instant::now();
+        self.answered = Some((peer, now));
+        match self.p2p.call_method("Connect", &(args,)).await {
+            Ok(_) => self.give_up_at = Some(now + NEGOTIATION_TIMEOUT),
+            Err(error) => {
+                tracing::warn!(%error, "sink: joining the source's group");
+                self.negotiation_over().await;
+            }
+        }
     }
 
     /// Accepts a source's request to negotiate a group.
