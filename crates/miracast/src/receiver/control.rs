@@ -20,7 +20,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -392,7 +392,43 @@ struct Pump {
     /// Video is dropped up to the next key frame: at the start, and
     /// after frames were lost to a full queue.
     awaiting_keyframe: bool,
+    clock: StreamClock,
     feedback: Option<Feedback>,
+}
+
+/// Maps the stream's own timeline onto local wall-clock time, the
+/// clock live media is stamped on. The first stamped unit counts as
+/// captured when it arrived: lags measured downstream then start at
+/// arrival and leave out what the source and the air took, which a
+/// sink cannot know without a clock shared with the source.
+#[derive(Debug, Default)]
+struct StreamClock {
+    /// Wall-clock µs minus stream µs.
+    offset_us: Option<i64>,
+}
+
+impl StreamClock {
+    /// A stamp this far from now is a jump in the stream's timeline.
+    const MAX_DRIFT_US: u64 = 5_000_000;
+
+    /// Wall-clock µs since the UNIX epoch of a unit stamped
+    /// `pts_90khz`; now for one without a stamp.
+    fn wall_us(&mut self, pts_90khz: Option<u64>) -> u64 {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|since| i64::try_from(since.as_micros()).unwrap_or(i64::MAX))
+            .unwrap_or_default();
+        let Some(stream_us) = pts_90khz.and_then(|pts| i64::try_from(pts * 100 / 9).ok()) else {
+            return now.unsigned_abs();
+        };
+        let offset = *self.offset_us.get_or_insert(now - stream_us);
+        let mapped = stream_us.saturating_add(offset);
+        if mapped.abs_diff(now) > Self::MAX_DRIFT_US {
+            self.offset_us = Some(now - stream_us);
+            return now.unsigned_abs();
+        }
+        mapped.unsigned_abs()
+    }
 }
 
 /// The RTCP side of the stream. The socket sits on the port above the
@@ -533,8 +569,7 @@ impl Pump {
 
     /// Hands one unit to the player. `Err` once the player is gone.
     fn deliver(&mut self, unit: &PesUnit) -> std::result::Result<(), PushError> {
-        // 90 kHz to microseconds.
-        let timestamp_us = unit.pts_90khz.map_or(0, |pts| pts * 100 / 9);
+        let timestamp_us = self.clock.wall_us(unit.pts_90khz);
         let packet = match unit.kind {
             StreamKind::H264 => {
                 let is_keyframe = starts_decoding(&unit.payload);
@@ -806,6 +841,7 @@ impl Session {
                 demuxer: MpegTsDemuxer::default(),
                 discontinuities: 0,
                 awaiting_keyframe: true,
+                clock: StreamClock::default(),
                 feedback,
             }
             .run(),

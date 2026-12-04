@@ -223,9 +223,13 @@ async fn session_carries_video_and_audio_and_ends_when_the_source_stops() {
     }
     let first_video = first_video.expect("video");
     assert!(first_video.is_keyframe);
+    let now_us = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_micros();
     assert!(
-        first_video.timestamp_us < 10_000_000,
-        "stream time starts near zero, got {}",
+        now_us.abs_diff(u128::from(first_video.timestamp_us)) < 10_000_000,
+        "live media is stamped on the wall clock, got {}",
         first_video.timestamp_us
     );
 
