@@ -53,10 +53,10 @@ use live::{Drift, LiveEdge};
 /// delay of every timeline.
 const AUDIO_LEAD: Duration = Duration::from_millis(200);
 /// Audio lead of a live stream: kept short, since it adds to the latency.
-const LIVE_AUDIO_LEAD: Duration = Duration::from_millis(100);
+const LIVE_AUDIO_LEAD: Duration = Duration::from_millis(60);
 /// Time a live stream keeps between the fastest packet arrivals and
 /// presentation, for network jitter and decoding.
-const LIVE_TARGET: Duration = Duration::from_millis(200);
+const LIVE_TARGET: Duration = Duration::from_millis(120);
 /// How far a live stream may drift from that schedule before it is
 /// moved back to it.
 const LIVE_TOLERANCE: Duration = Duration::from_millis(100);
