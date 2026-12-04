@@ -33,6 +33,9 @@ const P2P_IFACE: &str = "fi.w1.wpa_supplicant1.Interface.P2PDevice";
 const WPS_IFACE: &str = "fi.w1.wpa_supplicant1.Interface.WPS";
 const PEER_IFACE: &str = "fi.w1.wpa_supplicant1.Peer";
 const BSS_IFACE: &str = "fi.w1.wpa_supplicant1.BSS";
+const NETWORK_MANAGER_BUS: &str = "org.freedesktop.NetworkManager";
+const NETWORK_MANAGER_PATH: &str = "/org/freedesktop/NetworkManager";
+const NETWORK_MANAGER_DEVICE_IFACE: &str = "org.freedesktop.NetworkManager.Device";
 
 /// How long a sink's user gets to accept the connection on its screen.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -409,6 +412,101 @@ pub enum StationLink {
     Release,
 }
 
+/// NetworkManager kept from reconnecting the station while a sink
+/// runs its groups on the station interface. Left alone it tries the
+/// network again within seconds of every disconnect: the radio then
+/// sits on that network's channel instead of the listen channel, and
+/// its scans take the results a group being formed was waiting for.
+#[derive(Debug)]
+struct StationHold {
+    conn: Connection,
+    device: OwnedObjectPath,
+}
+
+impl StationHold {
+    /// Has NetworkManager disconnect `ifname` and stay away from it.
+    /// `None` without a NetworkManager that knows the interface.
+    async fn take(conn: &Connection, ifname: &str) -> Option<Self> {
+        let manager = Proxy::new(
+            conn,
+            NETWORK_MANAGER_BUS,
+            NETWORK_MANAGER_PATH,
+            NETWORK_MANAGER_BUS,
+        )
+        .await
+        .ok()?;
+        let device: OwnedObjectPath = manager.call("GetDeviceByIpIface", &(ifname,)).await.ok()?;
+        let hold = Self {
+            conn: conn.clone(),
+            device,
+        };
+        let proxy = hold.proxy().await?;
+        // Covers a station that is not connected right now, which
+        // `Disconnect` refuses to touch.
+        if let Err(error) = proxy.set_property("Autoconnect", false).await {
+            tracing::debug!(%error, "sink: NetworkManager autoconnect not held");
+        }
+        if let Err(error) = proxy.call_method("Disconnect", &()).await {
+            tracing::debug!(%error, "sink: NetworkManager Device.Disconnect");
+        }
+        tracing::info!(
+            ifname,
+            "sink: NetworkManager holds the station off until the sink stops"
+        );
+        Some(hold)
+    }
+
+    async fn proxy(&self) -> Option<Proxy<'static>> {
+        Proxy::new(
+            &self.conn,
+            NETWORK_MANAGER_BUS,
+            self.device.clone(),
+            NETWORK_MANAGER_DEVICE_IFACE,
+        )
+        .await
+        .ok()
+    }
+}
+
+impl Drop for StationHold {
+    /// Lets NetworkManager reconnect the station.
+    fn drop(&mut self) {
+        let device = self.device.clone();
+        // On a thread and a connection of its own: this also runs
+        // while the runtime that owns `conn` is shutting down, where
+        // nothing spawned on it would get to run.
+        let handed_back = std::thread::Builder::new()
+            .name("miracast-station-release".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .ok()?;
+                runtime.block_on(async {
+                    let conn = Connection::system().await.ok()?;
+                    Proxy::new(
+                        &conn,
+                        NETWORK_MANAGER_BUS,
+                        device,
+                        NETWORK_MANAGER_DEVICE_IFACE,
+                    )
+                    .await
+                    .ok()?
+                    .set_property("Autoconnect", true)
+                    .await
+                    .ok()
+                })
+            })
+            .ok()
+            .and_then(|thread| thread.join().ok())
+            .flatten();
+        match handed_back {
+            Some(()) => tracing::info!("sink: station handed back to NetworkManager"),
+            None => tracing::warn!("sink: station not handed back, reconnect it by hand"),
+        }
+    }
+}
+
 async fn signal(
     proxy: &Proxy<'static>,
     name: &'static str,
@@ -629,12 +727,18 @@ impl LinuxP2pClient {
             );
         }
 
+        let mut hold = None;
         if station == StationLink::Release {
             // Now, not when a negotiation request arrives: the answer
             // is due within about 500 ms, less than the driver takes
             // to retune, and a phone that hears nothing gives up
-            // silently. Whatever manages the network brings the
-            // station back once the group is gone.
+            // silently.
+            if let Ok(ifname) = self
+                .resolve_group_ifname(self.interface_path.as_str())
+                .await
+            {
+                hold = StationHold::take(&self.conn, &ifname).await;
+            }
             let station_iface = Proxy::new(
                 &self.conn,
                 SUPPLICANT_BUS,
@@ -687,6 +791,7 @@ impl LinuxP2pClient {
             group_up: false,
             unclaimed: None,
             source_port: WFD_RTSP_PORT,
+            _station: hold,
         };
         tokio::spawn(sink.run(signals));
         Ok(groups)
@@ -852,6 +957,8 @@ struct SinkSignals {
 /// A listening sink: answers the sources that ask for a group.
 struct Sink {
     conn: Connection,
+    /// The station held off the radio for as long as the sink runs.
+    _station: Option<StationHold>,
     p2p: Proxy<'static>,
     pairing: PairingMode,
     events: mpsc::Sender<GroupEvent>,
