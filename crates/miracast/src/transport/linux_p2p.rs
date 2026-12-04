@@ -45,7 +45,12 @@ const INVITATION_GRACE: Duration = Duration::from_secs(3);
 /// class.
 const SOCIAL_CHANNEL: u32 = 6;
 const SOCIAL_REG_CLASS: u32 = 81;
-const SOCIAL_FREQ_MHZ: i32 = 2437;
+/// Where a group may run once the station is released, best first:
+/// the upper 5 GHz band, then the social channel. Both are open in far
+/// more countries than the lower 5 GHz band a source tends to pick,
+/// and the kernel takes the country the source's group announces and
+/// a minute later leaves a channel that country forbids.
+const RELEASED_GROUP_FREQS_MHZ: [i32; 2] = [5745, 2437];
 /// WPS methods the sink offers: push button first, the one a phone can
 /// finish without its user typing anything.
 const SINK_CONFIG_METHODS: &str = "virtual_push_button virtual_display keypad";
@@ -507,11 +512,8 @@ impl LinuxP2pClient {
         cfg.insert("ListenRegClass", Value::from(SOCIAL_REG_CLASS));
         cfg.insert("ListenChannel", Value::from(SOCIAL_CHANNEL));
         // With the station kept, the group goes where it is: a single
-        // radio cannot serve two channels. With it released the group
-        // stays on the social channel, the one band every country
-        // allows: the kernel takes the country a source's group
-        // announces, and a minute later leaves a channel that country
-        // forbids.
+        // radio cannot serve two channels. With it released each
+        // negotiation names the channel instead.
         let followed = match station {
             StationLink::Keep => {
                 detect_sta_channel(&self.conn, &self.interface_path.as_ref()).await
@@ -613,7 +615,10 @@ impl LinuxP2pClient {
             answered: None,
             negotiating: false,
             give_up_at: None,
-            group_freq: (station == StationLink::Release).then_some(SOCIAL_FREQ_MHZ),
+            group_freqs: match station {
+                StationLink::Keep => &[],
+                StationLink::Release => &RELEASED_GROUP_FREQS_MHZ,
+            },
             invitation: None,
             group_up: false,
             unclaimed: None,
@@ -802,9 +807,9 @@ struct Sink {
     /// The source that invited us to its group, and when to join it
     /// unless it asks to negotiate one first.
     invitation: Option<(OwnedObjectPath, Instant)>,
-    /// The frequency a negotiated group is held to, when not left to
-    /// the source.
-    group_freq: Option<i32>,
+    /// The frequencies a negotiated group is held to, best first.
+    /// Empty leaves the choice to the source.
+    group_freqs: &'static [i32],
     group_up: bool,
     /// A group interface that appeared without a `GroupStarted` yet,
     /// and until when to wait for one.
@@ -1148,31 +1153,36 @@ impl Sink {
             "sink: accepting the negotiation request"
         );
 
-        let mut args: HashMap<&str, Value> = HashMap::new();
-        // The explicit object path variant: the supplicant's handler
-        // matches on the `o` signature.
-        args.insert("peer", Value::ObjectPath(peer.as_ref().to_owned()));
-        args.insert("wps_method", Value::from(wps_method));
-        if let Some(pin) = pin {
-            args.insert("pin", Value::from(pin));
-        }
-        // Let the source own the group. Xiaomi's Smart View insists
-        // on 15 and a tie fails the negotiation with status 9; a
-        // source that owns the group also picks a channel it can
-        // stay on.
-        args.insert("go_intent", Value::from(0i32));
-        if let Some(freq) = self.group_freq {
-            args.insert("frequency", Value::from(freq));
-        }
         // Before the call, so a repeat is skipped even when it fails.
-        self.answered = Some((peer, now));
-        match self.p2p.call_method("Connect", &(args,)).await {
-            Ok(_) => self.give_up_at = Some(now + NEGOTIATION_TIMEOUT),
-            Err(error) => {
-                tracing::warn!(%error, "sink: Connect");
-                self.negotiation_over().await;
+        self.answered = Some((peer.clone(), now));
+        let held_to = self.group_freqs.iter().copied().map(Some);
+        let left_open = self.group_freqs.is_empty().then_some(None);
+        for frequency in held_to.chain(left_open) {
+            let mut args: HashMap<&str, Value> = HashMap::new();
+            // The explicit object path variant: the supplicant's
+            // handler matches on the `o` signature.
+            args.insert("peer", Value::ObjectPath(peer.as_ref().to_owned()));
+            args.insert("wps_method", Value::from(wps_method));
+            if let Some(pin) = &pin {
+                args.insert("pin", Value::from(pin.clone()));
+            }
+            // Let the source own the group. Xiaomi's Smart View
+            // insists on 15 and a tie fails the negotiation with
+            // status 9.
+            args.insert("go_intent", Value::from(0i32));
+            if let Some(frequency) = frequency {
+                args.insert("frequency", Value::from(frequency));
+            }
+            match self.p2p.call_method("Connect", &(args,)).await {
+                Ok(_) => {
+                    self.give_up_at = Some(now + NEGOTIATION_TIMEOUT);
+                    return;
+                }
+                // A channel the radio may not use here: the next one.
+                Err(error) => tracing::warn!(%error, ?frequency, "sink: Connect"),
             }
         }
+        self.negotiation_over().await;
     }
 }
 
