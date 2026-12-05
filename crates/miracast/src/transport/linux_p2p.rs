@@ -1230,6 +1230,9 @@ impl Sink {
 
     async fn negotiation_over(&mut self) {
         self.set_negotiating(false);
+        // A source that asks again after a failure is making a new
+        // attempt, not repeating the request already answered.
+        self.answered = None;
         self.withdraw_pin().await;
         self.arm().await;
     }
