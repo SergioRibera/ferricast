@@ -174,6 +174,31 @@ impl Radio {
         std::mem::take(&mut Self::lock().bursting)
     }
 
+    /// Whether the interface is on its way into a network. Rejoining a
+    /// stored group raises no signal before the group is up, and it is
+    /// cancelled like a negotiation.
+    async fn joining(conn: &Connection, p2p: &Proxy<'_>) -> bool {
+        let Ok(interface) =
+            Proxy::new(conn, SUPPLICANT_BUS, p2p.path().clone(), INTERFACE_IFACE).await
+        else {
+            return false;
+        };
+        interface
+            .get_property::<String>("State")
+            .await
+            .is_ok_and(|state| {
+                matches!(
+                    state.as_str(),
+                    "scanning"
+                        | "authenticating"
+                        | "associating"
+                        | "associated"
+                        | "4way_handshake"
+                        | "group_handshake"
+                )
+            })
+    }
+
     /// Makes the radio visible to peers, and searching for them when a
     /// source here wants a list. Does nothing while a group is forming
     /// or up: `Find` and `Listen` both cancel a negotiation.
@@ -185,6 +210,9 @@ impl Radio {
             }
             (radio.role(), radio.next_search(Instant::now()))
         };
+        if Self::joining(conn, p2p).await {
+            return Ok(());
+        }
         if let Some(role) = role {
             // Bare subelements: the supplicant wraps them in the
             // vendor IE itself. It can drop them along with the
@@ -769,6 +797,10 @@ impl LinuxP2pClient {
         // channel above.
         cfg.insert("GOIntent", Value::from(15u32));
         cfg.insert("NoGroupIface", Value::from(station == StationLink::Release));
+        // A source that connected before invites us back into the group
+        // both sides stored, and waits for a yes. Without this the
+        // supplicant answers "ask me later" and nothing ever asks.
+        cfg.insert("PersistentReconnect", Value::from(true));
         // Left alone the supplicant offers PIN methods only, and a
         // phone that sees no push button asks for a PIN it never lets
         // its user type.
