@@ -2288,6 +2288,7 @@ dependencies = [
  "futures-util",
  "httparse",
  "mdns-sd",
+ "nix",
  "rand 0.8.6",
  "rtnetlink",
  "socket2",
@@ -4310,6 +4311,7 @@ dependencies = [
  "bitflags 2.13.2",
  "cfg-if",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

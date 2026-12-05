@@ -33,6 +33,9 @@ futures-util = { workspace = true }
 zbus = { workspace = true }
 dhcproto = "0.12"
 rtnetlink = "0.14"
+# The DHCP client binds a packet socket to the group interface. The
+# version `rtnetlink` already brings in, so only one gets built.
+nix = { version = "0.27", default-features = false, features = ["net", "socket"] }
 
 # Windows-native Miracast enumerator via WinRT. `CastingConnection`
 # itself has to live in a COM-STA window the GUI owns; this crate

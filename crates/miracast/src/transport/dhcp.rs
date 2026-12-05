@@ -7,8 +7,9 @@
 //! (`SO_BINDTODEVICE`) and without a system DHCP daemon: nothing
 //! manages an interface the supplicant created a moment ago.
 
-use std::io;
+use std::io::{self, Read as _};
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
+use std::os::fd::AsRawFd as _;
 use std::time::Duration;
 
 use dhcproto::v4::{DhcpOption, Flags, Message, MessageType, Opcode, OptionCode};
@@ -16,6 +17,8 @@ use dhcproto::{Decodable, Decoder, Encodable, Encoder};
 use futures_util::TryStreamExt;
 use socket2::{Domain, Protocol, Socket, Type};
 use thiserror::Error;
+use tokio::io::Interest;
+use tokio::io::unix::AsyncFd;
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -57,12 +60,6 @@ pub enum DhcpError {
     },
     #[error("no interface named {iface}")]
     NoInterface { iface: String },
-    #[error("{iface} has no usable hardware address")]
-    NoMac {
-        iface: String,
-        #[source]
-        source: io::Error,
-    },
     #[error("encoding a DHCP message: {0}")]
     Encode(#[from] dhcproto::error::EncodeError),
     #[error("no DHCP {phase} on {iface}")]
@@ -244,11 +241,155 @@ fn encode(message: &Message) -> Result<Vec<u8>, DhcpError> {
     Ok(bytes)
 }
 
+/// A UDP datagram as the Ethernet frame that carries it, for a host
+/// that has no address to give a socket yet.
+struct Frame;
+
+impl Frame {
+    const ETHERNET_HEADER: usize = 14;
+    const IPV4_HEADER: usize = 20;
+    const UDP_HEADER: usize = 8;
+    const ETHERTYPE_IPV4: [u8; 2] = [0x08, 0x00];
+    const UDP: u8 = 17;
+    const BROADCAST_MAC: [u8; 6] = [0xff; 6];
+    /// Room for the largest frame an Ethernet-sized link delivers.
+    const MAX_BYTES: usize = Self::ETHERNET_HEADER + MAX_MESSAGE_BYTES;
+
+    /// The Internet checksum over `parts` laid end to end. Only the
+    /// last one may have an odd length.
+    fn checksum(parts: &[&[u8]]) -> u16 {
+        let mut sum = 0u16;
+        for pair in parts.iter().flat_map(|part| part.chunks(2)) {
+            let word = u16::from_be_bytes([
+                pair.first().copied().unwrap_or(0),
+                pair.get(1).copied().unwrap_or(0),
+            ]);
+            let (added, carry) = sum.overflowing_add(word);
+            sum = added + u16::from(carry);
+        }
+        !sum
+    }
+
+    /// `payload` as a datagram between the two ends, each a hardware
+    /// address and a socket address. `None` when it does not fit one.
+    fn udp(
+        from: ([u8; 6], SocketAddrV4),
+        to: ([u8; 6], SocketAddrV4),
+        payload: &[u8],
+    ) -> Option<Vec<u8>> {
+        let udp_len = u16::try_from(Self::UDP_HEADER + payload.len()).ok()?;
+        let ip_len = u16::try_from(Self::IPV4_HEADER + Self::UDP_HEADER + payload.len()).ok()?;
+        let addresses = [from.1.ip().octets(), to.1.ip().octets()].concat();
+
+        let mut ip = vec![0x45, 0];
+        ip.extend_from_slice(&ip_len.to_be_bytes());
+        // No identification, never fragmented, 64 hops.
+        ip.extend_from_slice(&[0, 0, 0x40, 0, 64, Self::UDP]);
+        let ip_sum = Self::checksum(&[&ip, &addresses]);
+
+        let mut udp = Vec::with_capacity(Self::UDP_HEADER);
+        udp.extend_from_slice(&from.1.port().to_be_bytes());
+        udp.extend_from_slice(&to.1.port().to_be_bytes());
+        udp.extend_from_slice(&udp_len.to_be_bytes());
+        let udp_sum = match Self::checksum(&[
+            &addresses,
+            &[0, Self::UDP],
+            &udp_len.to_be_bytes(),
+            &udp,
+            payload,
+        ]) {
+            // Zero on the wire means "not computed".
+            0 => u16::MAX,
+            sum => sum,
+        };
+
+        let mut frame = Vec::with_capacity(Self::ETHERNET_HEADER + usize::from(ip_len));
+        frame.extend_from_slice(&to.0);
+        frame.extend_from_slice(&from.0);
+        frame.extend_from_slice(&Self::ETHERTYPE_IPV4);
+        frame.extend_from_slice(&ip);
+        frame.extend_from_slice(&ip_sum.to_be_bytes());
+        frame.extend_from_slice(&addresses);
+        frame.extend_from_slice(&udp);
+        frame.extend_from_slice(&udp_sum.to_be_bytes());
+        frame.extend_from_slice(payload);
+        Some(frame)
+    }
+
+    /// What the datagram in `frame` carries, when it is one from port
+    /// `from` to port `to`.
+    fn payload(frame: &[u8], from: u16, to: u16) -> Option<&[u8]> {
+        let (ethernet, packet) = frame.split_at_checked(Self::ETHERNET_HEADER)?;
+        if ethernet.get(12..)? != Self::ETHERTYPE_IPV4 {
+            return None;
+        }
+        let first = *packet.first()?;
+        let header = usize::from(first & 0x0f) * 4;
+        let total = usize::from(u16::from_be_bytes([*packet.get(2)?, *packet.get(3)?]));
+        let fragment = u16::from_be_bytes([*packet.get(6)?, *packet.get(7)?]) & 0x1fff;
+        // Only a first fragment starts with the UDP header.
+        if first >> 4 != 4 || *packet.get(9)? != Self::UDP || fragment != 0 {
+            return None;
+        }
+        // Up to the length the header gives: short frames are padded.
+        let (udp, payload) = packet
+            .get(header..total)?
+            .split_at_checked(Self::UDP_HEADER)?;
+        let ports = [from.to_be_bytes(), to.to_be_bytes()].concat();
+        (udp.get(..4)? == ports).then_some(payload)
+    }
+}
+
+/// The interface below the IP stack: whole IPv4 frames in and out.
+///
+/// A DHCP answer reaches a host that has no address yet either as a
+/// broadcast or sent to the address on offer. The IP stack drops the
+/// second, and a stateful firewall the first, since a broadcast never
+/// looks like the reply to anything. Here both are seen before either
+/// gets a say. Needs `CAP_NET_RAW`.
+struct Wire {
+    socket: AsyncFd<Socket>,
+    mac: [u8; 6],
+}
+
+impl Wire {
+    fn open(iface: &str) -> io::Result<Self> {
+        // Network byte order, as the packet family wants its protocol.
+        let ipv4 = i32::from(u16::from_be_bytes(Frame::ETHERTYPE_IPV4).to_be());
+        let socket = Socket::new(Domain::PACKET, Type::RAW, Some(Protocol::from(ipv4)))?;
+        let link = nix::ifaddrs::getifaddrs()?
+            .filter(|address| address.interface_name == iface)
+            .find_map(|address| address.address?.as_link_addr().copied())
+            .ok_or(io::ErrorKind::NotFound)?;
+        let mac = link.addr().ok_or(io::ErrorKind::AddrNotAvailable)?;
+        nix::sys::socket::bind(socket.as_raw_fd(), &link)?;
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            socket: AsyncFd::new(socket)?,
+            mac,
+        })
+    }
+
+    async fn send(&self, frame: &[u8]) -> io::Result<()> {
+        self.socket
+            .async_io(Interest::WRITABLE, |socket| socket.send(frame))
+            .await
+            .map(drop)
+    }
+
+    async fn recv(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.socket
+            .async_io(Interest::READABLE, |mut socket: &Socket| {
+                socket.read(buffer)
+            })
+            .await
+    }
+}
+
 /// The client side: asks the group owner for an address.
 struct Client<'a> {
     iface: &'a str,
-    socket: UdpSocket,
-    mac: [u8; 6],
+    wire: Wire,
     xid: u32,
 }
 
@@ -256,41 +397,23 @@ impl<'a> Client<'a> {
     fn new(iface: &'a str) -> Result<Self, DhcpError> {
         Ok(Self {
             iface,
-            socket: bind_on(iface, CLIENT_PORT)?,
-            mac: Self::read_mac(iface)?,
+            wire: Wire::open(iface).map_err(|source| DhcpError::Io {
+                step: "opening the DHCP socket",
+                iface: iface.to_owned(),
+                source,
+            })?,
             xid: rand::random(),
         })
-    }
-
-    /// The hardware address, from sysfs: one read instead of a netlink
-    /// round trip.
-    fn read_mac(iface: &str) -> Result<[u8; 6], DhcpError> {
-        let no_mac = |source| DhcpError::NoMac {
-            iface: iface.to_owned(),
-            source,
-        };
-        let text =
-            std::fs::read_to_string(format!("/sys/class/net/{iface}/address")).map_err(no_mac)?;
-        let mut mac = [0u8; 6];
-        let mut octets = text.trim().split(':');
-        for byte in &mut mac {
-            *byte = octets
-                .next()
-                .and_then(|octet| u8::from_str_radix(octet, 16).ok())
-                .ok_or_else(|| no_mac(io::ErrorKind::InvalidData.into()))?;
-        }
-        Ok(mac)
     }
 
     fn message(&self, kind: MessageType) -> Message {
         let mut message = Message::default();
         message
-            .set_flags(Flags::default().set_broadcast())
-            .set_chaddr(&self.mac)
+            .set_chaddr(&self.wire.mac)
             .set_opcode(Opcode::BootRequest)
             .set_xid(self.xid);
         let mut client_id = vec![1]; // hardware type: Ethernet
-        client_id.extend_from_slice(&self.mac);
+        client_id.extend_from_slice(&self.wire.mac);
         let options = message.opts_mut();
         options.insert(DhcpOption::MessageType(kind));
         options.insert(DhcpOption::ClientIdentifier(client_id));
@@ -313,16 +436,36 @@ impl<'a> Client<'a> {
             iface: self.iface.to_owned(),
             source,
         };
-        let bytes = encode(request)?;
-        let server = SocketAddrV4::new(Ipv4Addr::BROADCAST, SERVER_PORT);
-        let mut buffer = vec![0u8; MAX_MESSAGE_BYTES];
-        for _ in 0..CLIENT_ATTEMPTS {
-            self.socket.send_to(&bytes, server).await.map_err(io)?;
+        let here = (
+            self.wire.mac,
+            SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, CLIENT_PORT),
+        );
+        let everyone = (
+            Frame::BROADCAST_MAC,
+            SocketAddrV4::new(Ipv4Addr::BROADCAST, SERVER_PORT),
+        );
+        let mut request = request.clone();
+        let mut buffer = vec![0u8; Frame::MAX_BYTES];
+        for attempt in 0..CLIENT_ATTEMPTS {
+            // Asked to answer directly and by broadcast in turn: an
+            // owner may only get one of the two through to a client
+            // that has no address yet.
+            request.set_flags(if attempt % 2 == 0 {
+                Flags::default()
+            } else {
+                Flags::default().set_broadcast()
+            });
+            let frame = Frame::udp(here, everyone, &encode(&request)?)
+                .ok_or_else(|| io(io::ErrorKind::InvalidInput.into()))?;
+            self.wire.send(&frame).await.map_err(io)?;
+            let mut heard = 0usize;
             let answer = async {
                 loop {
-                    let (len, _) = self.socket.recv_from(&mut buffer).await.map_err(io)?;
+                    let len = self.wire.recv(&mut buffer).await.map_err(io)?;
+                    heard += 1;
                     let Some(message) = buffer
                         .get(..len)
+                        .and_then(|frame| Frame::payload(frame, SERVER_PORT, CLIENT_PORT))
                         .and_then(|datagram| Message::decode(&mut Decoder::new(datagram)).ok())
                     else {
                         continue;
@@ -344,6 +487,13 @@ impl<'a> Client<'a> {
             if let Ok(answer) = tokio::time::timeout(CLIENT_RETRY, answer).await {
                 return answer;
             }
+            tracing::debug!(
+                iface = self.iface,
+                phase,
+                attempt,
+                heard,
+                "miracast dhcp: no answer among the frames heard"
+            );
         }
         Err(DhcpError::Timeout {
             phase,
@@ -548,7 +698,8 @@ impl GroupLink {
     /// # Errors
     ///
     /// When the interface cannot be configured (it needs
-    /// `CAP_NET_ADMIN` and the privileged DHCP ports) or, as client,
+    /// `CAP_NET_ADMIN`, and `CAP_NET_RAW` as client or the privileged
+    /// DHCP port as owner) or, as client,
     /// when the owner grants no address.
     pub async fn bring_up(iface: &str, role: GroupRole) -> Result<Self, DhcpError> {
         let link = Link::open(iface).await?;
@@ -753,5 +904,73 @@ mod tests {
             assert!(pool.address_of(&client.to_be_bytes()).is_some());
         }
         assert_eq!(pool.address_of(&hosts.to_be_bytes()), None);
+    }
+
+    const SERVER_MAC: [u8; 6] = [0xa2, 0x35, 0xfc, 0x82, 0x2d, 0x95];
+
+    fn offer_frame(payload: &[u8]) -> Vec<u8> {
+        Frame::udp(
+            (SERVER_MAC, SocketAddrV4::new(OWNER_ADDR, SERVER_PORT)),
+            (
+                [2, 0, 0, 0, 0, 1],
+                SocketAddrV4::new(Ipv4Addr::new(192, 168, 49, 157), CLIENT_PORT),
+            ),
+            payload,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_frame_gives_back_the_datagram_it_was_built_from() {
+        let frame = offer_frame(b"offer");
+        assert_eq!(
+            Frame::payload(&frame, SERVER_PORT, CLIENT_PORT),
+            Some(&b"offer"[..])
+        );
+    }
+
+    #[test]
+    fn a_frame_carries_checksums_a_receiver_accepts() {
+        // Odd length, so the padding of the last byte is covered too.
+        let frame = offer_frame(b"offer");
+        let ip = &frame[Frame::ETHERNET_HEADER..][..Frame::IPV4_HEADER];
+        assert_eq!(Frame::checksum(&[ip]), 0);
+
+        let udp = &frame[Frame::ETHERNET_HEADER + Frame::IPV4_HEADER..];
+        let length = u16::try_from(udp.len()).unwrap().to_be_bytes();
+        assert_eq!(
+            Frame::checksum(&[&ip[12..], &[0, Frame::UDP], &length, udp]),
+            0
+        );
+    }
+
+    #[test]
+    fn padding_after_the_datagram_is_not_part_of_it() {
+        let mut frame = offer_frame(b"offer");
+        frame.extend_from_slice(&[0; 18]);
+        assert_eq!(
+            Frame::payload(&frame, SERVER_PORT, CLIENT_PORT),
+            Some(&b"offer"[..])
+        );
+    }
+
+    #[test]
+    fn frames_that_are_not_an_answer_are_passed_over() {
+        let frame = offer_frame(b"offer");
+        // This host's own request, which the socket hears as well.
+        assert_eq!(Frame::payload(&frame, CLIENT_PORT, SERVER_PORT), None);
+
+        let mut arp = frame.clone();
+        arp[12..14].copy_from_slice(&[0x08, 0x06]);
+        assert_eq!(Frame::payload(&arp, SERVER_PORT, CLIENT_PORT), None);
+
+        let mut later_fragment = frame.clone();
+        later_fragment[Frame::ETHERNET_HEADER + 7] = 1;
+        assert_eq!(
+            Frame::payload(&later_fragment, SERVER_PORT, CLIENT_PORT),
+            None
+        );
+
+        assert_eq!(Frame::payload(&frame[..30], SERVER_PORT, CLIENT_PORT), None);
     }
 }
