@@ -186,6 +186,37 @@ fn default_output_channels() -> u16 {
         .map_or(2, |config| config.channels())
 }
 
+/// Opens the default output device at `sample_rate`, the stream's own,
+/// so rodio plays its samples one to one. At the device's preferred rate
+/// rodio resamples the queue in short blocks and rounds each one up: the
+/// audio then plays a few parts per thousand slow and falls ever further
+/// behind. That rate is still the fallback when the device refuses the
+/// stream's.
+fn open_output(
+    sample_rate: Option<u32>,
+) -> std::result::Result<(rodio::OutputStream, rodio::OutputStreamHandle), rodio::StreamError> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let native = sample_rate.and_then(|rate| {
+        let device = rodio::cpal::default_host().default_output_device()?;
+        let preferred = device.default_output_config().ok()?;
+        let config = rodio::cpal::SupportedStreamConfig::new(
+            preferred.channels(),
+            rodio::cpal::SampleRate(rate),
+            *preferred.buffer_size(),
+            preferred.sample_format(),
+        );
+        rodio::OutputStream::try_from_device_config(&device, config)
+            .inspect_err(|e| {
+                tracing::debug!(%e, rate, "audio output refused the stream rate — using its own");
+            })
+            .ok()
+    });
+    match native {
+        Some(output) => Ok(output),
+        None => rodio::OutputStream::try_default(),
+    }
+}
+
 /// Where one input channel goes in a stereo downmix.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Gains {
@@ -469,11 +500,12 @@ impl App for ReceiverWindowApp {
         // closure so it's owned by the task.
         let audio_rx_take = self.audio_rx.clone();
         let audio_counters = counters.clone();
+        let audio_rate = info.audio.as_ref().map(|audio| audio.sample_rate);
         let mut ended_for_audio = ended;
         use_hook(move || {
             if let Some(mut rx) = audio_rx_take.borrow_mut().take() {
                 spawn(async move {
-                    let (stream, handle) = match rodio::OutputStream::try_default() {
+                    let (stream, handle) = match open_output(audio_rate) {
                         Ok(s) => s,
                         Err(e) => {
                             tracing::warn!(%e, "no rodio default output — receiver window will be silent");
@@ -730,6 +762,12 @@ impl<S: Iterator<Item = i16>> Iterator for Counted<S> {
         }
         Some(sample)
     }
+
+    // rodio sizes its resampling blocks from this; without it every
+    // block is a few hundred samples and the rounding adds up.
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
 }
 
 impl<S: rodio::Source<Item = i16>> rodio::Source for Counted<S> {
@@ -786,5 +824,39 @@ mod tests {
         assert!(StereoDownmix::new(1).is_none());
         assert!(StereoDownmix::new(2).is_none());
         assert_eq!(StereoDownmix::new(8).unwrap().gains.len(), 8);
+    }
+
+    /// Frames a device at `to` Hz pulls for `buffers` AAC frames (1024
+    /// sample frames each) of 48 kHz stereo.
+    fn frames_pulled(to: u32, buffers: usize) -> usize {
+        let counters = Arc::new(ReceiverCounters::default());
+        let (queue, output) = rodio::queue::queue::<i16>(false);
+        for _ in 0..buffers {
+            queue.append(Counted {
+                inner: rodio::buffer::SamplesBuffer::new(2, 48_000, vec![0i16; 2048]),
+                counters: counters.clone(),
+                epoch: 0,
+            });
+        }
+        rodio::source::UniformSourceIterator::<_, i16>::new(output, 2, to).count() / 2
+    }
+
+    /// Frames pulled for 375 more buffers (8 s), which leaves out what
+    /// the queue plays once when it starts.
+    fn frames_pulled_in_8s(to: u32) -> usize {
+        frames_pulled(to, 475) - frames_pulled(to, 100)
+    }
+
+    #[test]
+    fn audio_at_the_device_rate_plays_one_to_one() {
+        assert_eq!(frames_pulled_in_8s(48_000), 8 * 48_000);
+    }
+
+    #[test]
+    fn resampled_audio_stays_close_to_real_time() {
+        // Within a millisecond over the 8 s; a block per few hundred
+        // samples would be 30 ms off.
+        let pulled = frames_pulled_in_8s(44_100);
+        assert!(pulled.abs_diff(8 * 44_100) <= 100, "{pulled}");
     }
 }
