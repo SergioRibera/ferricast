@@ -32,7 +32,7 @@ use tokio::task::JoinHandle;
 
 use ferricast_core::{
     AudioCodec, AudioFrame, CastSession, ConnectOutcome, Device, DeviceAddresses, EncodedFrame,
-    FerricastError, Result, StreamConfig,
+    FerricastError, Ipv4Subnet, Result, StreamConfig,
 };
 
 use crate::error::WfdError;
@@ -256,14 +256,13 @@ impl MiracastSession {
         self.negotiated.map(|negotiated| negotiated.video)
     }
 
-    /// This end's address on the Wi-Fi Direct group, when the session
-    /// runs over one.
-    fn group_address(&self) -> Option<IpAddr> {
+    /// The Wi-Fi Direct group's network, when the session runs over one.
+    fn group_subnet(&self) -> Option<Ipv4Subnet> {
         #[cfg(target_os = "linux")]
-        let address = self.p2p.as_ref().map(|p2p| IpAddr::V4(p2p.link.local()));
+        let subnet = self.p2p.as_ref().map(|p2p| p2p.link.subnet());
         #[cfg(not(target_os = "linux"))]
-        let address = None;
-        address
+        let subnet = None;
+        subnet
     }
 
     /// Runs M1 to M7 on `rtsp` and returns the media path, ready to
@@ -497,9 +496,11 @@ async fn bind_rtsp_listener(fixed_port: bool) -> std::io::Result<TcpListener> {
 /// gets the control connection gets the screen.
 #[derive(Debug, Clone)]
 enum SinkGate {
-    /// The sink is the only other member of the Wi-Fi Direct group: its
-    /// connection is the one that arrives on the group's address.
-    ArrivesOn(IpAddr),
+    /// The sink is the other member of the Wi-Fi Direct group: its
+    /// connection arrives on this end's group address and comes from
+    /// the group's network. The first alone is not enough, a host on
+    /// another network can address a packet to it.
+    WithinGroup(Ipv4Subnet),
     /// The sink was found on the network: its connection comes from one
     /// of the addresses it was found at.
     ComesFrom(DeviceAddresses),
@@ -508,7 +509,12 @@ enum SinkGate {
 impl SinkGate {
     fn admits(&self, local: IpAddr, peer: IpAddr) -> bool {
         match self {
-            Self::ArrivesOn(group) => local.to_canonical() == group.to_canonical(),
+            Self::WithinGroup(group) => match (local.to_canonical(), peer.to_canonical()) {
+                (IpAddr::V4(local), IpAddr::V4(peer)) => {
+                    local == group.addr && peer != local && group.contains(peer)
+                }
+                (IpAddr::V4(_) | IpAddr::V6(_), IpAddr::V4(_) | IpAddr::V6(_)) => false,
+            },
             Self::ComesFrom(sink) => sink.contains_ip(peer),
         }
     }
@@ -653,9 +659,9 @@ impl CastSession for MiracastSession {
         }
 
         tracing::info!(%sink, rtsp_port, "miracast: waiting for the sink to connect");
-        let gate = self.group_address().map_or_else(
+        let gate = self.group_subnet().map_or_else(
             || SinkGate::ComesFrom(device.addresses.clone()),
-            SinkGate::ArrivesOn,
+            SinkGate::WithinGroup,
         );
         let (stream, peer) = tokio::time::timeout(SINK_CONNECT_TIMEOUT, gate.accept(&listener))
             .await
@@ -894,11 +900,17 @@ mod tests {
     }
 
     #[test]
-    fn a_group_admits_only_what_arrives_on_its_address() {
-        let gate = SinkGate::ArrivesOn(GROUP);
+    fn a_group_admits_only_its_other_member() {
+        let gate = SinkGate::WithinGroup(Ipv4Subnet {
+            addr: Ipv4Addr::new(192, 168, 49, 1),
+            netmask: Ipv4Addr::new(255, 255, 255, 0),
+        });
         assert!(gate.admits(GROUP, IpAddr::V4(Ipv4Addr::new(192, 168, 49, 157))));
         // The same listener is reachable from the LAN too.
         assert!(!gate.admits(LAN, STRANGER));
+        // A LAN host that addresses the group's address directly.
+        assert!(!gate.admits(GROUP, STRANGER));
+        assert!(!gate.admits(GROUP, GROUP));
     }
 
     #[tokio::test]

@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use dhcproto::v4::{DhcpOption, Flags, Message, MessageType, Opcode, OptionCode};
 use dhcproto::{Decodable, Decoder, Encodable, Encoder};
+use ferricast_core::Ipv4Subnet;
 use futures_util::TryStreamExt;
 use socket2::{Domain, Protocol, Socket, Type};
 use thiserror::Error;
@@ -687,6 +688,7 @@ enum Side {
 pub struct GroupLink {
     iface: String,
     local: Ipv4Addr,
+    prefix: u8,
     side: Side,
 }
 
@@ -712,6 +714,7 @@ impl GroupLink {
                 Ok(Self {
                     iface: iface.to_owned(),
                     local: OWNER_ADDR,
+                    prefix: GROUP_PREFIX,
                     side: Side::Owner(server),
                 })
             }
@@ -723,11 +726,13 @@ impl GroupLink {
                     .ok_or_else(|| DhcpError::NoOwner {
                         iface: iface.to_owned(),
                     })?;
-                link.add(lease.addr, lease.prefix()).await?;
+                let prefix = lease.prefix();
+                link.add(lease.addr, prefix).await?;
                 tracing::info!(iface, addr = %lease.addr, %owner, "miracast: group link up as client");
                 Ok(Self {
                     iface: iface.to_owned(),
                     local: lease.addr,
+                    prefix,
                     side: Side::Client { owner },
                 })
             }
@@ -738,6 +743,17 @@ impl GroupLink {
     #[must_use]
     pub const fn local(&self) -> Ipv4Addr {
         self.local
+    }
+
+    /// The group's network, with this host's address in it.
+    #[must_use]
+    pub fn subnet(&self) -> Ipv4Subnet {
+        let host_bits = 32u32.saturating_sub(u32::from(self.prefix));
+        let mask = u32::MAX.checked_shl(host_bits).unwrap_or(0);
+        Ipv4Subnet {
+            addr: self.local,
+            netmask: Ipv4Addr::from(mask),
+        }
     }
 
     /// The other device's address. An owner learns it when the peer
