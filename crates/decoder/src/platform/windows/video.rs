@@ -16,11 +16,12 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use ferricast_codec::gpu::GpuInput as _;
 use ferricast_codec::{OpenFn, ProbeFn, VideoDecoderSession};
 use ferricast_core::{
     CapturedFrame, Codec, CodecError, CodecResult, CodecTarget, ColourDescription, ColourRange,
-    DecoderConfig, EncodedFrame, FrameMemory, HdrMetadata, NativeFrame, Operation, PixelFormat,
-    RawFrame,
+    DecoderConfig, EncodedFrame, FrameMemory, GpuAffinity, HdrMetadata, Luid, NativeFrame,
+    Operation, PixelFormat, RawFrame,
 };
 use windows::Win32::Media::MediaFoundation::{
     IMFMediaType, IMFTransform, MF_E_INVALIDMEDIATYPE, MF_E_UNSUPPORTED_D3D_TYPE,
@@ -103,6 +104,7 @@ fn search(codec: Codec, hardware: bool) -> Search {
         input: Some((MFMediaType_Video, subtype)),
         output: None,
         job,
+        adapter: None,
     }
 }
 
@@ -133,10 +135,20 @@ struct MfVideoDecoder {
 }
 
 impl MfVideoDecoder {
+    /// A session for `config`; a hardware search is narrowed to the
+    /// adapter the GPU preference ranks first, and decodes on a D3D11
+    /// device of that adapter.
     fn open(search: Search, config: &DecoderConfig) -> CodecResult<Self> {
+        let adapter = match search.kind {
+            Kind::Hardware => config
+                .gpu_for(BACKEND, GpuAffinity::Any)?
+                .and_then(|gpu| gpu.luid),
+            Kind::Software => None,
+        };
+        let search = Search { adapter, ..search };
         let config = config.clone();
         let worker = Worker::spawn("ferricast-mf-video-decoder", move || {
-            search.open(|transform| Session::setup(transform, &config, search.kind))
+            search.open(|transform| Session::setup(transform, &config, search.kind, adapter))
         })?;
         Ok(Self { search, worker })
     }
@@ -287,7 +299,12 @@ impl Session {
     /// Direct3D 11 textures when it can (handed out as they are for
     /// [`FrameMemory::Native`], read back otherwise), a software one into
     /// system memory.
-    fn setup(mut transform: Transform, config: &DecoderConfig, kind: Kind) -> CodecResult<Self> {
+    fn setup(
+        mut transform: Transform,
+        config: &DecoderConfig,
+        kind: Kind,
+        adapter: Option<Luid>,
+    ) -> CodecResult<Self> {
         let op = Operation::Open;
         let subtype = search(config.codec, false)
             .input
@@ -297,7 +314,7 @@ impl Session {
         }
         let device = match kind {
             Kind::Software => None,
-            Kind::Hardware => match Device::hardware() {
+            Kind::Hardware => match Device::hardware_on(adapter) {
                 Ok(device) => transform.attach_d3d11(&device)?.then_some(device),
                 Err(error) => {
                     tracing::info!(transform = transform.name(), %error, "decoding to system memory");
@@ -437,6 +454,7 @@ impl Session {
                     colour: Some(colour),
                     hdr,
                     surface: Arc::new(texture),
+                    damage: ferricast_core::Damage::Full,
                 };
                 if self.memory == FrameMemory::Native {
                     self.ready.push_back(CapturedFrame::Native(frame));
@@ -486,6 +504,7 @@ impl Session {
                 timestamp_us,
                 colour: Some(colour),
                 hdr,
+                damage: ferricast_core::Damage::Full,
             });
         }
         let (data, stride) = if format == PixelFormat::P010 {

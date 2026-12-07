@@ -130,6 +130,10 @@ macro_rules! video_encoder_facade {
             fn set_bitrate_kbps(&mut self, kbps: u32) -> $crate::facade::__core::CodecResult<()> {
                 self.0.set_bitrate_kbps(kbps)
             }
+
+            fn gpu(&self) -> ::core::option::Option<$crate::facade::__core::GpuId> {
+                self.0.gpu()
+            }
         }
     };
 }

@@ -52,7 +52,7 @@ pub(crate) fn from_i420(planes: &Planar) -> Option<(Bytes, usize)> {
     Some((Bytes::from(out), stride))
 }
 
-#[cfg(feature = "vaapi-decode")]
+#[cfg(vaapi_decode)]
 pub(crate) struct Nv12Planes<'a> {
     pub y: &'a [u8],
     pub y_pitch: usize,
@@ -60,7 +60,7 @@ pub(crate) struct Nv12Planes<'a> {
     pub uv_pitch: usize,
 }
 
-#[cfg(feature = "vaapi-decode")]
+#[cfg(vaapi_decode)]
 pub(crate) fn crop(src: &Nv12Planes, rect: (usize, usize, usize, usize)) -> Option<(Bytes, usize)> {
     let (x, y, width, height) = rect;
     if width == 0 || height == 0 || x % 2 != 0 || y % 2 != 0 {
@@ -203,6 +203,7 @@ pub(crate) fn deliver_p010(
         timestamp_us,
         colour: Some(colour),
         hdr: None,
+        damage: ferricast_core::Damage::Full,
     })
 }
 
@@ -245,6 +246,7 @@ pub(crate) fn deliver(
         data,
         timestamp_us,
         colour,
+        damage: ferricast_core::Damage::Full,
     })
 }
 
@@ -346,6 +348,7 @@ impl WidePicture<'_> {
                 timestamp_us,
                 colour: Some(colour),
                 hdr: None,
+                damage: ferricast_core::Damage::Full,
             });
         }
         let (data, stride) = self.pack(self.depth - 8, 1)?;
@@ -590,7 +593,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "vaapi-decode")]
+    #[cfg(vaapi_decode)]
     #[test]
     fn a_crop_keeps_the_requested_rectangle_of_both_planes() {
         let y: Vec<u8> = (0..24).collect();
@@ -609,7 +612,7 @@ mod tests {
         assert_eq!(&data[..], &[14, 15, 20, 21, 108, 109]);
     }
 
-    #[cfg(feature = "vaapi-decode")]
+    #[cfg(vaapi_decode)]
     #[test]
     fn a_crop_outside_the_planes_or_on_an_odd_origin_is_rejected() {
         let planes = Nv12Planes {

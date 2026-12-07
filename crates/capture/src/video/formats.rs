@@ -1,7 +1,9 @@
 //! The format tiers a capture asks the plugin for.
 
 use ferricast_core::{DmaBufModifiers, PixelFormat};
-use istmo_screen_capture::{FormatChoice, FormatRequest, FormatTier, PixelFormat as Format};
+use istmo_screen_capture::{
+    BufferMemory, CopyStage, FormatChoice, FormatRequest, FormatTier, PixelFormat as Format,
+};
 
 /// `DRM_FORMAT_MOD_INVALID`: the implicit layout. Never asked for: the
 /// importers (Vulkan, NVENC's EGL) need the explicit one.
@@ -57,6 +59,9 @@ impl Formats<'_> {
     /// nothing here can read back would strand CPU consumers. The
     /// producer intersects each list with what it can allocate.
     pub(crate) fn request(self) -> FormatRequest {
+        if let Some(native) = native_request(std::env::var(MEMORY_ENV_VAR).ok().as_deref()) {
+            return native;
+        }
         let Some(readable) = self.readable else {
             return FormatRequest::cpu();
         };
@@ -94,6 +99,46 @@ impl Formats<'_> {
     }
 }
 
+/// Set to `cpu` to ask the Windows and macOS backends for CPU frames
+/// instead of their GPU surfaces (to compare the two paths).
+pub(crate) const MEMORY_ENV_VAR: &str = "FERRICAST_CAPTURE_MEMORY";
+
+/// The tiers of the platforms whose frames are native GPU surfaces,
+/// best first: the surface itself (on Windows WGC's pool texture, or
+/// DXGI's copy, which it always makes), then CPU frames. `None` on
+/// Linux (DMA-BUF tiers, see [`Formats::request`]) and when `memory`
+/// (the [`MEMORY_ENV_VAR`] value) is `cpu`.
+fn native_request(memory: Option<&str>) -> Option<FormatRequest> {
+    if memory.is_some_and(|value| value.eq_ignore_ascii_case("cpu")) {
+        return cfg!(any(target_os = "windows", target_os = "macos")).then(FormatRequest::cpu);
+    }
+    let surface = if cfg!(target_os = "windows") {
+        FormatTier::new(
+            [Format::Bgra8, Format::Bgrx8]
+                .into_iter()
+                .map(|format| FormatChoice {
+                    format,
+                    memory: BufferMemory::D3d11Texture,
+                    modifiers: Vec::new(),
+                })
+                .collect(),
+        )
+        .allowing(CopyStage::DxgiMandatory)
+    } else if cfg!(target_os = "macos") {
+        // NV12, the layout VideoToolbox compresses without converting.
+        FormatTier::new(vec![FormatChoice {
+            format: Format::Nv12,
+            memory: BufferMemory::CvPixelBuffer,
+            modifiers: Vec::new(),
+        }])
+    } else {
+        return None;
+    };
+    Some(FormatRequest {
+        tiers: vec![surface, FormatTier::cpu_rgb()],
+    })
+}
+
 /// The ferricast byte order of a plugin format, for the 8-bit RGB
 /// formats this crate asks for.
 pub(crate) const fn byte_order(format: Format) -> Option<PixelFormat> {
@@ -111,14 +156,36 @@ pub(crate) const fn byte_order(format: Format) -> Option<PixelFormat> {
 
 #[cfg(test)]
 mod tests {
-    use istmo_screen_capture::BufferMemory;
-
     use super::*;
 
+    #[test]
+    fn native_surfaces_come_first_where_the_platform_has_them() {
+        let native = cfg!(any(target_os = "windows", target_os = "macos"));
+        let request = native_request(None);
+        assert_eq!(request.is_some(), native);
+        if let Some(request) = request {
+            assert_eq!(request.tiers.len(), 2);
+            assert!(
+                request.tiers[0]
+                    .choices
+                    .iter()
+                    .all(|choice| choice.memory != BufferMemory::Cpu)
+            );
+            assert_eq!(request.tiers[1], FormatTier::cpu_rgb());
+        }
+        assert_eq!(
+            native_request(Some("CPU")).is_some_and(|request| request == FormatRequest::cpu()),
+            native
+        );
+    }
+
     const TILED: u64 = 0x0300_0000_0060_6014;
+    #[cfg(target_os = "linux")]
     const OTHER_TILED: u64 = 0x0300_0000_0060_6015;
+    #[cfg(target_os = "linux")]
     const LINEAR: u64 = 0;
 
+    #[cfg(target_os = "linux")]
     fn readable(bgra: &[u64]) -> Readable {
         Readable {
             bgra: bgra.to_vec(),
@@ -126,6 +193,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn modifiers(tier: &FormatTier, format: Format) -> Option<Vec<u64>> {
         tier.choices
             .iter()
@@ -133,6 +201,7 @@ mod tests {
             .map(|choice| choice.modifiers.clone())
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn consumer_modifiers_are_offered_first() {
         let consumer = DmaBufModifiers::default().with(PixelFormat::Bgra, vec![TILED]);
@@ -159,6 +228,7 @@ mod tests {
         assert_eq!(request.tiers[2], FormatTier::cpu_rgb());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn layout_prefers_what_every_side_takes() {
         // The consumer's other layouts are not readable here: offering
@@ -183,6 +253,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn without_a_consumer_preference_every_readable_layout_is_one_tier() {
         let readable = readable(&[LINEAR, TILED]);
@@ -198,6 +269,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn layout_without_importer_is_cpu_only() {
         let consumer = DmaBufModifiers::default().with(PixelFormat::Bgra, vec![TILED]);
@@ -215,6 +287,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_implicit_modifier_is_never_asked_for() {
         let consumer = DmaBufModifiers::default().with(PixelFormat::Bgra, vec![IMPLICIT_MODIFIER]);

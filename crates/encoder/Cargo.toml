@@ -97,20 +97,6 @@ bytes.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
-
-
-# VA-API binding without ffmpeg. Used to encode H.264 directly on
-# the GPU when the system has a VA-API driver. Loaded at runtime;
-# missing `libva.so` makes the encoder gracefully fall back to openh264.
-#
-# The fork is pinned to a specific rev because cros-libva regenerates
-# bindings from libva headers — newer libva versions add fields that
-# the pinned bindgen output doesn't know about, breaking compile on
-# rolling-release distros. Bump the rev when libva on your target
-# distro moves; until then `--no-default-features --features "openh264,nvenc"`
-# is the escape hatch.
-cros-libva = { git = "https://github.com/SergioRibera/cros-libva", branch = "fix/vp9-encpicparam-fields", optional = true }
-
 # AAC-LC encoder via libfdk-aac. Picked over a pure-Rust path
 # because no production-grade AAC encoder exists in Rust and the
 # chromecast HLS pipeline requires AAC-LC inside MPEG-TS. The crate
@@ -128,15 +114,32 @@ fdk-aac = { version = "0.8", optional = true }
 # Raw bindings for the AAC-ELD encoder: the safe wrapper above cannot set
 # the 480-sample granule AirPlay mirroring audio uses.
 fdk-aac-sys = { version = "0.5", optional = true }
-# Raw libx264 bindings. The safe `x264` wrapper hides zerolatency/VBV
-# params, per-picture IDR forcing and delayed-frame draining.
-x264-sys = { version = "0.2", optional = true }
 yuv = "0.8.16"
 opus-rs = { version = "0.1.23", optional = true }
 # SIMD resampler for the encoder scaling stage (source size != output size).
 fast_image_resize = { version = "6.2", features = ["only_u8x4"] }
 # libopus bindings; `opusic-sys` underneath builds the bundled libopus.
 opus = { version = "0.4", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# VA-API binding without ffmpeg. Used to encode H.264 directly on
+# the GPU when the system has a VA-API driver. Loaded at runtime;
+# missing `libva.so` makes the encoder gracefully fall back to openh264.
+#
+# The fork is pinned to a specific rev because cros-libva regenerates
+# bindings from libva headers — newer libva versions add fields that
+# the pinned bindgen output doesn't know about, breaking compile on
+# rolling-release distros. Bump the rev when libva on your target
+# distro moves; until then `--no-default-features --features "openh264,nvenc"`
+# is the escape hatch.
+cros-libva = { git = "https://github.com/SergioRibera/cros-libva", branch = "fix/vp9-encpicparam-fields", optional = true }
+
+# libx264 is a system library; Windows and Apple builds encode software
+# H.264 with their platform encoders (Media Foundation, VideoToolbox).
+[target.'cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios")))'.dependencies]
+# Raw libx264 bindings. The safe `x264` wrapper hides zerolatency/VBV
+# params, per-picture IDR forcing and delayed-frame draining.
+x264-sys = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk = { version = "0.9", default-features = false, features = ["media", "api-level-28"], optional = true }
@@ -145,6 +148,7 @@ ndk-sys = { version = "0.6", optional = true }
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct3D11",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",

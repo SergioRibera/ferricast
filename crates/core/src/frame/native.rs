@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use super::{FrameError, PixelFormat, RawFrame};
+use super::{Damage, FrameError, PixelFormat, RawFrame};
 use crate::colour::{ColourDescription, HdrMetadata};
 
 /// Which platform object a [`NativeSurface`] is.
@@ -70,6 +70,13 @@ pub trait NativeSurface: Send + Sync + fmt::Debug + 'static {
 
     /// `self`, for [`NativeFrame::surface`]'s downcast.
     fn as_any(&self) -> &dyn Any;
+
+    /// The GPU the surface lives on, when the platform tells (a D3D11
+    /// texture's adapter): the stream then prefers encoders on that GPU
+    /// (`EncoderConfig::source_gpu`).
+    fn producer(&self) -> Option<crate::GpuId> {
+        None
+    }
 }
 
 /// A picture held in a [`NativeSurface`]. Cloning shares the surface.
@@ -81,6 +88,10 @@ pub struct NativeFrame {
     pub colour: Option<ColourDescription>,
     pub hdr: Option<HdrMetadata>,
     pub surface: Arc<dyn NativeSurface>,
+    /// What changed since the previous frame of the source, in this
+    /// picture's pixels (`width` × `height`); [`Damage::Full`] when
+    /// unknown.
+    pub damage: Damage,
 }
 
 impl NativeFrame {
@@ -115,6 +126,7 @@ impl NativeFrame {
             timestamp_us: self.timestamp_us,
             colour: self.colour,
             hdr: self.hdr,
+            damage: self.damage,
         })
     }
 }
@@ -153,6 +165,7 @@ mod tests {
             colour: None,
             hdr: None,
             surface: Arc::new(Fake),
+            damage: crate::Damage::Full,
         };
         assert!(frame.surface::<Fake>().is_some());
         let raw = frame.into_cpu().unwrap();

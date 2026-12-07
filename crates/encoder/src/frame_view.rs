@@ -13,7 +13,7 @@
 //! * **I420** — U plane starts at `stride × height`, V right after it;
 //!   both chroma planes use `stride / 2`.
 
-#[cfg(feature = "vaapi")]
+#[cfg(vaapi)]
 use ferricast_core::{BackendId, BitDepth, CodecError, CodecResult, EncoderConfig};
 use ferricast_core::{FerricastError, PixelFormat, RawFrame, Result};
 
@@ -272,7 +272,7 @@ pub(crate) fn eight_bit(raw: RawFrame, width: u32, height: u32) -> Result<RawFra
 /// # Errors
 ///
 /// [`CodecError::UnsupportedConfig`] naming `backend` and what it lacks.
-#[cfg(feature = "vaapi")]
+#[cfg(vaapi)]
 pub(crate) fn eight_bit_sdr_only(config: &EncoderConfig, backend: BackendId) -> CodecResult<()> {
     if config.bit_depth != BitDepth::Eight {
         return Err(CodecError::UnsupportedConfig {
@@ -305,6 +305,7 @@ mod tests {
             format,
             data: Bytes::from(vec![0u8; len]),
             timestamp_us: 0,
+            damage: ferricast_core::Damage::Full,
         }
     }
 
@@ -353,6 +354,7 @@ mod tests {
             format: PixelFormat::Bgra,
             data: Bytes::from(data),
             timestamp_us: 0,
+            damage: ferricast_core::Damage::Full,
         };
         let v = FrameView::new(&f, 2, 3).unwrap();
         let mut scratch = Vec::new();

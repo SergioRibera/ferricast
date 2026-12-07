@@ -77,6 +77,7 @@ impl ScreenCapture for FakeCapture {
             format: PixelFormat::Bgra,
             data: Bytes::from(vec![0x80; (w * h * 4) as usize]),
             timestamp_us: self.ts,
+            damage: ferricast_core::Damage::Full,
         }))
     }
 

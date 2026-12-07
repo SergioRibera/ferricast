@@ -55,7 +55,7 @@ mod pcm;
 mod platform;
 #[cfg(any(feature = "openh264-decode", feature = "hevc-decode"))]
 mod signalling;
-#[cfg(any(feature = "vaapi-decode", feature = "vaapi-hevc-decode"))]
+#[cfg(any(vaapi_decode, vaapi_hevc_decode))]
 mod vaapi;
 #[cfg(feature = "vp8-decode")]
 mod vp8;

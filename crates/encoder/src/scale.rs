@@ -202,6 +202,7 @@ impl FrameScaler {
             format: raw.format,
             data: Bytes::from(canvas),
             timestamp_us: raw.timestamp_us,
+            damage: ferricast_core::Damage::Full,
         })
     }
 }
@@ -286,6 +287,7 @@ mod tests {
             format: PixelFormat::Bgra,
             data: Bytes::from(data),
             timestamp_us: 42,
+            damage: ferricast_core::Damage::Full,
         }
     }
 
@@ -335,6 +337,7 @@ mod tests {
             format: PixelFormat::Nv12,
             data: Bytes::from(vec![0u8; 24]),
             timestamp_us: 0,
+            damage: ferricast_core::Damage::Full,
         };
         assert!(s.fit(raw, FrameSize::new(2, 2)).is_err());
     }

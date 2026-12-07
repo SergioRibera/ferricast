@@ -16,6 +16,7 @@ mod app;
 mod cli;
 mod client;
 mod daemon;
+mod local;
 mod log_file;
 mod pairing;
 mod picker;
@@ -59,8 +60,8 @@ struct Daemon {
     picker_rx: mpsc::Receiver<PickerRequest>,
     receiver_window_rx: mpsc::Receiver<ReceiverWindowReq>,
     hidden: bool,
-    /// Owns the bus name for as long as the window runs.
-    _bus: zbus::Connection,
+    /// Owns the bus name for as long as the window runs (Linux).
+    _bus: Option<zbus::Connection>,
 }
 
 /// Sets up the manager, the D-Bus service, discovery and receivers, or
@@ -70,7 +71,7 @@ struct Daemon {
     reason = "the daemon start-up sequence reads top to bottom"
 )]
 async fn start() -> anyhow::Result<Option<Daemon>> {
-    let args = Cli::parse();
+    let mut args = Cli::parse();
 
     if args.list_gpus {
         cli::print_gpus();
@@ -97,9 +98,13 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     // Client subcommands don't need the heavy init that the daemon
     // does (no tls, no rustls provider, no stream-manager build) —
     // they're a thin proxy to the bus, so we short-circuit early.
-    if let Some(cmd) = args.command {
+    if let Some(cmd) = args.command.take() {
         init_tracing_for_client();
-        return run_client(cmd).await.map(|()| None);
+        let sender = local::SenderOptions {
+            port_range: args.port_range()?,
+            gpu: args.gpu.clone(),
+        };
+        return run_client(cmd, sender).await.map(|()| None);
     }
 
     init_tracing_for_daemon();
@@ -174,12 +179,7 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
         manager_builder.register_audio_decoder::<ferricast::decoder::PcmDecoder>();
     let mut manager_builder = manager_builder;
 
-    if let (Some(min), Some(max)) = (args.port_min, args.port_max) {
-        if max < min {
-            return Err(anyhow::anyhow!(
-                "--port-max ({max}) must be ≥ --port-min ({min})"
-            ));
-        }
+    if let Some((min, max)) = args.port_range()? {
         manager_builder = manager_builder.with_port_range(min, max);
         tracing::info!(port_min = min, port_max = max, "protocol port range set");
     }
@@ -270,20 +270,31 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     // bursts higher than that mean a buggy client.
     let (picker_tx, picker_rx) = mpsc::channel::<PickerRequest>(4);
 
-    let bus_conn = daemon::start(
-        manager.clone(),
-        enumerator,
-        manager_events,
-        Some(ui_tx),
-        Some(picker_tx),
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("failed to publish D-Bus service: {e}"))?;
-    tracing::info!(
-        bus = ferricast_dbus::BUS_NAME,
-        path = ferricast_dbus::OBJECT_PATH,
-        "D-Bus service published"
-    );
+    // The D-Bus service runs on Linux only. Elsewhere there is no session
+    // bus: the window lists sources in this process and gets the
+    // manager's events straight.
+    let bus_conn = if cfg!(target_os = "linux") {
+        let conn = daemon::start(
+            manager.clone(),
+            enumerator,
+            manager_events,
+            Some(ui_tx),
+            Some(picker_tx),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to publish D-Bus service: {e}"))?;
+        tracing::info!(
+            bus = ferricast_dbus::BUS_NAME,
+            path = ferricast_dbus::OBJECT_PATH,
+            "D-Bus service published"
+        );
+        Some(conn)
+    } else {
+        local::install_sources(enumerator);
+        local::forward_events(manager_events, ui_tx);
+        drop(picker_tx);
+        None
+    };
 
     // Start discovery (both modes need it).
     {
@@ -476,8 +487,38 @@ fn run_window(
     );
 }
 
-async fn run_client(cmd: Command) -> anyhow::Result<()> {
+async fn run_client(cmd: Command, sender: local::SenderOptions) -> anyhow::Result<()> {
     match cmd {
+        Command::Discover { seconds } => return local::discover(&sender, seconds).await,
+        Command::Cast {
+            device,
+            monitor,
+            audio,
+            seconds,
+            discover_seconds,
+        } => {
+            return local::cast(
+                &sender,
+                local::CastRequest {
+                    device,
+                    monitor,
+                    audio,
+                    seconds,
+                    discover_seconds,
+                },
+            )
+            .await;
+        }
+        _ if !cfg!(target_os = "linux") => {
+            return Err(anyhow::anyhow!(
+                "this subcommand talks to the ferricast daemon over D-Bus, which runs on \
+                 Linux only; use `discover` and `cast` here"
+            ));
+        }
+        _ => {}
+    }
+    match cmd {
+        Command::Discover { .. } | Command::Cast { .. } => Ok(()),
         Command::List { watch } => client::list(watch).await,
         Command::Stream { device, source } => client::stream(device, source).await,
         Command::Stop { device } => client::stop(device).await,

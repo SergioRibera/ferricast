@@ -527,6 +527,7 @@ mod tests {
                 timestamp_us: 0,
                 colour: None,
                 hdr: None,
+                damage: ferricast_core::Damage::Full,
             };
             let turned = raw.oriented(orientation).unwrap();
             Self {

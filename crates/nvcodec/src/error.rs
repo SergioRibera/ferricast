@@ -127,6 +127,12 @@ pub enum Error {
         /// How many devices the driver reports.
         count: u32,
     },
+    /// No CUDA device is the Windows adapter with this LUID.
+    #[error("no CUDA device is the adapter with LUID {luid:#018x}")]
+    NoDeviceWithLuid {
+        /// The adapter LUID asked for.
+        luid: u64,
+    },
     /// The driver returned text this crate could not interpret.
     #[error("{call} returned {what} that cannot be parsed: {value:?}")]
     UnexpectedValue {
@@ -368,6 +374,7 @@ impl Error {
                 | Self::ApiVersionInUse { .. }
                 | Self::NvencFunctionMissing { .. }
                 | Self::DeviceOutOfRange { .. }
+                | Self::NoDeviceWithLuid { .. }
         )
     }
 }

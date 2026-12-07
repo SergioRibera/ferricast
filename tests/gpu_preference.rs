@@ -58,6 +58,7 @@ fn frame() -> CapturedFrame {
         timestamp_us: 0,
         colour: None,
         hdr: None,
+        damage: ferricast::Damage::Full,
     })
 }
 

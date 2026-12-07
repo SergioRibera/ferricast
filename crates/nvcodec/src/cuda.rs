@@ -130,6 +130,43 @@ impl Device {
         })
     }
 
+    /// The LUID of the Windows adapter this device is
+    /// (`cuDeviceGetLuid`), as the `u64` DXGI reports
+    /// (`LowPart | HighPart << 32`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] when the driver lacks `cuDeviceGetLuid`
+    /// (it exists on Windows only), [`Error::Cuda`].
+    pub fn luid(self) -> Result<u64> {
+        let cuda = CudaLibrary::get()?;
+        let get = cuda.device_get_luid.ok_or_else(|| Error::Unsupported {
+            what: "adapter LUIDs",
+            reason: "the CUDA driver has no cuDeviceGetLuid".into(),
+        })?;
+        let mut bytes: [c_char; 8] = [0; 8];
+        let mut mask = 0;
+        // SAFETY: an 8-byte buffer and a valid out-pointer, as documented.
+        unsafe { get(bytes.as_mut_ptr(), &raw mut mask, self.raw) }.check("cuDeviceGetLuid")?;
+        Ok(u64::from_le_bytes(bytes.map(|byte| byte.to_ne_bytes()[0])))
+    }
+
+    /// The device that is the Windows adapter with this LUID.
+    ///
+    /// # Errors
+    ///
+    /// As [`Device::all`] and [`Device::luid`]; [`Error::NoDeviceWithLuid`]
+    /// when no CUDA device is that adapter (another vendor's GPU, a
+    /// device in TCC mode, which has no adapter).
+    pub fn by_luid(luid: u64) -> Result<Self> {
+        for device in Self::all()? {
+            if device.luid()? == luid {
+                return Ok(device);
+            }
+        }
+        Err(Error::NoDeviceWithLuid { luid })
+    }
+
     /// The device UUID, stable across reboots and driver reloads.
     ///
     /// # Errors

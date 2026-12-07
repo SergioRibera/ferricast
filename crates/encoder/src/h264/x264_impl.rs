@@ -720,6 +720,7 @@ mod tests {
             format: PixelFormat::Bgra,
             data: Bytes::from(buf),
             timestamp_us,
+            damage: ferricast_core::Damage::Full,
         })
     }
 
@@ -889,6 +890,7 @@ mod tests {
             format: PixelFormat::Bgra,
             data: Bytes::from(buf),
             timestamp_us: 0,
+            damage: ferricast_core::Damage::Full,
         })
     }
 

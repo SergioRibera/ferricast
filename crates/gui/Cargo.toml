@@ -28,6 +28,10 @@ default = [
     "vp9-decode",
     "av1-decode",
     "opus-decode",
+    "media-foundation",
+    "videotoolbox",
+    "audiotoolbox",
+    "mediacodec",
 ]
 chromecast = ["ferricast/chromecast"]
 airplay = [ "ferricast/airplay" ]
@@ -57,6 +61,12 @@ fdk-aac = ["ferricast/fdk-aac"]
 # (reference, preferred) and opus-rs (pure Rust, capped at 96 kbps).
 libopus = ["ferricast/libopus"]
 opus-rs = ["ferricast/opus-rs"]
+# Platform codecs (Media Foundation on Windows, VideoToolbox /
+# AudioToolbox on Apple, MediaCodec on Android); each is inert off its OS.
+media-foundation = ["ferricast/media-foundation"]
+videotoolbox = ["ferricast/videotoolbox"]
+audiotoolbox = ["ferricast/audiotoolbox"]
+mediacodec = ["ferricast/mediacodec"]
 
 [dependencies]
 ferricast.workspace = true

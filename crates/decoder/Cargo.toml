@@ -109,7 +109,6 @@ opus = { version = "0.4", optional = true }
 
 # VA-API decode (opt-in). Same fork pin as the encoder so a single
 # libva ABI version is in play across the workspace.
-cros-libva = { git = "https://github.com/SergioRibera/cros-libva", branch = "fix/vp9-encpicparam-fields", optional = true }
 
 # H.264 bitstream parser. Pure-Rust, no system deps. Used by the
 # VA-API backend to decode SPS / PPS so the VA buffer construction
@@ -125,6 +124,10 @@ fdk-aac = "0.8"
 tempfile = "3"
 # Selection cost bench (`benches/selection.rs`).
 criterion = { version = "0.5", default-features = false }
+
+# libva exists on Linux only.
+[target.'cfg(target_os = "linux")'.dependencies]
+cros-libva = { git = "https://github.com/SergioRibera/cros-libva", branch = "fix/vp9-encpicparam-fields", optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk = { version = "0.9", default-features = false, features = ["media", "api-level-28"], optional = true }

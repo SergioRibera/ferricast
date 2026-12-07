@@ -557,8 +557,55 @@ pipeline from the first frame).
 - Not verified (no hardware here): any hybrid or multi-GPU machine, the
   integrated/discrete heuristic on real AMD/Intel sysfs, VA-API on a
   preferred node, CUDA device selection by PCI address with more than one
-  NVIDIA GPU, Windows (no sysfs: preferences other than the default have
-  no effect there, and a `Device` pin leaves NVENC out).
+  NVIDIA GPU; on Windows anything but a single-GPU run under Wine (see
+  "Windows GPUs" below).
+
+### Windows GPUs
+
+- Enumeration: `Gpus::scan()` lists the hardware DXGI adapters
+  (`IDXGIFactory1::EnumAdapters1`, the software rasteriser skipped):
+  `luid` (`Luid`, `LowPart | HighPart << 32`, what `cuDeviceGetLuid`
+  and the capture plugin's `GpuIdentity::Luid` carry), `name` (the
+  adapter description), vendor and device ids; no PCI address, no
+  render node (`render_node` holds `luid:000000000000d2f1`, which
+  `GpuId` parses back as `GpuId::Luid`, so `--gpu luid:...` and
+  `FERRICAST_GPU=luid:...` pin an adapter).
+- Kind (`Gpus::classify_adapters`): NVIDIA discrete; with two or more
+  adapters whose first `DXGI_GPU_PREFERENCE_MINIMUM_POWER` and first
+  `HIGH_PERFORMANCE` adapters (`IDXGIFactory6::EnumAdapterByGpuPreference`)
+  differ, those are integrated and discrete; the rest by the Linux rule
+  3 (Intel has no PCI bus to go by here).
+- Cache: `SelectionKey::gpu` is a `GpuKey` (`Dev` or `Luid`); Windows
+  tokens end in `/gpu-luid-000000000000d2f1`.
+- NVENC / NVDEC: `CudaDevice::Luid`, opened as the CUDA device whose
+  `cuDeviceGetLuid` matches (`Device::by_luid`;
+  `NoDeviceWithLuid` otherwise, a permanent error: selection moves on).
+  A capture texture on another adapter than the CUDA device (checked by
+  LUID before `cuGraphicsD3D11RegisterResource`) turns the D3D11 path
+  off for the session: frames are read back, nothing fails.
+- Media Foundation: the hardware candidates run on any GPU
+  (`GpuAffinity::Any`), so `Auto` with the capture's adapter known tries
+  them ahead of NVENC when the capture is on a non-NVIDIA adapter.
+  Hardware transforms are enumerated for one adapter
+  (`MFTEnum2` + `MFT_ENUM_ADAPTER_LUID`, Windows 10 1703+) when the
+  preference names one (`GpuInput::chosen_gpu`: not for `Auto` before
+  the capture's GPU is known). Decoders create their D3D11 device on
+  that adapter (`Device::hardware_on`, `EnumAdapterByLuid`). An encoder
+  without an adapter of its own rebinds to the first texture's device
+  and looks the transform up for that texture's adapter; one with an
+  adapter reads textures of any other adapter back.
+- Capture pairing: D3D11 frames name their adapter
+  (`NativeSurface::producer`, the texture's `IDXGIDevice` adapter), and
+  the stream passes it on as `EncoderConfig::source_gpu`, as DMA-BUF
+  producers on Linux.
+- Reports: `VideoEncoder::gpu()` (the CUDA device's LUID, the MF
+  session's adapter) through the facades; the self-test lists the
+  adapters and, per run, the capture's and the encoder's GPU.
+- macOS: a no-op. `Gpus::scan()` is empty there: Apple silicon has one
+  GPU, which VideoToolbox and ScreenCaptureKit share. Only Intel Macs
+  with two GPUs would gain from it (`MTLDevice.registryID` +
+  `kVTVideoEncoderSpecification_PreferredEncoderGPURegistryID`); not
+  done.
 
 ## VA-API VPP orientation
 
@@ -600,3 +647,76 @@ pipeline from the first frame).
 Superseded known gaps of "NVIDIA" above: encoder selection now prefers a
 backend on the capture's GPU (`Auto`); rotated captures reach VA-API's VPP
 with their orientation; the CUDA device follows the GPU preference.
+
+## Windows and macOS capture into the encoders
+
+- Capture (`ferricast-capture`) names the platform backends, which the
+  istmo plugin keeps out of its `Auto` until they pass on real hardware:
+  Windows `Ordered[WGC, DXGI, GDI]`, macOS `Fixed(SCK)`.
+  `FERRICAST_CAPTURE=wgc|dxgi|gdi|sck` pins one;
+  `FERRICAST_CAPTURE_MEMORY=cpu` asks for CPU frames instead of surfaces.
+- Tiers: Windows D3D11 BGRA (WGC pool texture, no copy; DXGI's pool copy
+  allowed), then CPU; macOS NV12 `CVPixelBuffer`, then CPU.
+- Frames: a `D3d11Frame` becomes `CapturedFrame::Native` over
+  `mf::D3d11Texture::leased` (the content rectangle as its visible area,
+  the plugin buffer as its lease: the WGC frame stays open until the
+  last clone drops); an `IoSurfaceFrame` becomes `apple::PixelBuffer::leased`.
+  DXGI's rotated outputs are read back and turned on the CPU. CPU frames
+  are cropped to `FrameMeta::content_rect`. Timestamps stay `wall_us`.
+- Damage: every frame type carries `damage: Damage` (`Full` = unknown,
+  `Rects` in the frame's own pixels, `Unchanged`). The capture adapter
+  fills it from `FrameMeta::damage` on every platform (`repeat` frames
+  are `Unchanged`), cropped to the content rectangle for CPU and D3D11
+  frames, in buffer pixels for DMA-BUF frames (before their
+  orientation); `RawFrame::oriented` and the readbacks turn it with
+  the picture. The stream's pacer marks the frames it repeats while
+  capture is idle `Unchanged`. No encoder takes it: NVENC, Media
+  Foundation, VideoToolbox, x264 and VA-API have no damage or
+  skip-region input (Media Foundation's ROI and NVENC's QP delta maps
+  are quality maps, not damage), so it stays information for now.
+- Monitor ids: the connector, unless two listed monitors share one
+  (Wine reports `Internal-1` for all), then the plugin id.
+- Media Foundation: textures in the session's input format go in as
+  they are; BGRA / RGBA textures of any size go through `mf::Converter`
+  (`ID3D11VideoProcessor` blit on the capture device: BT.709 / BT.601,
+  limited / full from the session, scale + letterbox in one pass; a
+  texture the processor cannot view is first copied on the GPU into one
+  it can). Outputs rotate over 8 NV12 textures
+  (`RENDER_TARGET | VIDEO_ENCODER`, `RENDER_TARGET` alone where refused).
+  A failed conversion reads every later texture back.
+- NVENC: a D3D11 texture is registered once with CUDA
+  (`cuGraphicsD3D11RegisterResource`, read-only, `nvcodec::d3d11`), mapped
+  per frame on the GPU fit's stream (the map orders it after the
+  Direct3D writes, the unmap orders later Direct3D work after the
+  kernels) and fitted by the image kernels (crop = visible area) into
+  the pooled NV12 / RGB picture NVENC encodes. 16 registrations, LRU. A
+  texture CUDA refuses (another adapter's) turns the path off for the
+  session: frames are read back. NT handles (`D3d11Frame::shared_handle`)
+  are not used: the plugin's device already sits on the capture
+  adapter, and a cross-adapter copy would need `GpuPreference::Same(Luid)`
+  on the capture side.
+- `D3d11Texture::readbacks()` counts textures read back to the CPU,
+  process-wide (the self-test's zero-copy check).
+- Probe verdicts are kept per (backend, acceleration, job): Media
+  Foundation's hardware and software candidates share a backend id, and a
+  missing hardware MFT hid the software one.
+- Build: VA-API is Linux-only, libx264 off Windows and Apple (Media
+  Foundation / VideoToolbox software H.264 replace it). AirPlay secrets go
+  to the Secret Service (Linux), the Credential Manager (Windows, generic
+  credentials `ferricast/airplay/<kind>/<id>`) or the login Keychain
+  (macOS, service `ferricast AirPlay`); the JSON files under
+  `%APPDATA%\ferricast\airplay` (Windows) keep only what is not secret. The
+  GUI publishes its D-Bus service on Linux only; elsewhere the picker
+  lists from the in-process enumerator, and `discover` / `cast` run in
+  process on every platform.
+- Self-test: `cargo run --release --example selftest` captures each
+  monitor, encodes with NVENC, the other hardware encoders and software,
+  captures loopback audio and writes `ferricast_win_report.txt`.
+- Verified: builds and lints for `x86_64-pc-windows-msvc` (whole
+  workspace) and `aarch64-apple-darwin` (capture, codec, core, encoder);
+  the self-test and `discover` run under Wine (GDI capture fails there,
+  no H.264 MFT, WASAPI loopback works; the window panics in winit's
+  software fallback under Wine). Not run on Windows or a Mac: the
+  D3D11 video processor path, CUDA D3D11 interop, WGC frames into MF,
+  and VideoToolbox from ScreenCaptureKit surfaces are untested.
+- GPU preference on Windows: see "Windows GPUs" under "GPU preference".

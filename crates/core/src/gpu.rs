@@ -17,6 +17,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+#[cfg(target_os = "windows")]
+mod dxgi;
+
 /// The environment variable that overrides [`GpuPreference::Auto`]
 /// without rebuilding; it takes the text [`GpuPreference`] parses.
 pub const GPU_ENV_VAR: &str = "FERRICAST_GPU";
@@ -141,6 +144,65 @@ impl FromStr for DevNumber {
     }
 }
 
+/// A Windows adapter LUID (`DXGI_ADAPTER_DESC1::AdapterLuid`), as the
+/// `u64` `LowPart | HighPart << 32`: what `cuDeviceGetLuid` and the
+/// istmo capture plugin's `GpuIdentity::Luid` carry. Unique per adapter
+/// until the next reboot (or driver restart).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "wire", derive(wincode::SchemaWrite, wincode::SchemaRead))]
+pub struct Luid(pub u64);
+
+impl Luid {
+    /// The text prefix that marks a LUID (`luid:000000000000d2f1`).
+    const PREFIX: &'static str = "luid:";
+
+    /// From the two halves of a Win32 `LUID`.
+    #[must_use]
+    pub const fn from_parts(low: u32, high: i32) -> Self {
+        Self(((high.cast_unsigned() as u64) << 32) | low as u64)
+    }
+
+    /// The `LowPart` of the Win32 `LUID`.
+    #[must_use]
+    pub const fn low(self) -> u32 {
+        #[expect(clippy::cast_possible_truncation, reason = "the low 32 bits")]
+        let low = self.0 as u32;
+        low
+    }
+
+    /// The `HighPart` of the Win32 `LUID`.
+    #[must_use]
+    pub const fn high(self) -> i32 {
+        ((self.0 >> 32) as u32).cast_signed()
+    }
+}
+
+impl fmt::Display for Luid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{:016x}", Self::PREFIX, self.0)
+    }
+}
+
+impl FromStr for Luid {
+    type Err = InvalidGpuText;
+
+    /// `luid:` and up to 16 hexadecimal digits, any case.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let invalid = || InvalidGpuText {
+            reason: format!("`{text}` is not an adapter LUID (`luid:000000000000d2f1`)"),
+        };
+        let digits = text
+            .trim()
+            .get(..Self::PREFIX.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(Self::PREFIX))
+            .and_then(|_| text.trim().get(Self::PREFIX.len()..))
+            .ok_or_else(invalid)?;
+        u64::from_str_radix(digits.trim_start_matches("0x"), 16)
+            .map(Self)
+            .map_err(|_| invalid())
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 impl From<crate::DrmDevice> for DevNumber {
     fn from(device: crate::DrmDevice) -> Self {
@@ -161,6 +223,9 @@ pub enum GpuId {
     /// A DRM node's device number, what a captured frame's producer is
     /// (`GpuFrame::producer`).
     Dev(DevNumber),
+    /// A Windows adapter (DXGI), by LUID: what `--list-gpus` prints
+    /// there and what a captured D3D11 texture's device sits on.
+    Luid(Luid),
 }
 
 impl fmt::Display for GpuId {
@@ -169,6 +234,7 @@ impl fmt::Display for GpuId {
             Self::Node(path) => f.write_str(path),
             Self::Pci(address) => address.fmt(f),
             Self::Dev(dev) => dev.fmt(f),
+            Self::Luid(luid) => luid.fmt(f),
         }
     }
 }
@@ -177,10 +243,17 @@ impl FromStr for GpuId {
     type Err = InvalidGpuText;
 
     /// A path (`/dev/dri/renderD129`), a node name (`renderD129`,
-    /// `card1`), a PCI address (`0000:01:00.0`, `01:00.0`) or a device
-    /// number (`226:129`).
+    /// `card1`), a PCI address (`0000:01:00.0`, `01:00.0`), a device
+    /// number (`226:129`) or a Windows adapter LUID
+    /// (`luid:000000000000d2f1`).
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let text = text.trim();
+        if text
+            .get(..Luid::PREFIX.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(Luid::PREFIX))
+        {
+            return text.parse().map(Self::Luid);
+        }
         if text.starts_with('/') {
             return Ok(Self::Node(text.to_owned()));
         }
@@ -196,7 +269,8 @@ impl FromStr for GpuId {
         Err(InvalidGpuText {
             reason: format!(
                 "`{text}` names no GPU: expected a DRM node (`/dev/dri/renderD129`), a PCI \
-                 address (`0000:01:00.0`) or a device number (`226:129`)"
+                 address (`0000:01:00.0`), a device number (`226:129`) or an adapter LUID \
+                 (`luid:000000000000d2f1`)"
             ),
         })
     }
@@ -341,7 +415,7 @@ pub enum GpuError {
 
 fn list_hint(available: &[String]) -> String {
     if available.is_empty() {
-        " (no GPU found in sysfs)".to_owned()
+        " (no GPU found)".to_owned()
     } else {
         format!(" (found: {})", available.join(", "))
     }
@@ -411,7 +485,7 @@ pub enum GpuAffinity {
     /// Every GPU but NVIDIA's (VA-API encode: the NVIDIA VA-API driver
     /// decodes only).
     NotNvidia,
-    /// Any GPU with a DRM render node (VA-API decode).
+    /// Any GPU (VA-API decode, Media Foundation hardware transforms).
     Any,
 }
 
@@ -435,14 +509,22 @@ impl GpuAffinity {
     }
 }
 
-/// One GPU with a DRM render node, as sysfs describes it.
+/// One GPU: a DRM render node as sysfs describes it (Linux, Android) or
+/// a DXGI adapter (Windows).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "wire", derive(wincode::SchemaWrite, wincode::SchemaRead))]
 pub struct Gpu {
-    /// The render node (`/dev/dri/renderD128`).
+    /// The render node (`/dev/dri/renderD128`); on Windows the adapter's
+    /// LUID as text (`luid:000000000000d2f1`), which names it the same
+    /// way in a preference.
     pub render_node: String,
-    /// The render node's device number.
-    pub render_dev: DevNumber,
+    /// The render node's device number; `None` for a DXGI adapter.
+    pub render_dev: Option<DevNumber>,
+    /// The DXGI adapter's LUID (Windows).
+    pub luid: Option<Luid>,
+    /// The adapter's name (`NVIDIA GeForce RTX 3060`), where the platform
+    /// gives one (DXGI).
+    pub name: Option<String>,
     /// The primary node's (`/dev/dri/card1`) device number, when sysfs
     /// lists one.
     pub primary_dev: Option<DevNumber>,
@@ -471,24 +553,61 @@ impl Gpu {
             }
             GpuId::Pci(address) => self.pci == Some(*address),
             GpuId::Dev(dev) => self.has_node(*dev),
+            GpuId::Luid(luid) => self.luid == Some(*luid),
         }
     }
 
     fn has_node(&self, dev: DevNumber) -> bool {
-        self.render_dev == dev || self.primary_dev == Some(dev)
+        self.render_dev == Some(dev) || self.primary_dev == Some(dev)
     }
 
-    /// A one-line description: `NVIDIA 10de:2504 (nvidia, discrete)`.
+    /// The id that names exactly this GPU: its LUID on Windows, its
+    /// render node's device number elsewhere.
+    #[must_use]
+    pub fn key(&self) -> Option<GpuKey> {
+        self.luid
+            .map(GpuKey::Luid)
+            .or(self.render_dev.map(GpuKey::Dev))
+    }
+
+    /// A one-line description: `NVIDIA 10de:2504 (nvidia, discrete)`, or
+    /// with an adapter name `NVIDIA GeForce RTX 3060 (10de:2504, discrete)`.
     #[must_use]
     pub fn label(&self) -> String {
-        format!(
-            "{} {:04x}:{:04x} ({}, {})",
-            self.vendor,
-            self.vendor.0,
-            self.device_id,
-            self.driver.as_deref().unwrap_or("no driver"),
-            self.kind
-        )
+        match &self.name {
+            Some(name) => format!(
+                "{name} ({:04x}:{:04x}, {})",
+                self.vendor.0, self.device_id, self.kind
+            ),
+            None => format!(
+                "{} {:04x}:{:04x} ({}, {})",
+                self.vendor,
+                self.vendor.0,
+                self.device_id,
+                self.driver.as_deref().unwrap_or("no driver"),
+                self.kind
+            ),
+        }
+    }
+}
+
+/// What names one GPU in a cache key: a DRM device number or a DXGI
+/// adapter LUID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GpuKey {
+    /// A render node's device number (Linux, Android).
+    Dev(DevNumber),
+    /// A DXGI adapter (Windows).
+    Luid(Luid),
+}
+
+impl fmt::Display for GpuKey {
+    /// `226-128`, `luid-000000000000d2f1`: one word, for file tokens.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Dev(dev) => write!(f, "{}-{}", dev.major, dev.minor),
+            Self::Luid(luid) => write!(f, "luid-{:016x}", luid.0),
+        }
     }
 }
 
@@ -512,11 +631,20 @@ fn node_dev(_path: &str) -> Option<DevNumber> {
 pub struct Gpus(Vec<Gpu>);
 
 impl Gpus {
-    /// The GPUs sysfs lists (`/sys/class/drm/renderD*`); empty where
-    /// there is no sysfs (Windows, Apple) or no DRM GPU.
+    /// The machine's GPUs: those sysfs lists (`/sys/class/drm/renderD*`)
+    /// on Linux and Android, the hardware DXGI adapters on Windows
+    /// ([`Self::classify_adapters`]); empty on Apple platforms (one GPU,
+    /// which every Apple codec uses) and without a GPU.
     #[must_use]
     pub fn scan() -> Self {
-        Self::scan_at(Path::new("/sys"), Path::new("/dev"))
+        #[cfg(target_os = "windows")]
+        {
+            dxgi::scan()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Self::scan_at(Path::new("/sys"), Path::new("/dev"))
+        }
     }
 
     /// [`Self::scan`] against another sysfs and `/dev` root (tests).
@@ -561,16 +689,57 @@ impl Gpus {
     #[must_use]
     pub fn classify(mut gpus: Vec<Gpu>) -> Self {
         for gpu in &mut gpus {
-            gpu.kind = match gpu.vendor {
-                GpuVendor::NVIDIA => GpuKind::Discrete,
-                GpuVendor::INTEL => match gpu.pci {
-                    Some(PciAddress { bus: 0, .. }) => GpuKind::Integrated,
-                    Some(_) => GpuKind::Discrete,
-                    None => GpuKind::Unknown,
-                },
-                _ => GpuKind::Unknown,
+            gpu.kind = Self::kind_by_vendor(gpu);
+        }
+        Self::decide_rest(gpus)
+    }
+
+    /// Sets each DXGI adapter's [`GpuKind`]. DXGI has no such attribute
+    /// either, but it ranks adapters by power
+    /// (`IDXGIFactory6::EnumAdapterByGpuPreference`): with two or more
+    /// adapters whose first `MINIMUM_POWER` and first `HIGH_PERFORMANCE`
+    /// adapters differ, the first is integrated and the second discrete
+    /// (Windows' own hybrid-graphics answer). NVIDIA stays discrete, and
+    /// what is still undecided goes through [`Self::classify`]'s rule 3.
+    /// Intel cannot be placed by PCI bus here (DXGI gives no address).
+    #[must_use]
+    pub fn classify_adapters(
+        mut gpus: Vec<Gpu>,
+        minimum_power: Option<Luid>,
+        high_performance: Option<Luid>,
+    ) -> Self {
+        let hybrid = gpus.len() > 1 && minimum_power != high_performance;
+        for gpu in &mut gpus {
+            gpu.kind = match Self::kind_by_vendor(gpu) {
+                GpuKind::Unknown if hybrid && gpu.luid.is_some() && gpu.luid == minimum_power => {
+                    GpuKind::Integrated
+                }
+                GpuKind::Unknown
+                    if hybrid && gpu.luid.is_some() && gpu.luid == high_performance =>
+                {
+                    GpuKind::Discrete
+                }
+                kind => kind,
             };
         }
+        Self::decide_rest(gpus)
+    }
+
+    /// Rules 1 and 2 of [`Self::classify`].
+    fn kind_by_vendor(gpu: &Gpu) -> GpuKind {
+        match gpu.vendor {
+            GpuVendor::NVIDIA => GpuKind::Discrete,
+            GpuVendor::INTEL => match gpu.pci {
+                Some(PciAddress { bus: 0, .. }) => GpuKind::Integrated,
+                Some(_) => GpuKind::Discrete,
+                None => GpuKind::Unknown,
+            },
+            _ => GpuKind::Unknown,
+        }
+    }
+
+    /// Rule 3 of [`Self::classify`], for the GPUs still unknown.
+    fn decide_rest(mut gpus: Vec<Gpu>) -> Self {
         let count = |kind| gpus.iter().filter(|gpu| gpu.kind == kind).count();
         let undecided = count(GpuKind::Unknown);
         let decide = |gpu: &Gpu| {
@@ -665,7 +834,9 @@ fn read_gpu(class_entry: &Path, render_node: &Path) -> Option<Gpu> {
         .find_map(|entry| read(entry.path().join("dev"))?.parse().ok());
     Some(Gpu {
         render_node: render_node.to_string_lossy().into_owned(),
-        render_dev,
+        render_dev: Some(render_dev),
+        luid: None,
+        name: None,
         primary_dev,
         pci: field("PCI_SLOT_NAME").and_then(|slot| slot.parse().ok()),
         vendor: GpuVendor(vendor),
@@ -681,6 +852,9 @@ fn read_gpu(class_entry: &Path, render_node: &Path) -> Option<Gpu> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GpuPlacement {
     ranked: Vec<Gpu>,
+    /// The preference leaves the GPU to the frames: `Auto` or
+    /// `SameAsCapture` without a known source.
+    defers: bool,
     /// The GPU the preference is limited to, found or not.
     pinned: Option<GpuId>,
     /// Every render node found, for messages.
@@ -706,6 +880,7 @@ impl GpuPlacement {
         let source_gpu = source.and_then(|id| gpus.find(id));
         let pinned = |id: &GpuId, available: Vec<String>| Self {
             ranked: gpus.find(id).cloned().into_iter().collect(),
+            defers: false,
             pinned: Some(id.clone()),
             available,
         };
@@ -739,9 +914,23 @@ impl GpuPlacement {
         };
         Self {
             ranked,
+            defers: source_gpu.is_none()
+                && matches!(
+                    preference,
+                    GpuPreference::Auto | GpuPreference::SameAsCapture
+                ),
             pinned: None,
             available,
         }
+    }
+
+    /// Whether the preference leaves the GPU to the frames (`Auto` or
+    /// `SameAsCapture` before the source GPU is known): a backend that
+    /// can follow the frames' device (Media Foundation rebinds to a
+    /// texture's) does so rather than open on [`Self::gpus`]' first.
+    #[must_use]
+    pub fn defers_to_frames(&self) -> bool {
+        self.defers
     }
 
     /// The GPUs hardware backends may use, best first.
@@ -784,10 +973,10 @@ impl GpuPlacement {
     }
 
     /// What a remembered backend winner is filed under: the most preferred
-    /// GPU's render node (`None` without GPUs).
+    /// GPU (`None` without GPUs).
     #[must_use]
-    pub fn key(&self) -> Option<DevNumber> {
-        self.ranked.first().map(|gpu| gpu.render_dev)
+    pub fn key(&self) -> Option<GpuKey> {
+        self.ranked.first().and_then(Gpu::key)
     }
 }
 
@@ -798,7 +987,9 @@ mod tests {
     fn gpu(minor: u32, vendor: GpuVendor, pci: &str, boot_vga: bool) -> Gpu {
         Gpu {
             render_node: format!("/dev/dri/renderD{minor}"),
-            render_dev: DevNumber { major: 226, minor },
+            render_dev: Some(DevNumber { major: 226, minor }),
+            luid: None,
+            name: None,
             primary_dev: Some(DevNumber {
                 major: 226,
                 minor: minor - 128,
@@ -1043,7 +1234,7 @@ mod tests {
         placement
             .gpus()
             .iter()
-            .map(|gpu| gpu.render_dev.minor)
+            .map(|gpu| gpu.render_dev.map_or(0, |dev| dev.minor))
             .collect()
     }
 
@@ -1089,10 +1280,10 @@ mod tests {
         assert_eq!(order(&pinned), [128]);
         assert_eq!(
             pinned.key(),
-            Some(DevNumber {
+            Some(GpuKey::Dev(DevNumber {
                 major: 226,
                 minor: 128
-            })
+            }))
         );
     }
 
@@ -1101,7 +1292,9 @@ mod tests {
         let gpus = hybrid();
         let auto = GpuPlacement::resolve_in(&GpuPreference::Integrated, None, &gpus);
         let minor = |result: Result<Option<&Gpu>, GpuError>| {
-            result.unwrap().map(|gpu| gpu.render_dev.minor)
+            result
+                .unwrap()
+                .map(|gpu| gpu.render_dev.map_or(0, |dev| dev.minor))
         };
         assert_eq!(minor(auto.target(GpuAffinity::Nvidia)), Some(129));
         assert_eq!(minor(auto.target(GpuAffinity::NotNvidia)), Some(128));
@@ -1126,5 +1319,116 @@ mod tests {
 
         let unknown = GpuPlacement::resolve_in(&GpuPreference::Auto, None, &Gpus::default());
         assert_eq!(minor(unknown.target(GpuAffinity::Nvidia)), None);
+    }
+
+    fn adapter(low: u32, vendor: GpuVendor, name: &str) -> Gpu {
+        let luid = Luid::from_parts(low, 0);
+        Gpu {
+            render_node: luid.to_string(),
+            render_dev: None,
+            luid: Some(luid),
+            name: Some(name.to_owned()),
+            primary_dev: None,
+            pci: None,
+            vendor,
+            device_id: 0x1234,
+            driver: None,
+            boot_vga: false,
+            kind: GpuKind::Unknown,
+        }
+    }
+
+    #[test]
+    fn luids_parse_print_and_name_adapters() {
+        let luid = Luid::from_parts(0xd2f1, 1);
+        assert_eq!((luid.low(), luid.high()), (0xd2f1, 1));
+        assert_eq!(luid.to_string(), "luid:000000010000d2f1");
+        assert_eq!("LUID:10000D2F1".parse::<Luid>().unwrap(), luid);
+        assert!("luid:".parse::<Luid>().is_err());
+        assert!("luid:xyz".parse::<Luid>().is_err());
+        let preference: GpuPreference = "luid:000000010000d2f1".parse().unwrap();
+        assert_eq!(preference, GpuPreference::Device(GpuId::Luid(luid)));
+        assert_eq!(
+            preference.to_string().parse::<GpuPreference>().unwrap(),
+            preference
+        );
+        assert_eq!(Luid::from_parts(5, -1).high(), -1);
+
+        let nvidia = adapter(0x200, GpuVendor::NVIDIA, "NVIDIA GeForce RTX 3060");
+        assert!(nvidia.matches(&GpuId::Luid(Luid(0x200))));
+        assert!(!nvidia.matches(&GpuId::Luid(Luid(0x201))));
+        assert!(nvidia.matches(&GpuId::Node(nvidia.render_node.clone())));
+        assert_eq!(nvidia.key(), Some(GpuKey::Luid(Luid(0x200))));
+        assert_eq!(
+            GpuKey::Luid(Luid(0x200)).to_string(),
+            "luid-0000000000000200"
+        );
+    }
+
+    #[test]
+    fn adapters_are_classified_by_dxgi_power_ranking() {
+        let kinds = |gpus: Gpus| gpus.0.iter().map(|gpu| gpu.kind).collect::<Vec<_>>();
+        let intel = || adapter(0x100, GpuVendor::INTEL, "Intel(R) UHD Graphics");
+        let amd = || adapter(0x300, GpuVendor::AMD, "AMD Radeon RX 7600");
+        let nvidia = || {
+            adapter(
+                0x200,
+                GpuVendor::NVIDIA,
+                "NVIDIA GeForce RTX 4060 Laptop GPU",
+            )
+        };
+        // Hybrid laptop: Intel ranked for power, NVIDIA for performance.
+        assert_eq!(
+            kinds(Gpus::classify_adapters(
+                vec![intel(), nvidia()],
+                Some(Luid(0x100)),
+                Some(Luid(0x200))
+            )),
+            [GpuKind::Integrated, GpuKind::Discrete]
+        );
+        // AMD APU + AMD card.
+        assert_eq!(
+            kinds(Gpus::classify_adapters(
+                vec![
+                    amd(),
+                    adapter(0x400, GpuVendor::AMD, "AMD Radeon(TM) Graphics")
+                ],
+                Some(Luid(0x400)),
+                Some(Luid(0x300))
+            )),
+            [GpuKind::Discrete, GpuKind::Integrated]
+        );
+        // One adapter: NVIDIA is discrete, a lone AMD unknown.
+        assert_eq!(
+            kinds(Gpus::classify_adapters(
+                vec![nvidia()],
+                Some(Luid(0x200)),
+                Some(Luid(0x200))
+            )),
+            [GpuKind::Discrete]
+        );
+        assert_eq!(
+            kinds(Gpus::classify_adapters(vec![amd()], None, None)),
+            [GpuKind::Unknown]
+        );
+        // No ranking (before Windows 10 1803): Intel next to NVIDIA is
+        // placed by rule 3.
+        assert_eq!(
+            kinds(Gpus::classify_adapters(vec![intel(), nvidia()], None, None)),
+            [GpuKind::Integrated, GpuKind::Discrete]
+        );
+        let placement = GpuPlacement::resolve_in(
+            &GpuPreference::Integrated,
+            None,
+            &Gpus::classify_adapters(
+                vec![nvidia(), intel()],
+                Some(Luid(0x100)),
+                Some(Luid(0x200)),
+            ),
+        );
+        assert_eq!(placement.key(), Some(GpuKey::Luid(Luid(0x100))));
+        assert!(!placement.defers_to_frames());
+        let auto = GpuPlacement::resolve_in(&GpuPreference::Auto, None, &Gpus::default());
+        assert!(auto.defers_to_frames());
     }
 }

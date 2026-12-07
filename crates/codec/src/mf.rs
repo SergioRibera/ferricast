@@ -35,26 +35,26 @@ use std::time::{Duration, Instant};
 
 use ferricast_core::{
     BackendId, ChromaLocation, Chromaticity, CodecError, CodecResult, ColourDescription,
-    ColourPrimaries, ColourRange, ContentLightLevel, HdrMetadata, MasteringDisplay,
+    ColourPrimaries, ColourRange, ContentLightLevel, HdrMetadata, Luid, MasteringDisplay,
     MatrixCoefficients, Operation, TransferCharacteristics,
 };
 use windows::Win32::Foundation::RPC_E_TIMEOUT;
 use windows::Win32::Media::MediaFoundation::{
-    ICodecAPI, IMFActivate, IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample,
-    IMFTransform, METransformDrainComplete, METransformHaveOutput, METransformNeedInput,
+    ICodecAPI, IMFActivate, IMFAttributes, IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType,
+    IMFSample, IMFTransform, METransformDrainComplete, METransformHaveOutput, METransformNeedInput,
     MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
     MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_EVENT_TYPE, MF_LOW_LATENCY,
     MF_MT_CUSTOM_VIDEO_PRIMARIES, MF_MT_MAJOR_TYPE, MF_MT_MAX_FRAME_AVERAGE_LUMINANCE_LEVEL,
     MF_MT_MAX_LUMINANCE_LEVEL, MF_MT_MAX_MASTERING_LUMINANCE, MF_MT_MIN_MASTERING_LUMINANCE,
     MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_CHROMA_SITING, MF_MT_VIDEO_NOMINAL_RANGE,
     MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK,
-    MF_VERSION, MFCreateAlignedMemoryBuffer, MFCreateMediaType, MFCreateSample, MFSTARTUP_NOSOCKET,
-    MFStartup, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
-    MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+    MF_VERSION, MFCreateAlignedMemoryBuffer, MFCreateAttributes, MFCreateMediaType, MFCreateSample,
+    MFSTARTUP_NOSOCKET, MFStartup, MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute,
+    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_REGISTER_TYPE_INFO, MFTEnumEx,
+    MFT_REGISTER_TYPE_INFO, MFTEnum2, MFTEnumEx,
 };
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -64,7 +64,7 @@ use windows::core::{GUID, Interface, PWSTR};
 
 mod d3d11;
 
-pub use d3d11::{D3d11Texture, Device, Rect};
+pub use d3d11::{Converter, D3d11Texture, Device, Rect};
 
 /// How long an asynchronous MFT may go without sending an event the
 /// session waits for before the call fails.
@@ -320,6 +320,10 @@ pub struct Search {
     pub output: Option<(GUID, GUID)>,
     /// What the transform does, for messages ("H.264 encoder").
     pub job: &'static str,
+    /// Only the hardware transforms of this adapter (`MFTEnum2` with
+    /// `MFT_ENUM_ADAPTER_LUID`); `None` for every adapter's, in Media
+    /// Foundation's order. Ignored for software transforms.
+    pub adapter: Option<Luid>,
 }
 
 impl Search {
@@ -337,19 +341,39 @@ impl Search {
         let output = self.output.map(info);
         let mut array: *mut Option<IMFActivate> = std::ptr::null_mut();
         let mut count = 0u32;
-        // SAFETY: the type infos outlive the call; `array` and `count`
-        // receive a CoTaskMem array of `count` activation objects.
-        unsafe {
-            MFTEnumEx(
-                self.category,
-                self.kind.flags(),
-                input.as_ref().map(std::ptr::from_ref),
-                output.as_ref().map(std::ptr::from_ref),
-                &raw mut array,
-                &raw mut count,
-            )
+        let input = input.as_ref().map(std::ptr::from_ref);
+        let output = output.as_ref().map(std::ptr::from_ref);
+        match self.adapter.filter(|_| self.kind == Kind::Hardware) {
+            // SAFETY: the type infos outlive the call; `array` and `count`
+            // receive a CoTaskMem array of `count` activation objects.
+            None => unsafe {
+                MFTEnumEx(
+                    self.category,
+                    self.kind.flags(),
+                    input,
+                    output,
+                    &raw mut array,
+                    &raw mut count,
+                )
+            }
+            .mf(Operation::Probe, "MFTEnumEx")?,
+            Some(adapter) => {
+                let attributes = adapter_attributes(adapter)?;
+                // SAFETY: as above; the attribute store outlives the call.
+                unsafe {
+                    MFTEnum2(
+                        self.category,
+                        self.kind.flags(),
+                        input,
+                        output,
+                        &attributes,
+                        &raw mut array,
+                        &raw mut count,
+                    )
+                }
+                .mf(Operation::Probe, "MFTEnum2")?;
+            }
         }
-        .mf(Operation::Probe, "MFTEnumEx")?;
         let mut found = Vec::new();
         if !array.is_null() {
             // SAFETY: MFTEnumEx returned `count` initialised entries at
@@ -362,10 +386,14 @@ impl Search {
             }
         }
         if found.is_empty() {
+            let on = match self.adapter.filter(|_| self.kind == Kind::Hardware) {
+                Some(adapter) => format!(" for the adapter {adapter}"),
+                None => String::new(),
+            };
             return Err(CodecError::BackendUnavailable {
                 backend: BACKEND,
                 reason: format!(
-                    "no {} {} transform is installed",
+                    "no {} {} transform is installed{on}",
                     self.kind.label(),
                     self.job
                 ),
@@ -412,6 +440,28 @@ impl Search {
     /// missing).
     pub fn probe(self) -> CodecResult<()> {
         Worker::spawn("ferricast-mf-probe", move || self.enumerate().map(drop)).map(drop)
+    }
+}
+
+/// An attribute store naming `adapter` (`MFT_ENUM_ADAPTER_LUID`, a
+/// `LUID` blob), for `MFTEnum2`.
+fn adapter_attributes(adapter: Luid) -> CodecResult<IMFAttributes> {
+    let mut attributes = None;
+    // SAFETY: valid out-pointer; the blob is the 8 bytes of a Win32 LUID
+    // (`LowPart`, then `HighPart`, little-endian), read during the call.
+    unsafe {
+        MFCreateAttributes(&raw mut attributes, 1).mf(Operation::Probe, "MFCreateAttributes")?;
+        let attributes = attributes.ok_or_else(|| {
+            CodecError::backend(
+                BACKEND,
+                Operation::Probe,
+                "MFCreateAttributes returned nothing",
+            )
+        })?;
+        attributes
+            .SetBlob(&MFT_ENUM_ADAPTER_LUID, &adapter.0.to_le_bytes())
+            .mf(Operation::Probe, "setting MFT_ENUM_ADAPTER_LUID")?;
+        Ok(attributes)
     }
 }
 

@@ -13,8 +13,8 @@ use std::ptr;
 
 use bytes::Bytes;
 use ferricast_core::{
-    ChromaLocation, ColourDescription, ColourRange, ContentLightLevel, FrameError, HdrMetadata,
-    MasteringDisplay, NativeSurface, PixelFormat, SurfaceKind, SurfacePixels,
+    BufferLease, ChromaLocation, ColourDescription, ColourRange, ContentLightLevel, FrameError,
+    HdrMetadata, MasteringDisplay, NativeSurface, PixelFormat, SurfaceKind, SurfacePixels,
 };
 use objc2_core_foundation::{CFData, CFRetained, CFString};
 use objc2_core_video::{
@@ -121,6 +121,9 @@ impl std::error::Error for UnsupportedPixelBuffer {}
 pub struct PixelBuffer {
     buffer: CFRetained<CVPixelBuffer>,
     format: BiPlanarFormat,
+    /// What the producer lends with the buffer (a capture pool slot),
+    /// held until the last clone of the frame drops.
+    lease: Option<BufferLease>,
 }
 
 // SAFETY: Core Video buffers are reference-counted CF objects whose
@@ -151,7 +154,25 @@ impl PixelBuffer {
     pub fn new(buffer: CFRetained<CVPixelBuffer>) -> Result<Self, UnsupportedPixelBuffer> {
         let code = CVPixelBufferGetPixelFormatType(&buffer);
         let format = BiPlanarFormat::from_os_type(code).ok_or(UnsupportedPixelBuffer(code))?;
-        Ok(Self { buffer, format })
+        Ok(Self {
+            buffer,
+            format,
+            lease: None,
+        })
+    }
+
+    /// [`Self::new`] for a buffer its producer lends: `lease` is held
+    /// until the surface drops.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn leased(
+        buffer: CFRetained<CVPixelBuffer>,
+        lease: BufferLease,
+    ) -> Result<Self, UnsupportedPixelBuffer> {
+        let mut wrapped = Self::new(buffer)?;
+        wrapped.lease = Some(lease);
+        Ok(wrapped)
     }
 
     /// The Core Video buffer, for APIs that take one (an encoder, a

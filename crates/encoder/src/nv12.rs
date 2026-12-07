@@ -246,6 +246,7 @@ pub(crate) fn write(
                 timestamp_us: 0,
                 colour: None,
                 hdr: None,
+                damage: ferricast_core::Damage::Full,
             };
             let view = FrameView::new(&narrowed, src.width(), src.height())
                 .map_err(|error| fail(error.to_string()))?;
@@ -389,6 +390,7 @@ mod tests {
             data: Bytes::from(data),
             timestamp_us: 0,
             colour: None,
+            damage: ferricast_core::Damage::Full,
         }
     }
 

@@ -7,9 +7,12 @@
 //!    window and publish the D-Bus service in the same process.
 //! 2. **Daemon-only** (`--background`) — same daemon, no window.
 //!    Optionally auto-start a stream via `--device` / `--source`.
-//! 3. **Client** (any subcommand) — talk to an already-running
-//!    daemon over D-Bus. Fails with a clear message if nothing
-//!    owns the bus name.
+//! 3. **Client** (any other subcommand) — talk to an already-running
+//!    daemon over D-Bus (Linux only). Fails with a clear message if
+//!    nothing owns the bus name.
+//! 4. **In-process** (`discover`, `cast`) — discovery and a screen cast
+//!    run in this process, no daemon: the command-line path on Windows
+//!    and macOS, where the D-Bus service does not run.
 
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -18,10 +21,11 @@ use clap::{Parser, Subcommand, ValueEnum};
     name = "ferricast-gui",
     version,
     about = "Ferricast — desktop window + D-Bus daemon",
-    long_about = "Without arguments, opens the desktop window and publishes the \
+    long_about = "Without arguments, opens the desktop window and, on Linux, publishes the \
                   ferricast D-Bus service (rs.sergioribera.ferricast on the session bus). \
-                  Use --background for a headless daemon, or one of the subcommands \
-                  to act as a client of a running daemon."
+                  Use --background for a headless daemon, `discover` and `cast` to cast \
+                  from this process (every platform), or the other subcommands to act as \
+                  a client of a running daemon (Linux)."
 )]
 #[expect(clippy::struct_excessive_bools, reason = "independent clap flags")]
 pub struct Cli {
@@ -29,17 +33,18 @@ pub struct Cli {
     #[arg(long)]
     pub background: bool,
 
-    /// First port in the range that protocol servers (HLS, …) may
-    /// bind to. Must be paired with --port-max. When omitted the OS
-    /// assigns an ephemeral port. Use with --port-max to open a
-    /// fixed range in your firewall (NixOS:
-    /// `networking.firewall.allowedTCPPortRanges`, ufw, iptables, …).
-    #[arg(long, requires = "port_max")]
+    /// First port in the range that protocol servers (HLS, Cast
+    /// Streaming, `AirPlay` streams) may bind to. Must be paired with
+    /// --port-max. When omitted the OS assigns an ephemeral port. Use
+    /// with --port-max to open a fixed range in your firewall (NixOS:
+    /// `networking.firewall.allowedTCPPortRanges`, ufw, iptables, the
+    /// Windows firewall, …). Also accepted after `cast`.
+    #[arg(long, global = true, requires = "port_max")]
     pub port_min: Option<u16>,
 
     /// Last port (inclusive) in the range. Must be paired with
     /// --port-min and must be ≥ --port-min.
-    #[arg(long, requires = "port_min")]
+    #[arg(long, global = true, requires = "port_min")]
     pub port_max: Option<u16>,
 
     /// Name this machine shows in `AirPlay` menus.
@@ -76,18 +81,37 @@ pub struct Cli {
     /// `integrated`, `discrete`, or one GPU by render node
     /// (`/dev/dri/renderD129`) or PCI address (`0000:01:00.0`). The
     /// `FERRICAST_GPU` environment variable sets the same when this is
-    /// omitted. See `--list-gpus`.
-    #[arg(long, value_name = "PREFERENCE")]
+    /// omitted. On Windows, one adapter by the LUID `--list-gpus` prints
+    /// (`luid:000000000000d2f1`). Also accepted after `cast`.
+    #[arg(long, global = true, value_name = "PREFERENCE")]
     pub gpu: Option<ferricast::GpuPreference>,
 
-    /// List this machine's GPUs (render node, PCI address, vendor,
-    /// integrated or discrete, the hardware codecs that run on each) and
-    /// exit.
+    /// List this machine's GPUs (render node or Windows adapter LUID, PCI
+    /// address, vendor, integrated or discrete, the hardware codecs that
+    /// run on each) and exit.
     #[arg(long)]
     pub list_gpus: bool,
 
     #[command(subcommand)]
     pub command: Option<Command>,
+}
+
+impl Cli {
+    /// The `(first, last)` range of `--port-min` / `--port-max`, as
+    /// `StreamManagerBuilder::with_port_range` takes it.
+    ///
+    /// # Errors
+    /// When `--port-max` is below `--port-min`.
+    pub fn port_range(&self) -> anyhow::Result<Option<(u16, u16)>> {
+        match (self.port_min, self.port_max) {
+            (Some(min), Some(max)) if max < min => Err(anyhow::anyhow!(
+                "--port-max ({max}) must be ≥ --port-min ({min})"
+            )),
+            (Some(min), Some(max)) => Ok(Some((min, max))),
+            // clap's `requires` lets the two flags come only as a pair.
+            _ => Ok(None),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
@@ -161,6 +185,37 @@ pub enum Command {
         output: Option<std::path::PathBuf>,
     },
 
+    /// Look for receivers (Chromecast, `AirPlay`) on the LAN for a few
+    /// seconds and list them. Runs in this process: no daemon needed, on
+    /// every platform.
+    Discover {
+        /// How long to look.
+        #[arg(long, default_value_t = 5)]
+        seconds: u64,
+    },
+
+    /// Cast a monitor to a receiver from this process (no daemon, every
+    /// platform) until Ctrl-C, the receiver stops it, or `--seconds`.
+    Cast {
+        /// UUID or part of the receiver's name (any case), as
+        /// `discover` lists it.
+        #[arg(value_name = "DEVICE")]
+        device: String,
+        /// Monitor id from `monitors` (Linux) or the self-test; the
+        /// primary monitor when omitted.
+        #[arg(long)]
+        monitor: Option<String>,
+        /// Send the system sound too.
+        #[arg(long)]
+        audio: bool,
+        /// Stop after this many seconds.
+        #[arg(long)]
+        seconds: Option<u64>,
+        /// How long to look for the receiver.
+        #[arg(long, default_value_t = 15)]
+        discover_seconds: u64,
+    },
+
     /// Print the D-Bus introspection XML for the daemon's
     /// `Manager1` interface — feed it into `gdbus-codegen`, `pydbus`,
     /// etc.
@@ -177,7 +232,7 @@ pub enum ThumbKind {
 pub fn print_gpus() {
     let reports = ferricast::StreamManager::gpus();
     if reports.is_empty() {
-        println!("no GPU with a DRM render node found");
+        println!("no GPU found (DRM render nodes on Linux, DXGI adapters on Windows)");
         return;
     }
     let names = |backends: &[ferricast::BackendId]| {
@@ -204,5 +259,36 @@ pub fn print_gpus() {
             names(&report.encoders),
             names(&report.decoders),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::{Cli, Command};
+
+    #[test]
+    fn cast_takes_the_port_range_after_the_subcommand() {
+        let cli = Cli::try_parse_from([
+            "ferricast-gui",
+            "cast",
+            "Living room",
+            "--port-min",
+            "50000",
+            "--port-max",
+            "50010",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Some(Command::Cast { .. })));
+        assert_eq!(cli.port_range().unwrap(), Some((50000, 50010)));
+    }
+
+    #[test]
+    fn a_reversed_port_range_is_refused() {
+        let cli =
+            Cli::try_parse_from(["ferricast-gui", "--port-min", "9", "--port-max", "8"]).unwrap();
+        assert!(cli.port_range().is_err());
+        assert!(Cli::try_parse_from(["ferricast-gui", "cast", "tv", "--port-min", "9"]).is_err());
     }
 }

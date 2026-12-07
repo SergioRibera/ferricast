@@ -959,11 +959,50 @@ impl Entries {
     }
 }
 
+/// [`watch_entries`] without a daemon: lists from the in-process
+/// enumerator, again after each change it reports.
+async fn watch_local_entries(
+    mut entries: State<Entries>,
+    enumerator: std::sync::Arc<dyn ferricast::SourceEnumerator>,
+) {
+    let mut changes = enumerator.subscribe();
+    loop {
+        let monitors = enumerator.list_monitors().await;
+        let windows = enumerator.list_windows().await;
+        let error = monitors.as_ref().err().map(ToString::to_string);
+        entries.set(Entries {
+            monitors: monitors
+                .unwrap_or_default()
+                .into_iter()
+                .map(crate::daemon::monitor_to_dto)
+                .collect(),
+            windows: windows
+                .unwrap_or_default()
+                .into_iter()
+                .map(crate::daemon::window_to_dto)
+                .collect(),
+            loaded: true,
+            can_capture_window: enumerator
+                .capabilities()
+                .contains(&ferricast::EnumerationCapability::Windows),
+            error,
+        });
+        if let Err(tokio::sync::broadcast::error::RecvError::Closed) = changes.recv().await {
+            return;
+        }
+        tokio::time::sleep(REFRESH_DEBOUNCE).await;
+    }
+}
+
 /// Keeps `entries` in sync with the daemon while the picker is open:
 /// lists once, then again after each `MonitorsChanged` /
 /// `WindowsChanged` signal. Ends with the picker window, which drops
 /// the task.
 async fn watch_entries(mut entries: State<Entries>) {
+    if let Some(enumerator) = crate::local::sources() {
+        watch_local_entries(entries, enumerator).await;
+        return;
+    }
     let proxy = match bounded(DAEMON_CALL_TIMEOUT, "connect", client::proxy())
         .await
         .and_then(|proxy| proxy.map_err(|e| e.to_string()))
@@ -1035,6 +1074,13 @@ impl From<Vec<u8>> for Thumbnail {
 
 impl Thumbnail {
     async fn fetch(kind: &str, id: &str, max_w: u32, max_h: u32) -> Self {
+        if let Some(enumerator) = crate::local::sources() {
+            let shot = match kind {
+                "monitor" => enumerator.monitor_thumbnail(id, max_w, max_h).await,
+                _ => enumerator.window_thumbnail(id, max_w, max_h).await,
+            };
+            return shot.map_or(Self::Unavailable, Self::from);
+        }
         let request = async {
             let proxy = client::proxy().await.map_err(|e| e.to_string())?;
             match kind {

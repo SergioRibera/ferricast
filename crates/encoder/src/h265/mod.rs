@@ -6,20 +6,20 @@
 //! then the platform encoders. `FERRICAST_H265_ENCODE_BACKEND` (or the
 //! older `FERRICAST_H265_BACKEND`) overrides automatic selection.
 
-#[cfg(feature = "vaapi-hevc")]
+#[cfg(vaapi_hevc)]
 mod bitstream;
-#[cfg(feature = "vaapi-hevc")]
+#[cfg(vaapi_hevc)]
 mod headers;
-#[cfg(feature = "vaapi-hevc")]
+#[cfg(vaapi_hevc)]
 mod vaapi_impl;
 
-#[cfg(feature = "vaapi-hevc")]
+#[cfg(vaapi_hevc)]
 use ferricast_codec::Candidate;
 use ferricast_codec::VideoEncoderRegistry;
-#[cfg(feature = "vaapi-hevc")]
+#[cfg(vaapi_hevc)]
 use ferricast_core::{Acceleration, EncoderConfig};
 use ferricast_core::{BackendId, Codec, CodecTarget};
-#[cfg(feature = "vaapi-hevc")]
+#[cfg(vaapi_hevc)]
 use ferricast_core::{CodecError, Operation};
 
 #[cfg(all(
@@ -27,7 +27,7 @@ use ferricast_core::{CodecError, Operation};
     any(target_os = "linux", target_os = "windows")
 ))]
 pub use crate::nvenc::NvencH265Encoder;
-#[cfg(feature = "vaapi-hevc")]
+#[cfg(vaapi_hevc)]
 pub use vaapi_impl::VaapiH265Encoder;
 
 ferricast_codec::video_encoder_facade! {
@@ -39,7 +39,7 @@ ferricast_codec::video_encoder_facade! {
 fn registry() -> VideoEncoderRegistry {
     let registry = VideoEncoderRegistry::new(CodecTarget::encode(Codec::H265));
     let registry = crate::nvenc(registry, Codec::H265);
-    #[cfg(feature = "vaapi-hevc")]
+    #[cfg(vaapi_hevc)]
     let registry = registry.candidate(
         Candidate::new(
             BackendId::Vaapi,
@@ -56,6 +56,12 @@ fn registry() -> VideoEncoderRegistry {
                 .map_err(CodecError::from_backend(BackendId::Vaapi, Operation::Probe))
         })
         .on_gpu(ferricast_core::GpuAffinity::NotNvidia),
+    );
+    #[cfg(all(not(vaapi_hevc), feature = "vaapi-hevc"))]
+    let registry = registry.elsewhere(
+        BackendId::Vaapi,
+        "ferricast-encoder/vaapi-hevc",
+        "only on Linux",
     );
     #[cfg(not(feature = "vaapi-hevc"))]
     let registry = registry.missing(BackendId::Vaapi, "ferricast-encoder/vaapi-hevc");

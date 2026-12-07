@@ -10,10 +10,13 @@ use bytes::Bytes;
 use ferricast_core::{
     BufferLease, DmaBufFd, DmaBufImporter, DmaBufPlane, DrmDevice, FrameSync, GpuFrame,
 };
-use ferricast_core::{CapturedFrame, FerricastError, Orientation, RawFrame, Result, Rotation};
+use ferricast_core::{
+    CapturedFrame, Damage, DamageRect, FerricastError, Orientation, RawFrame, Result, Rotation,
+};
 use istmo_core::NativeBuffer;
 use istmo_screen_capture::{
-    BufferMemory, FrameMeta, Orientation as PluginOrientation, Rotation as PluginRotation,
+    BufferMemory, Damage as PluginDamage, FrameMeta, Orientation as PluginOrientation, Rect,
+    Rotation as PluginRotation, Size,
 };
 #[cfg(target_os = "linux")]
 use istmo_screen_capture::{GpuIdentity, SyncKind};
@@ -52,13 +55,6 @@ pub(crate) struct Converted {
 impl Converted {
     /// The frame as the consumer gets it: read back and turned when it
     /// still has to be. Blocking (a GPU readback, a full-frame shuffle).
-    #[cfg_attr(
-        not(target_os = "linux"),
-        expect(
-            clippy::unnecessary_wraps,
-            reason = "only the GPU readback (Linux) fails"
-        )
-    )]
     pub(crate) fn finish(self) -> Result<CapturedFrame> {
         let Some(orientation) = self.pending else {
             return Ok(self.frame);
@@ -71,7 +67,10 @@ impl Converted {
                 .map(CapturedFrame::Cpu)
                 .map_err(|e| FerricastError::Capture(format!("capture readback: {e}"))),
             CapturedFrame::Cpu(raw) => Ok(CapturedFrame::Cpu(turned(raw, orientation))),
-            native @ CapturedFrame::Native(_) => Ok(native),
+            CapturedFrame::Native(native) => native
+                .into_cpu()
+                .map(|raw| CapturedFrame::Cpu(turned(raw, orientation)))
+                .map_err(|e| FerricastError::Capture(format!("capture readback: {e}"))),
         }
     }
 }
@@ -209,6 +208,18 @@ impl FrameMapper {
                 frame: CapturedFrame::Cpu(cpu_frame(meta, buffer)?),
                 pending: (!turn.is_identity()).then_some(turn),
             }),
+            #[cfg(target_os = "windows")]
+            BufferMemory::D3d11Texture => Ok(Converted {
+                frame: CapturedFrame::Native(super::native::d3d11(meta, buffer)?),
+                // DXGI hands rotated outputs over in scan-out orientation:
+                // read back and turned, as no encoder here turns a texture.
+                pending: (!turn.is_identity()).then_some(turn),
+            }),
+            #[cfg(target_os = "macos")]
+            BufferMemory::IoSurface | BufferMemory::CvPixelBuffer => Ok(Converted {
+                frame: CapturedFrame::Native(super::native::io_surface(meta, buffer)?),
+                pending: (!turn.is_identity()).then_some(turn),
+            }),
             #[cfg(target_os = "linux")]
             BufferMemory::DmaBuf => {
                 let gpu = self.gpu_frame(meta, buffer, turn)?;
@@ -290,6 +301,7 @@ impl FrameMapper {
                 SyncKind::Implicit => FrameSync::Implicit,
             },
             orientation,
+            damage: buffer_damage(meta),
         })
     }
 }
@@ -299,6 +311,82 @@ fn unsupported(meta: &FrameMeta) -> FerricastError {
         "capture: {:?} frames are not supported",
         meta.format
     ))
+}
+
+/// The part of a `size` buffer that holds the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Area {
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// The frame's content rectangle clamped to its `size` buffer; the whole
+/// buffer when the rectangle is empty or outside it.
+pub(crate) fn content_area(size: Size, content: Rect) -> Area {
+    let x = u32::try_from(content.x).unwrap_or(0).min(size.width);
+    let y = u32::try_from(content.y).unwrap_or(0).min(size.height);
+    let width = content.width.min(size.width - x);
+    let height = content.height.min(size.height - y);
+    if width == 0 || height == 0 {
+        return Area {
+            x: 0,
+            y: 0,
+            width: size.width,
+            height: size.height,
+        };
+    }
+    Area {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+impl Area {
+    /// What changed in this part of `meta`'s buffer, in the area's own
+    /// pixels (its top-left corner is the origin).
+    pub(crate) fn damage(self, meta: &FrameMeta) -> Damage {
+        buffer_damage(meta).cropped(DamageRect {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+        })
+    }
+}
+
+/// What changed in `meta`'s buffer since the previous frame, in buffer
+/// pixels: the producer's rects, nothing for a repeated buffer, all of
+/// it when the producer does not say.
+pub(crate) fn buffer_damage(meta: &FrameMeta) -> Damage {
+    if meta.repeat {
+        return Damage::Unchanged;
+    }
+    match &meta.damage {
+        PluginDamage::Full => Damage::Full,
+        PluginDamage::Unchanged => Damage::Unchanged,
+        PluginDamage::Rects(rects) => Damage::of_rects(
+            rects.iter().filter_map(|rect| {
+                // Clip a rect that starts left of or above the buffer.
+                let x = i64::from(rect.x);
+                let y = i64::from(rect.y);
+                let right = x + i64::from(rect.width);
+                let bottom = y + i64::from(rect.height);
+                let (left, top) = (x.max(0), y.max(0));
+                Some(DamageRect {
+                    x: u32::try_from(left).ok()?,
+                    y: u32::try_from(top).ok()?,
+                    width: u32::try_from(right - left).ok().filter(|w| *w > 0)?,
+                    height: u32::try_from(bottom - top).ok().filter(|h| *h > 0)?,
+                })
+            }),
+            meta.size.width,
+            meta.size.height,
+        ),
+    }
 }
 
 /// A CPU frame over the plugin's own buffer: no copy.
@@ -326,20 +414,27 @@ fn cpu_frame(meta: &FrameMeta, buffer: NativeBuffer) -> Result<RawFrame> {
             end.saturating_sub(start)
         )));
     }
-    let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
+    // Only the content rectangle is the picture (a window drawn into a
+    // larger buffer); rows keep the buffer's stride.
+    let area = content_area(meta.size, meta.content_rect);
+    let first = start
+        + u64::from(area.y) * u64::from(plane.stride)
+        + u64::from(format.packed_row_bytes(area.x));
+    let (Ok(first), Ok(end)) = (usize::try_from(first), usize::try_from(end)) else {
         return Err(FerricastError::Capture(
             "capture: CPU frame too large".into(),
         ));
     };
     Ok(RawFrame {
-        width,
-        height,
+        width: area.width,
+        height: area.height,
         stride: plane.stride,
         format,
-        data: Bytes::from_owner(CpuPixels(buffer)).slice(start..end),
+        data: Bytes::from_owner(CpuPixels(buffer)).slice(first..end),
         timestamp_us: meta.wall_us,
         colour: None,
         hdr: None,
+        damage: area.damage(meta),
     })
 }
 
@@ -558,6 +653,7 @@ mod tests {
             timestamp_us: 1,
             colour: None,
             hdr: None,
+            damage: ferricast_core::Damage::Full,
         };
         let out = turned(raw, orientation(PluginOrientation::Y_INVERT));
         assert_eq!((out.width, out.height, out.data.len()), (2, 2, 6));
@@ -576,6 +672,68 @@ mod tests {
         assert!(!released.load(std::sync::atomic::Ordering::SeqCst));
         drop(clone);
         assert!(released.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn the_content_rectangle_is_the_picture() {
+        let area = content_area(Size::new(1920, 1080), Rect::new(8, 4, 1280, 720));
+        assert_eq!(
+            area,
+            Area {
+                x: 8,
+                y: 4,
+                width: 1280,
+                height: 720
+            }
+        );
+        for outside in [Rect::new(0, 0, 0, 0), Rect::new(4000, 0, 10, 10)] {
+            let area = content_area(Size::new(64, 32), outside);
+            assert_eq!((area.x, area.y, area.width, area.height), (0, 0, 64, 32));
+        }
+    }
+
+    #[test]
+    fn cpu_frames_are_cropped_to_their_content() {
+        let bytes = pattern(4, 3, 16);
+        let mut meta = meta(4, 3, 16, PluginOrientation::UPRIGHT);
+        meta.content_rect = Rect::new(1, 1, 2, 2);
+        let raw = cpu_frame(&meta, NativeBuffer::from_bytes(bytes.clone())).unwrap();
+        assert_eq!((raw.width, raw.height, raw.stride), (2, 2, 16));
+        assert_eq!(&raw.data[..8], &bytes[16 + 4..16 + 12]);
+        assert_eq!(&raw.data[16..24], &bytes[32 + 4..32 + 12]);
+    }
+
+    #[test]
+    fn damage_follows_the_crop_and_the_turn() {
+        let one = |x, y| DamageRect {
+            x,
+            y,
+            width: 1,
+            height: 1,
+        };
+        let bytes = pattern(4, 3, 16);
+        let mut meta = meta(4, 3, 16, PluginOrientation::UPRIGHT);
+        meta.content_rect = Rect::new(1, 1, 3, 2);
+        // (0..2, 2..3) of the buffer is (0, 1) of the 3×2 content once
+        // clipped; (0, 0) lies outside the content.
+        meta.damage = PluginDamage::Rects(vec![Rect::new(-1, 2, 3, 5), Rect::new(0, 0, 1, 1)]);
+        let raw = cpu_frame(&meta, NativeBuffer::from_bytes(bytes.clone())).unwrap();
+        assert_eq!(raw.damage, Damage::Rects(vec![one(0, 1)].into()));
+        // A quarter turn clockwise moves the bottom-left pixel to (0, 0).
+        let quarter = PluginOrientation {
+            mirrored: false,
+            rotation: PluginRotation::R90,
+        };
+        let upright = turned(raw, orientation(quarter));
+        assert_eq!(upright.damage, Damage::Rects(vec![one(0, 0)].into()));
+
+        meta.damage = PluginDamage::Rects(vec![Rect::new(0, 0, 1, 1)]);
+        let outside = cpu_frame(&meta, NativeBuffer::from_bytes(bytes.clone())).unwrap();
+        assert_eq!(outside.damage, Damage::Unchanged);
+        meta.damage = PluginDamage::Full;
+        meta.repeat = true;
+        let repeat = cpu_frame(&meta, NativeBuffer::from_bytes(bytes)).unwrap();
+        assert_eq!(repeat.damage, Damage::Unchanged);
     }
 
     #[test]

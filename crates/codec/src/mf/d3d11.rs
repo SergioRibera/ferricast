@@ -24,13 +24,13 @@ use std::sync::Once;
 
 use bytes::Bytes;
 use ferricast_core::{
-    CodecError, CodecResult, FrameError, NativeSurface, Operation, PixelFormat, SurfaceKind,
-    SurfacePixels,
+    BufferLease, CodecError, CodecResult, FrameError, GpuId, Luid, NativeSurface, Operation,
+    PixelFormat, SurfaceKind, SurfacePixels,
 };
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
-    D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_0,
+    D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ,
@@ -41,6 +41,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_FORMAT_P010,
     DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
 };
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory4,
+};
 use windows::Win32::Media::MediaFoundation::{
     IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaBuffer, IMFSample, MF_SA_D3D11_AWARE,
     MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer,
@@ -50,6 +53,10 @@ use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::core::Interface;
 
 use super::{BACKEND, MfResult, Transform};
+
+mod convert;
+
+pub use self::convert::Converter;
 
 /// Keeps the process's multithreaded apartment alive once a D3D11
 /// object may outlive the worker thread that made it: without it, the
@@ -64,6 +71,9 @@ fn pin_mta() {
         }
     });
 }
+
+/// [`D3d11Texture::readbacks`].
+static READBACKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The `ID3D11Multithread` lock of a device's immediate context, held
 /// until drop.
@@ -90,6 +100,40 @@ impl Drop for ContextLock {
         // SAFETY: balances the `Enter` of `ContextLock::enter`.
         unsafe { self.lock.Leave() };
     }
+}
+
+/// The DXGI adapter with LUID `luid`.
+fn dxgi_adapter(luid: Luid) -> CodecResult<IDXGIAdapter> {
+    let missing = |error: windows::core::Error| CodecError::BackendUnavailable {
+        backend: BACKEND,
+        reason: format!("no adapter {luid} ({error})"),
+    };
+    // SAFETY: plain factory creation and lookup; the LUID is a value.
+    unsafe {
+        let factory = CreateDXGIFactory1::<IDXGIFactory4>().map_err(missing)?;
+        factory
+            .EnumAdapterByLuid::<IDXGIAdapter>(LUID {
+                LowPart: luid.low(),
+                HighPart: luid.high(),
+            })
+            .map_err(missing)
+    }
+}
+
+/// The LUID of the adapter `device` runs on.
+fn adapter_of(device: &ID3D11Device) -> Option<Luid> {
+    // SAFETY: plain COM calls on a live device.
+    let desc = unsafe {
+        device
+            .cast::<IDXGIDevice>()
+            .and_then(|dxgi| dxgi.GetAdapter())
+            .and_then(|adapter| adapter.GetDesc())
+    }
+    .ok()?;
+    Some(Luid::from_parts(
+        desc.AdapterLuid.LowPart,
+        desc.AdapterLuid.HighPart,
+    ))
 }
 
 /// Turns on multithread protection of `device`'s immediate context,
@@ -128,7 +172,18 @@ impl Device {
     /// created (no GPU, a remote session without one), or the device
     /// manager failure.
     pub fn hardware() -> CodecResult<Self> {
+        Self::hardware_on(None)
+    }
+
+    /// A new hardware device with video support on the adapter `adapter`
+    /// names, or the default adapter for `None`.
+    ///
+    /// # Errors
+    /// As [`Self::hardware`], and [`CodecError::BackendUnavailable`] when
+    /// no adapter has that LUID.
+    pub fn hardware_on(adapter: Option<Luid>) -> CodecResult<Self> {
         pin_mta();
+        let dxgi = adapter.map(dxgi_adapter).transpose()?;
         let levels: [D3D_FEATURE_LEVEL; 4] = [
             D3D_FEATURE_LEVEL_11_1,
             D3D_FEATURE_LEVEL_11_0,
@@ -136,12 +191,18 @@ impl Device {
             D3D_FEATURE_LEVEL_10_0,
         ];
         let mut device = None;
-        // SAFETY: the out-pointer is valid for the call; no adapter, no
-        // software module.
+        // An explicit adapter needs the "unknown" driver type.
+        let driver = if dxgi.is_some() {
+            D3D_DRIVER_TYPE_UNKNOWN
+        } else {
+            D3D_DRIVER_TYPE_HARDWARE
+        };
+        // SAFETY: the out-pointer is valid for the call; the adapter (if
+        // any) is live; no software module.
         unsafe {
             D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
+                dxgi.as_ref(),
+                driver,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                 Some(&levels),
@@ -195,6 +256,27 @@ impl Device {
         unsafe { manager.ResetDevice(&device, token) }
             .mf(operation, "IMFDXGIDeviceManager::ResetDevice")?;
         Ok(Self { device, manager })
+    }
+
+    /// A [`Converter`] of this device's RGB textures (`input`-sized)
+    /// into `width`×`height` NV12 pictures of `colour`.
+    ///
+    /// # Errors
+    /// As [`Converter::new`].
+    pub fn converter(
+        &self,
+        input: (u32, u32),
+        width: u32,
+        height: u32,
+        colour: ferricast_core::ColourDescription,
+    ) -> CodecResult<Converter> {
+        Converter::new(&self.device, input, width, height, colour)
+    }
+
+    /// The adapter this device runs on.
+    #[must_use]
+    pub fn adapter(&self) -> Option<Luid> {
+        adapter_of(&self.device)
     }
 
     /// Whether `texture` lives on this device.
@@ -288,7 +370,7 @@ pub struct D3d11Texture {
     subresource: u32,
     format: PixelFormat,
     visible: Rect,
-    lease: Option<std::sync::Arc<SampleLease>>,
+    lease: Option<BufferLease>,
 }
 
 impl fmt::Debug for D3d11Texture {
@@ -325,6 +407,28 @@ impl D3d11Texture {
         Self::build(texture, subresource, visible, None, Operation::Encode)
     }
 
+    /// [`Self::new`] for a texture its producer lends: `lease` (the
+    /// producer's pool slot, say) is held until the last clone of the
+    /// surface drops, and only then may the producer write the texture
+    /// again.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn leased(
+        texture: ID3D11Texture2D,
+        subresource: u32,
+        visible: Rect,
+        lease: BufferLease,
+    ) -> CodecResult<Self> {
+        Self::build(
+            texture,
+            subresource,
+            visible,
+            Some(lease),
+            Operation::Encode,
+        )
+    }
+
     /// The texture behind a Direct3D decoder output sample; `None` when
     /// the sample holds system memory.
     ///
@@ -349,7 +453,7 @@ impl D3d11Texture {
         // SAFETY: plain COM call.
         let subresource =
             unsafe { dxgi.GetSubresourceIndex() }.mf(op, "IMFDXGIBuffer::GetSubresourceIndex")?;
-        let lease = Some(std::sync::Arc::new(SampleLease(sample.clone())));
+        let lease = Some(BufferLease::new(SampleLease(sample.clone())));
         Self::build(texture, subresource, visible, lease, op).map(Some)
     }
 
@@ -357,7 +461,7 @@ impl D3d11Texture {
         texture: ID3D11Texture2D,
         subresource: u32,
         visible: Rect,
-        lease: Option<std::sync::Arc<SampleLease>>,
+        lease: Option<BufferLease>,
         operation: Operation,
     ) -> CodecResult<Self> {
         pin_mta();
@@ -427,6 +531,12 @@ impl D3d11Texture {
         (desc.Width, desc.Height)
     }
 
+    /// The adapter the texture lives on (`None` when DXGI cannot say).
+    #[must_use]
+    pub fn adapter(&self) -> Option<Luid> {
+        adapter_of(&self.device(Operation::Encode).ok()?)
+    }
+
     fn device(&self, operation: Operation) -> CodecResult<ID3D11Device> {
         // SAFETY: plain COM call on a live texture.
         unsafe { self.texture.GetDevice() }.mf(operation, "ID3D11Texture2D::GetDevice")
@@ -462,7 +572,15 @@ impl D3d11Texture {
         }
     }
 
+    /// Textures read back into CPU memory so far, process-wide: a
+    /// zero-copy path leaves it unchanged.
+    #[must_use]
+    pub fn readbacks() -> u64 {
+        READBACKS.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn copy_out(&self) -> Result<SurfacePixels, String> {
+        READBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let desc = describe(&self.texture);
         let staging_desc = D3D11_TEXTURE2D_DESC {
             Width: desc.Width,
@@ -612,5 +730,9 @@ impl NativeSurface for D3d11Texture {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn producer(&self) -> Option<GpuId> {
+        self.adapter().map(GpuId::Luid)
     }
 }

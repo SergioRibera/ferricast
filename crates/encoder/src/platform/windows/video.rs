@@ -25,19 +25,24 @@
 //! [`D3d11Texture`] of the encoder's size and input format is encoded
 //! straight from the texture. The first one rebuilds the session on its
 //! device (`MFT_MESSAGE_SET_D3D_MANAGER`, then a forced IDR); a
-//! transform that is not Direct3D 11 aware, or a texture of another
-//! size or format, is read back to system memory instead.
+//! transform that is not Direct3D 11 aware is read back to system memory
+//! instead. BGRA / RGBA textures of any size (screen capture) are turned
+//! into NV12 textures of the session on that device by the Direct3D 11
+//! video processor ([`Converter`]: colour conversion, scaling and
+//! letterbox in one blit), so they never leave the GPU either; other
+//! textures, and every one after a failed conversion, are read back.
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
 use bytes::Bytes;
 use ferricast_codec::bitstream::{self, NalSyntax, ParameterSets};
+use ferricast_codec::gpu::GpuInput as _;
 use ferricast_codec::{OpenFn, ProbeFn, VideoEncoderSession};
 use ferricast_core::{
     BitDepth, CapturedFrame, Codec, CodecError, CodecResult, CodecTarget, ColourDescription,
-    ColourRange, EncodedFrame, EncoderConfig, H264Profile, NativeFrame, NativeSurface, Operation,
-    PixelFormat,
+    ColourRange, EncodedFrame, EncoderConfig, GpuAffinity, GpuId, H264Profile, Luid, NativeFrame,
+    NativeSurface, Operation, PixelFormat,
 };
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
@@ -55,8 +60,8 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::core::GUID;
 
 use super::mf::{
-    self, BACKEND, D3d11Texture, Device, Kind, MfResult, Output, Search, Transform, Worker,
-    colour_attributes, hns, media_type, micros, pack, set_codec_u32, set_hdr,
+    self, BACKEND, Converter, D3d11Texture, Device, Kind, MfResult, Output, Search, Transform,
+    Worker, colour_attributes, hns, media_type, micros, pack, set_codec_u32, set_hdr,
 };
 use crate::frame_view::FrameView;
 use crate::nv12::{self, Nv12Layout, fill_u16};
@@ -107,6 +112,7 @@ fn search(hevc: bool, hardware: bool, input: PixelFormat) -> Search {
         input: Some((MFMediaType_Video, input_subtype(input))),
         output: Some((MFMediaType_Video, subtype)),
         job,
+        adapter: None,
     }
 }
 
@@ -155,7 +161,18 @@ pub(super) struct MfVideoEncoder {
 }
 
 impl MfVideoEncoder {
+    /// A session for `config`. A hardware search is narrowed to the
+    /// adapter the GPU preference picks, unless the preference leaves it
+    /// to the frames (`Auto` before the capture's GPU is known): the
+    /// session then follows the first texture's adapter.
     fn open(search: Search, config: &EncoderConfig) -> CodecResult<Self> {
+        let adapter = match search.kind {
+            Kind::Hardware => config
+                .chosen_gpu(BACKEND, GpuAffinity::Any)?
+                .and_then(|gpu| gpu.luid),
+            Kind::Software => None,
+        };
+        let search = Search { adapter, ..search };
         let config = config.clone();
         let worker = Worker::spawn("ferricast-mf-video-encoder", move || {
             Session::open(search, &config, None)
@@ -198,6 +215,14 @@ impl VideoEncoderSession for MfVideoEncoder {
             }
             Ok(sets)
         })
+    }
+
+    fn gpu(&self) -> Option<GpuId> {
+        self.worker
+            .run(Operation::Probe, |session| Ok(session.adapter()))
+            .ok()
+            .flatten()
+            .map(GpuId::Luid)
     }
 
     fn request_keyframe(&mut self) {
@@ -253,6 +278,11 @@ struct Session {
     layout: Nv12Layout,
     alignment: u32,
     gpu: Gpu,
+    /// Turns RGB textures (screen capture) into NV12 ones of the session's
+    /// size on the bound device; `None` until the first one comes.
+    converter: Option<Converter>,
+    /// The converter failed once: RGB textures are read back from then on.
+    convert_refused: bool,
     scaler: FrameScaler,
     keyframe_requested: bool,
     parameter_sets: ParameterSets,
@@ -470,6 +500,8 @@ impl Session {
             layout,
             alignment,
             gpu,
+            converter: None,
+            convert_refused: false,
             scaler: FrameScaler::default(),
             keyframe_requested: false,
             parameter_sets,
@@ -559,6 +591,15 @@ impl Session {
         })
     }
 
+    /// The adapter the session encodes on: its bound device's, else the
+    /// one its transform was looked up for.
+    fn adapter(&self) -> Option<Luid> {
+        match &self.gpu {
+            Gpu::Bound(device) => device.adapter(),
+            Gpu::None | Gpu::Refused(_) => self.search.adapter,
+        }
+    }
+
     /// Whether `texture` can go in as it is: the encoder's input format
     /// and size, the whole texture visible.
     fn takes_texture(&self, texture: &D3d11Texture) -> bool {
@@ -569,13 +610,59 @@ impl Session {
                 == (0, 0, self.size.width, self.size.height)
     }
 
+    /// Whether `texture` can be converted into the input on the GPU: an RGB
+    /// texture (any size) for an NV12 session whose converter has not
+    /// failed.
+    fn converts(&self, texture: &D3d11Texture) -> bool {
+        self.input == PixelFormat::Nv12
+            && !self.convert_refused
+            && matches!(
+                NativeSurface::format(texture),
+                PixelFormat::Bgra | PixelFormat::Rgba
+            )
+    }
+
+    /// `texture` as an NV12 texture of the session, through the bound
+    /// device's converter (made on first use).
+    fn convert(&mut self, texture: &D3d11Texture) -> CodecResult<D3d11Texture> {
+        let visible = texture.visible();
+        if self
+            .converter
+            .as_ref()
+            .is_none_or(|converter| !converter.on_device_of(texture))
+        {
+            let Gpu::Bound(device) = &self.gpu else {
+                return Err(CodecError::backend(
+                    BACKEND,
+                    Operation::Encode,
+                    "no Direct3D 11 device bound to convert on",
+                ));
+            };
+            self.converter = Some(device.converter(
+                (visible.width, visible.height),
+                self.size.width,
+                self.size.height,
+                self.colour,
+            )?);
+            tracing::info!(
+                transform = self.transform.name(),
+                "converting RGB textures to NV12 on the GPU"
+            );
+        }
+        self.converter
+            .as_mut()
+            .ok_or_else(|| CodecError::backend(BACKEND, Operation::Encode, "no converter"))?
+            .convert(texture)
+    }
+
     /// A sample around `frame`'s texture, rebinding the session to its
     /// device first when needed; `None` when it has to be read back.
     fn texture_sample(&mut self, frame: &NativeFrame) -> CodecResult<Option<IMFSample>> {
         let Some(texture) = frame.surface::<D3d11Texture>() else {
             return Ok(None);
         };
-        if !self.takes_texture(texture) {
+        let direct = self.takes_texture(texture);
+        if !direct && !self.converts(texture) {
             return Ok(None);
         }
         let on_device = match &self.gpu {
@@ -583,11 +670,45 @@ impl Session {
             Gpu::Refused(device) if device.holds(texture) => return Ok(None),
             Gpu::Refused(_) | Gpu::None => false,
         };
-        if !on_device && !self.rebind(texture)? {
-            return Ok(None);
+        if !on_device {
+            // A transform of the chosen adapter cannot take another
+            // adapter's textures: those are read back (once said).
+            if let Some(adapter) = self.search.adapter
+                && let Some(foreign) = texture.adapter().filter(|luid| *luid != adapter)
+            {
+                if matches!(self.gpu, Gpu::None) {
+                    tracing::info!(
+                        transform = self.transform.name(),
+                        capture = %foreign,
+                        encoder = %adapter,
+                        "the capture's textures are on another adapter than the encoder; they are read back"
+                    );
+                    self.gpu = Gpu::Refused(Device::of_texture(texture)?);
+                }
+                return Ok(None);
+            }
+            if !self.rebind(texture)? {
+                return Ok(None);
+            }
         }
         let op = Operation::Encode;
-        let buffer = texture.media_buffer()?;
+        let converted;
+        let input = if direct {
+            texture
+        } else {
+            match self.convert(texture) {
+                Ok(nv12) => {
+                    converted = nv12;
+                    &converted
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "converting textures to NV12 on the GPU failed; they are read back");
+                    self.convert_refused = true;
+                    return Ok(None);
+                }
+            }
+        };
+        let buffer = input.media_buffer()?;
         // SAFETY: plain MF calls on a new sample.
         let sample = unsafe {
             let sample = MFCreateSample().mf(op, "MFCreateSample")?;
@@ -603,7 +724,13 @@ impl Session {
     fn rebind(&mut self, texture: &D3d11Texture) -> CodecResult<bool> {
         let device = Device::of_texture(texture)?;
         let finished = self.flush()?;
-        let rebuilt = Self::open(self.search, &self.config, Some(device));
+        // Without an adapter of its own the session follows the texture's:
+        // that adapter's transforms take its device.
+        let search = Search {
+            adapter: self.search.adapter.or_else(|| device.adapter()),
+            ..self.search
+        };
+        let rebuilt = Self::open(search, &self.config, Some(device));
         match rebuilt {
             Ok(mut session) if matches!(session.gpu, Gpu::Bound(_)) => {
                 tracing::info!(

@@ -158,6 +158,14 @@ pub trait VideoEncoder: Send {
         self.configure(config)
     }
 
+    /// The GPU the open session encodes on, when the backend knows (the
+    /// CUDA device of NVENC, the adapter of a Media Foundation hardware
+    /// transform): for reports. `None` for software backends and before
+    /// `configure`.
+    fn gpu(&self) -> Option<crate::GpuId> {
+        None
+    }
+
     /// Live-update the encoder's target average bitrate in kbps,
     /// without tearing down the encoding session.
     ///

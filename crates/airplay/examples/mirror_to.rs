@@ -25,7 +25,7 @@ use ferricast_core::{
     PairingChallenge, PairingResponse, PixelFormat, RawFrame, StreamConfig, VideoEncoder,
 };
 use ferricast_encoder::aac::{ELD_SAMPLE_RATE, FdkEldEncoder};
-use ferricast_encoder::h264::X264Encoder;
+use ferricast_encoder::h264::H264Encoder;
 
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
@@ -200,7 +200,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let mut encoder = X264Encoder::default();
+    let mut encoder = H264Encoder::default();
     encoder.configure(&EncoderConfig {
         width: WIDTH,
         height: HEIGHT,
@@ -235,6 +235,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             format: PixelFormat::Bgra,
             data: pattern(n),
             timestamp_us: now,
+            damage: ferricast_core::Damage::Full,
         });
         let packet = encoder.encode(frame)?;
         session.send_frame(&packet).await?;

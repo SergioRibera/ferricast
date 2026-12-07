@@ -39,8 +39,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 
 use ferricast_core::{
-    AccelerationPolicy, AudioDecoderConfig, AudioEncoderConfig, BackendId, BitDepth, CodecError,
-    CodecTarget, DecoderConfig, DevNumber, EncoderConfig, FrameMemory,
+    Acceleration, AccelerationPolicy, AudioDecoderConfig, AudioEncoderConfig, BackendId, BitDepth,
+    CodecError, CodecTarget, DecoderConfig, EncoderConfig, FrameMemory, GpuKey,
 };
 use tracing::{debug, warn};
 
@@ -162,7 +162,7 @@ pub struct SelectionKey {
     pub traits: ConfigTraits,
     /// The most preferred GPU (`GpuPlacement::key`): a winner on one GPU
     /// says nothing about another. `None` without GPUs.
-    pub gpu: Option<DevNumber>,
+    pub gpu: Option<GpuKey>,
 }
 
 impl SelectionKey {
@@ -194,7 +194,7 @@ impl SelectionKey {
         // No GPU segment without a GPU: such keys read as before.
         let gpu = self
             .gpu
-            .map(|dev| format!("/gpu-{}-{}", dev.major, dev.minor))
+            .map(|gpu| format!("/gpu-{gpu}"))
             .unwrap_or_default();
         format!(
             "{job}/{policy}/{}/{depth}/{memory}{gpu}",
@@ -408,8 +408,10 @@ pub fn install(cache: Arc<dyn SelectionCache>) {
     *GLOBAL.write().unwrap_or_else(PoisonError::into_inner) = cache;
 }
 
-/// A probe verdict per backend and job.
-type ProbeVerdicts = HashMap<(BackendId, CodecTarget), Result<(), CodecError>>;
+/// A probe verdict per backend, acceleration and job: one backend can have
+/// a hardware and a software candidate (Media Foundation, `MediaCodec`)
+/// whose probes find different things.
+type ProbeVerdicts = HashMap<(BackendId, Acceleration, CodecTarget), Result<(), CodecError>>;
 
 /// Probe verdicts for the life of the process.
 static PROBES: LazyLock<Mutex<ProbeVerdicts>> = LazyLock::new(Mutex::default);
@@ -418,10 +420,11 @@ static PROBES: LazyLock<Mutex<ProbeVerdicts>> = LazyLock::new(Mutex::default);
 /// the first time.
 pub(crate) fn probe_once(
     backend: BackendId,
+    acceleration: Acceleration,
     target: CodecTarget,
     probe: impl FnOnce() -> Result<(), CodecError>,
 ) -> Result<(), CodecError> {
-    if let Some(verdict) = lock(&PROBES).get(&(backend, target)) {
+    if let Some(verdict) = lock(&PROBES).get(&(backend, acceleration, target)) {
         return verdict.clone();
     }
     // Probed outside the lock: a slow driver query must not stall other
@@ -430,7 +433,7 @@ pub(crate) fn probe_once(
     // A busy backend (a full GPU, a driver that failed to start this time)
     // is not unavailable: the next selection probes it again.
     if !matches!(verdict, Err(CodecError::BackendBusy { .. })) {
-        lock(&PROBES).insert((backend, target), verdict.clone());
+        lock(&PROBES).insert((backend, acceleration, target), verdict.clone());
     }
     verdict
 }
@@ -438,16 +441,20 @@ pub(crate) fn probe_once(
 /// The memoized verdict of a probe of `backend` on `target` that failed,
 /// without running one: opening is the definitive test, so the open path
 /// only skips a backend a capability report already found missing.
-pub(crate) fn known_unavailable(backend: BackendId, target: CodecTarget) -> Option<CodecError> {
-    match lock(&PROBES).get(&(backend, target)) {
+pub(crate) fn known_unavailable(
+    backend: BackendId,
+    acceleration: Acceleration,
+    target: CodecTarget,
+) -> Option<CodecError> {
+    match lock(&PROBES).get(&(backend, acceleration, target)) {
         Some(Err(error)) => Some(error.clone()),
         Some(Ok(())) | None => None,
     }
 }
 
 /// Forgets the probe verdict of `backend` on `target`.
-pub(crate) fn forget_probe(backend: BackendId, target: CodecTarget) {
-    lock(&PROBES).remove(&(backend, target));
+pub(crate) fn forget_probe(backend: BackendId, acceleration: Acceleration, target: CodecTarget) {
+    lock(&PROBES).remove(&(backend, acceleration, target));
 }
 
 /// Forgets every probe verdict, so the next selection probes again
@@ -463,7 +470,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use ferricast_core::Codec;
+    use ferricast_core::{Codec, DevNumber};
 
     use super::*;
 
@@ -484,7 +491,7 @@ mod tests {
     fn each_gpu_remembers_its_own_winner() {
         let cache = MemoryCache::default();
         let on = |minor| SelectionKey {
-            gpu: Some(DevNumber { major: 226, minor }),
+            gpu: Some(GpuKey::Dev(DevNumber { major: 226, minor })),
             ..key(SizeClass::FullHd)
         };
         cache.record(&on(128), BackendId::Vaapi);
@@ -555,15 +562,15 @@ mod tests {
         let target = CodecTarget::encode(Codec::Av1);
         let mut runs = 0;
         for _ in 0..3 {
-            probe_once(BackendId::Pcm, target, || {
+            probe_once(BackendId::Pcm, Acceleration::Software, target, || {
                 runs += 1;
                 Ok(())
             })
             .unwrap();
         }
         assert_eq!(runs, 1);
-        forget_probe(BackendId::Pcm, target);
-        probe_once(BackendId::Pcm, target, || {
+        forget_probe(BackendId::Pcm, Acceleration::Software, target);
+        probe_once(BackendId::Pcm, Acceleration::Software, target, || {
             runs += 1;
             Ok(())
         })
@@ -577,7 +584,7 @@ mod tests {
         let target = CodecTarget::decode(Codec::Av1);
         let mut runs = 0;
         for _ in 0..3 {
-            let verdict = probe_once(BackendId::Pcm, target, || {
+            let verdict = probe_once(BackendId::Pcm, Acceleration::Software, target, || {
                 runs += 1;
                 Err(CodecError::BackendBusy {
                     backend: BackendId::Pcm,
@@ -585,7 +592,7 @@ mod tests {
                 })
             });
             assert!(matches!(verdict, Err(CodecError::BackendBusy { .. })));
-            assert!(known_unavailable(BackendId::Pcm, target).is_none());
+            assert!(known_unavailable(BackendId::Pcm, Acceleration::Software, target).is_none());
         }
         assert_eq!(runs, 3);
     }

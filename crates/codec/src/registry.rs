@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use ferricast_core::{
     Acceleration, AccelerationPolicy, BackendAttempt, BackendId, BackendSelection, CodecError,
-    CodecResult, CodecTarget, DevNumber, GpuAffinity, GpuPlacement, RuntimeFallback,
+    CodecResult, CodecTarget, GpuAffinity, GpuKey, GpuPlacement, RuntimeFallback,
 };
 use tracing::{debug, info};
 
@@ -473,7 +473,13 @@ impl<C, S: ?Sized> Registry<C, S> {
             .map(|&index| &self.candidates[index])
             .find(|candidate| {
                 candidate.probe.is_none_or(|probe| {
-                    cache::probe_once(candidate.backend, self.target, probe).is_ok()
+                    cache::probe_once(
+                        candidate.backend,
+                        candidate.acceleration,
+                        self.target,
+                        probe,
+                    )
+                    .is_ok()
                 })
             })
             .map(Candidate::backend)
@@ -512,13 +518,14 @@ impl<C, S: ?Sized> Registry<C, S> {
         // does, so running one here would pay that start-up twice; only a
         // verdict already known to be negative skips the open.
         if candidate.probe.is_some()
-            && let Some(error) = cache::known_unavailable(candidate.backend, self.target)
+            && let Some(error) =
+                cache::known_unavailable(candidate.backend, candidate.acceleration, self.target)
         {
             return Err(error);
         }
-        candidate
-            .open(config)
-            .inspect_err(|_| cache::forget_probe(candidate.backend, self.target))
+        candidate.open(config).inspect_err(|_| {
+            cache::forget_probe(candidate.backend, candidate.acceleration, self.target);
+        })
     }
 
     /// Every compiled backend with whether it can run here (probing the
@@ -532,7 +539,12 @@ impl<C, S: ?Sized> Registry<C, S> {
             acceleration: Some(candidate.acceleration),
             automatic: candidate.automatic,
             availability: match candidate.probe {
-                Some(probe) => match cache::probe_once(candidate.backend, self.target, probe) {
+                Some(probe) => match cache::probe_once(
+                    candidate.backend,
+                    candidate.acceleration,
+                    self.target,
+                    probe,
+                ) {
                     Ok(()) => Availability::Available,
                     Err(error) => Availability::Unavailable {
                         reason: error.to_string(),
@@ -615,7 +627,7 @@ pub struct Plan {
     /// of plan that remembers its winner.
     auto: Option<AccelerationPolicy>,
     /// The most preferred GPU, part of the remembered winner's key.
-    gpu: Option<DevNumber>,
+    gpu: Option<GpuKey>,
 }
 
 impl Plan {
@@ -956,7 +968,11 @@ mod tests {
         }
         assert_eq!(registry.report().len(), 2);
         assert_eq!(PROBED.load(std::sync::atomic::Ordering::SeqCst), 1);
-        cache::forget_probe(BackendId::Nvenc, CodecTarget::encode(Codec::Vp8));
+        cache::forget_probe(
+            BackendId::Nvenc,
+            Acceleration::Hardware,
+            CodecTarget::encode(Codec::Vp8),
+        );
     }
 }
 
@@ -1004,7 +1020,9 @@ mod gpu_order_tests {
     fn gpu(minor: u32, vendor: GpuVendor, pci: &str) -> Gpu {
         Gpu {
             render_node: format!("/dev/dri/renderD{minor}"),
-            render_dev: DevNumber { major: 226, minor },
+            render_dev: Some(DevNumber { major: 226, minor }),
+            luid: None,
+            name: None,
             primary_dev: Some(DevNumber {
                 major: 226,
                 minor: minor - 128,

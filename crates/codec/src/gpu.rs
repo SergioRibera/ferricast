@@ -31,15 +31,39 @@ pub trait GpuInput {
     /// pinned GPU is missing or the backend cannot run on it;
     /// [`CodecError::InvalidSelection`] for a bad override.
     fn gpu_for(&self, backend: BackendId, affinity: GpuAffinity) -> CodecResult<Option<Gpu>> {
-        let placement = self.gpu_placement()?;
-        placement
-            .target(affinity)
-            .map(Option::<&Gpu>::cloned)
-            .map_err(|error| CodecError::BackendUnavailable {
-                backend,
-                reason: error.to_string(),
-            })
+        target(&self.gpu_placement()?, backend, affinity)
     }
+
+    /// As [`Self::gpu_for`], for a backend that can follow the device its
+    /// frames come on (Media Foundation rebinds to a texture's adapter):
+    /// `None` while the preference leaves the GPU to the frames
+    /// ([`GpuPlacement::defers_to_frames`]: `Auto` before the capture's
+    /// GPU is known).
+    ///
+    /// # Errors
+    /// As [`Self::gpu_for`].
+    fn chosen_gpu(&self, backend: BackendId, affinity: GpuAffinity) -> CodecResult<Option<Gpu>> {
+        let placement = self.gpu_placement()?;
+        if placement.defers_to_frames() {
+            return Ok(None);
+        }
+        target(&placement, backend, affinity)
+    }
+}
+
+/// [`GpuPlacement::target`], its error as `backend`'s.
+fn target(
+    placement: &GpuPlacement,
+    backend: BackendId,
+    affinity: GpuAffinity,
+) -> CodecResult<Option<Gpu>> {
+    placement
+        .target(affinity)
+        .map(Option::<&Gpu>::cloned)
+        .map_err(|error| CodecError::BackendUnavailable {
+            backend,
+            reason: error.to_string(),
+        })
 }
 
 impl GpuInput for EncoderConfig {
@@ -164,7 +188,9 @@ mod tests {
     fn gpu(minor: u32, vendor: GpuVendor) -> Gpu {
         Gpu {
             render_node: format!("/dev/dri/renderD{minor}"),
-            render_dev: DevNumber { major: 226, minor },
+            render_dev: Some(DevNumber { major: 226, minor }),
+            luid: None,
+            name: None,
             primary_dev: None,
             pci: None,
             vendor,
