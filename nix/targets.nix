@@ -7,7 +7,8 @@
 # kind = "nix" → built and bundled natively on `runner` by Nix.
 #
 # Every system needs a prebuilt Skia pinned in nix/prebuilt.nix. Linux only
-# for now: capture, VA-API, PipeWire and the D-Bus daemon are Linux code.
+# for now: nix/package.nix links the Linux libraries (PipeWire, VA-API,
+# D-Bus, ALSA) and has no macOS or Windows build yet.
 {
   desktop = {
     x86_64-linux = {
