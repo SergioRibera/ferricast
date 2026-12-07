@@ -69,6 +69,13 @@ jobs:
             runner: ubuntu-latest
           - name: Linux aarch64
             runner: ubuntu-24.04-arm
+          - name: macOS aarch64
+            runner: macos-latest
+          # Cross-built from Linux (nix/windows.nix).
+          - name: Windows x86_64
+            runner: ubuntu-latest
+            deps: windows-cargoArtifacts
+            package: ferricast-windows
     steps:
       - uses: actions/checkout@v4
 
@@ -79,10 +86,10 @@ jobs:
           watch-store: "true"
 
       - name: Build dependencies
-        run: nix build -L .#cargoArtifacts -o result-deps
+        run: nix build -L .#${{ matrix.deps || 'cargoArtifacts' }} -o result-deps
 
       - name: Build
-        run: nix build -L .#ferricast -o result-app
+        run: nix build -L .#${{ matrix.package || 'ferricast' }} -o result-app
 
       - name: Push to attic
         if: always()
@@ -90,4 +97,4 @@ jobs:
         with:
           push-enabled: ${{ steps.nix.outputs.push-enabled }}
           paths: result-deps result-app
-          closure-of: .#ferricast
+          closure-of: .#${{ matrix.package || 'ferricast' }}
