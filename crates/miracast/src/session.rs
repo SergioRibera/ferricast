@@ -26,13 +26,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use tokio::net::{TcpListener, UdpSocket};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use ferricast_core::{
-    AudioCodec, AudioFrame, CastSession, ConnectOutcome, Device, EncodedFrame, FerricastError,
-    Result, StreamConfig,
+    AudioCodec, AudioFrame, CastSession, ConnectOutcome, Device, DeviceAddresses, EncodedFrame,
+    FerricastError, Result, StreamConfig,
 };
 
 use crate::error::WfdError;
@@ -254,6 +254,16 @@ impl MiracastSession {
     #[must_use]
     pub fn negotiated_video(&self) -> Option<VideoChoice> {
         self.negotiated.map(|negotiated| negotiated.video)
+    }
+
+    /// This end's address on the Wi-Fi Direct group, when the session
+    /// runs over one.
+    fn group_address(&self) -> Option<IpAddr> {
+        #[cfg(target_os = "linux")]
+        let address = self.p2p.as_ref().map(|p2p| IpAddr::V4(p2p.link.local()));
+        #[cfg(not(target_os = "linux"))]
+        let address = None;
+        address
     }
 
     /// Runs M1 to M7 on `rtsp` and returns the media path, ready to
@@ -482,6 +492,40 @@ async fn bind_rtsp_listener(fixed_port: bool) -> std::io::Result<TcpListener> {
     }
 }
 
+/// Tells the sink's connection to the RTSP listener from anyone else's.
+/// The listener is open to every network the host is on, and whoever
+/// gets the control connection gets the screen.
+#[derive(Debug, Clone)]
+enum SinkGate {
+    /// The sink is the only other member of the Wi-Fi Direct group: its
+    /// connection is the one that arrives on the group's address.
+    ArrivesOn(IpAddr),
+    /// The sink was found on the network: its connection comes from one
+    /// of the addresses it was found at.
+    ComesFrom(DeviceAddresses),
+}
+
+impl SinkGate {
+    fn admits(&self, local: IpAddr, peer: IpAddr) -> bool {
+        match self {
+            Self::ArrivesOn(group) => local.to_canonical() == group.to_canonical(),
+            Self::ComesFrom(sink) => sink.contains_ip(peer),
+        }
+    }
+
+    /// The sink's connection; anyone else's is closed and the wait goes
+    /// on.
+    async fn accept(&self, listener: &TcpListener) -> std::io::Result<(TcpStream, SocketAddr)> {
+        loop {
+            let (stream, peer) = listener.accept().await?;
+            if self.admits(stream.local_addr()?.ip(), peer.ip()) {
+                return Ok((stream, peer));
+            }
+            tracing::warn!(%peer, gate = ?self, "miracast: connection is not the sink's, refused");
+        }
+    }
+}
+
 /// Holds the control connection of a playing session until either side
 /// ends it.
 async fn run_control(
@@ -609,7 +653,11 @@ impl CastSession for MiracastSession {
         }
 
         tracing::info!(%sink, rtsp_port, "miracast: waiting for the sink to connect");
-        let (stream, peer) = tokio::time::timeout(SINK_CONNECT_TIMEOUT, listener.accept())
+        let gate = self.group_address().map_or_else(
+            || SinkGate::ComesFrom(device.addresses.clone()),
+            SinkGate::ArrivesOn,
+        );
+        let (stream, peer) = tokio::time::timeout(SINK_CONNECT_TIMEOUT, gate.accept(&listener))
             .await
             .map_err(|_| WfdError::Timeout {
                 step: "waiting for the sink to connect",
@@ -775,7 +823,7 @@ impl Drop for MiracastSession {
 struct WifiDirect {
     client: crate::transport::linux_p2p::LinuxP2pClient,
     joined: crate::transport::linux_p2p::JoinedGroup,
-    _link: crate::transport::dhcp::GroupLink,
+    link: crate::transport::dhcp::GroupLink,
 }
 
 #[cfg(target_os = "linux")]
@@ -808,7 +856,7 @@ impl MiracastSession {
                 self.p2p = Some(WifiDirect {
                     client,
                     joined,
-                    _link: link,
+                    link,
                 });
                 Ok(())
             }
@@ -820,5 +868,62 @@ impl MiracastSession {
                 Err(error)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SINK: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 0, 142));
+    const STRANGER: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 0, 77));
+    const GROUP: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 49, 1));
+    const LAN: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 0, 134));
+
+    fn found_at(ip: IpAddr) -> SinkGate {
+        let addresses = DeviceAddresses::ranked([SocketAddr::new(ip, 7250)], &[])
+            .expect("a unicast address is usable");
+        SinkGate::ComesFrom(addresses)
+    }
+
+    #[test]
+    fn a_sink_found_on_the_network_is_known_by_its_address() {
+        let gate = found_at(SINK);
+        assert!(gate.admits(LAN, SINK));
+        assert!(!gate.admits(LAN, STRANGER));
+    }
+
+    #[test]
+    fn a_group_admits_only_what_arrives_on_its_address() {
+        let gate = SinkGate::ArrivesOn(GROUP);
+        assert!(gate.admits(GROUP, IpAddr::V4(Ipv4Addr::new(192, 168, 49, 157))));
+        // The same listener is reachable from the LAN too.
+        assert!(!gate.admits(LAN, STRANGER));
+    }
+
+    #[tokio::test]
+    async fn a_stranger_is_closed_and_the_sink_still_gets_through() {
+        let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let listener = TcpListener::bind(SocketAddr::new(loopback, 0))
+            .await
+            .unwrap();
+        let at = listener.local_addr().unwrap();
+
+        // Nobody is the sink: the connection is dropped, the wait goes on.
+        let gate = found_at(SINK);
+        let stranger = TcpStream::connect(at).await.unwrap();
+        let waited = tokio::time::timeout(Duration::from_millis(200), gate.accept(&listener)).await;
+        assert!(waited.is_err(), "a stranger was accepted");
+        let mut byte = [0u8; 1];
+        let read = tokio::io::AsyncReadExt::read(&mut { stranger }, &mut byte).await;
+        assert!(
+            matches!(read, Ok(0) | Err(_)),
+            "the stranger was kept: {read:?}"
+        );
+
+        let gate = found_at(loopback);
+        let sink = TcpStream::connect(at).await.unwrap();
+        let (_stream, peer) = gate.accept(&listener).await.unwrap();
+        assert_eq!(peer, sink.local_addr().unwrap());
     }
 }
