@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # fmt, clippy and tests with the toolchain and the libraries of the
+  # flake's dev shell.
+  gates:
+    name: fmt, clippy, tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: nix
+        uses: ./.github/actions/setup-nix
+        with:
+          attic-token: ${{ secrets.ATTIC_TOKEN }}
+          watch-store: "true"
+
+      - run: nix develop -c cargo fmt --all --check
+      - run: nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: nix develop -c cargo test --workspace --locked
+
+      # The Windows and macOS backends (capture, codecs, Miracast) type-check
+      # from Linux: their bindings ship as Rust. Left out are the crates
+      # whose dependencies compile C for the target (ring, aws-lc, openh264),
+      # which needs the vendor SDKs.
+      - name: clippy for Windows and macOS
+        run: |
+          portable=(-p ferricast-core -p ferricast-codec -p ferricast-capture -p ferricast-miracast
+                    -p ferricast-demuxer -p ferricast-muxer -p ferricast-m3u8)
+          codecs=(-p ferricast-encoder -p ferricast-decoder --no-default-features)
+          pure=ferricast-encoder/opus-rs,ferricast-decoder/aac
+          windows=ferricast-encoder/media-foundation,ferricast-decoder/media-foundation
+          apple=ferricast-encoder/videotoolbox,ferricast-encoder/audiotoolbox,ferricast-decoder/videotoolbox,ferricast-decoder/audiotoolbox
+
+          check() {
+            local target=$1 platform=$2
+            nix develop -c cargo clippy "${portable[@]}" --locked --target "$target" -- -D warnings
+            nix develop -c cargo clippy "${codecs[@]}" --features "$pure,$platform" --locked --target "$target" -- -D warnings
+          }
+          check x86_64-pc-windows-msvc "$windows"
+          check aarch64-apple-darwin "$apple"
+
+  # The same derivations a release builds. `watch-store` uploads each one as
+  # it lands, so a job that fails in the app still caches the dependencies;
+  # the final push covers the build closure too.
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            runner: ubuntu-latest
+          - name: Linux aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: nix
+        uses: ./.github/actions/setup-nix
+        with:
+          attic-token: ${{ secrets.ATTIC_TOKEN }}
+          watch-store: "true"
+
+      - name: Build dependencies
+        run: nix build -L .#cargoArtifacts -o result-deps
+
+      - name: Build
+        run: nix build -L .#ferricast -o result-app
+
+      - name: Push to attic
+        if: always()
+        uses: ./.github/actions/attic-push
+        with:
+          push-enabled: ${{ steps.nix.outputs.push-enabled }}
+          paths: result-deps result-app
+          closure-of: .#ferricast
