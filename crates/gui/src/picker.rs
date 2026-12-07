@@ -23,7 +23,7 @@
 //!    `Platform::launch_window` to spawn the window asynchronously.
 //! 3. Awaits the user's selection on the receiver.
 //! 4. Closes the window via `Platform::close_window` and dispatches
-//!    the chosen [`SourceDto`] (or no-op on cancel).
+//!    the chosen [`PickedSource`] (or no-op on cancel).
 //!
 //! The picker UI itself is the [`SourcePicker`] component — same
 //! component the prior in-window popup used. Now it lives at the
@@ -34,46 +34,54 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use ferricast::WindowIdentifier;
 use ferricast::prelude::*;
-use ferricast_dbus::{ManagerProxy, MonitorInfoDto, SourceDto, WindowInfoDto};
+use ferricast::{MonitorInfo, SourceEnumerator, WindowIdentifier, WindowInfo};
 use freya::prelude::*;
 use freya::winit::window::WindowLevel;
-use futures_util::StreamExt;
 use tokio::sync::oneshot;
 use tracing::warn;
 use uuid::Uuid;
 
-use crate::client;
-use crate::daemon::SharedManager;
+use crate::app::SharedManager;
 
 // ── Entry point used by the main app ──────────────────────────────
 
-/// Launch the picker in a new top-level window and start the
-/// chosen stream when the user selects something.
-///
+/// What the user chose in the picker.
+#[derive(Debug, Clone)]
+pub struct PickedSource {
+    pub source: CaptureSource,
+    /// Send the system sound next to the picture.
+    pub audio: bool,
+}
+
+/// A listed window id as a capture identifier: a number is an X11 XID,
+/// anything else a source id as the enumerator lists it (`toplevel:…`,
+/// `window:0x…`).
+pub(crate) fn window_identifier(id: String) -> WindowIdentifier {
+    id.parse::<u64>()
+        .map_or_else(|_| WindowIdentifier::Source(id), WindowIdentifier::Id)
+}
+
+/// Launch the picker in a new top-level window, await the user's
+/// selection, and return it via the supplied `oneshot::Sender`.
 /// Returns immediately — the actual window lifecycle runs on a
 /// freya-local task spawned here. Multiple concurrent calls open
 /// independent windows; cancelling one doesn't affect the others.
-/// Launch the picker in a new top-level window, await the user's
-/// selection, and return the chosen `SourceDto` via the supplied
-/// `oneshot::Sender`. Returns immediately — the actual window
-/// lifecycle runs on a freya-local task spawned here.
 ///
 /// The caller decides what to do with the picked source:
 ///
 /// - In-process flow (main app share button): see [`open_picker`]
-///   which wraps this and dispatches `start_stream_with_dto`
-///   directly through the local `StreamManager`.
-/// - Daemon-driven flow (D-Bus `StartStream` with empty source):
-///   the daemon calls this with a oneshot it awaits in its own
-///   request handler, then runs `start_stream` itself.
+///   which wraps this and starts the stream through the local
+///   `StreamManager`.
+/// - Daemon-driven flow (D-Bus `StartStream` with empty source, Linux):
+///   the daemon awaits the reply in its own request handler, then runs
+///   `start_stream` itself.
 ///
 /// `None` on the reply channel means "user cancelled / closed the
-/// window"; `Some(dto)` is the picked source.
-pub fn open_picker_for_dto(platform: Platform, reply_tx: oneshot::Sender<Option<SourceDto>>) {
+/// window".
+pub fn pick_source(platform: Platform, reply_tx: oneshot::Sender<Option<PickedSource>>) {
     spawn(async move {
-        let (tx, rx) = oneshot::channel::<Option<SourceDto>>();
+        let (tx, rx) = oneshot::channel::<Option<PickedSource>>();
         let app = PickerWindowApp {
             sender: Rc::new(RefCell::new(Some(tx))),
         };
@@ -94,32 +102,29 @@ pub fn open_picker_for_dto(platform: Platform, reply_tx: oneshot::Sender<Option<
         let wid = platform.launch_window(config).await;
         platform.focus_window(wid);
 
-        let picked = match rx.await {
-            Ok(Some(dto)) => Some(dto),
-            Ok(None) | Err(_) => None,
-        };
+        let picked = rx.await.ok().flatten();
         platform.close_window(wid);
         // Best-effort: the caller might have lost interest (e.g.
         // dropped its receiver because of a timeout) — that's fine,
-        // we just discard the dto.
+        // we just discard the pick.
         let _ = reply_tx.send(picked);
     });
 }
 
 /// Launch the picker and start the stream in-process when the user
 /// confirms. Convenience wrapper used by the main app's share
-/// buttons. The daemon path uses [`open_picker_for_dto`] directly
-/// because it does the `start_stream` work itself.
+/// buttons. The daemon path uses [`pick_source`] directly because it
+/// does the `start_stream` work itself.
 pub fn open_picker(
     platform: Platform,
     stream_manager: SharedManager,
     device_id: Uuid,
     on_error: impl FnOnce(String) + 'static,
 ) {
-    let (tx, rx) = oneshot::channel::<Option<SourceDto>>();
-    open_picker_for_dto(platform, tx);
+    let (tx, rx) = oneshot::channel::<Option<PickedSource>>();
+    pick_source(platform, tx);
     spawn(async move {
-        let Ok(Some(dto)) = rx.await else {
+        let Ok(Some(picked)) = rx.await else {
             return;
         };
         // The start runs on the Tokio runtime, not on this UI task: it
@@ -127,7 +132,7 @@ pub fn open_picker(
         // receiver for seconds, partly with blocking calls, and every
         // window shares the UI thread. The picker is already closed;
         // progress shows on the device card through the stream events.
-        let start = tokio::spawn(start_stream_with_dto(stream_manager, device_id, dto));
+        let start = tokio::spawn(start_stream(stream_manager, device_id, picked));
         let e = match start.await {
             Ok(Ok(())) => return,
             Ok(Err(e)) => e,
@@ -149,24 +154,19 @@ pub fn open_picker(
     });
 }
 
-/// Translate the wire-shape `SourceDto` chosen in the picker into
-/// the in-process `CaptureSource`. Mirrors what
-/// `daemon::resolve_source` does over D-Bus but stays in-process
-/// since we already hold the `StreamManager`.
-async fn start_stream_with_dto(
+/// Starts the stream of `picked` to `device_id` through the local
+/// `StreamManager`.
+async fn start_stream(
     stream_manager: SharedManager,
     device_id: Uuid,
-    source: SourceDto,
+    picked: PickedSource,
 ) -> Result<()> {
-    let cap_source = dto_to_capture_source(&source);
-    let audio = source.audio();
     let sm = stream_manager.read().await;
     let capture = NativeCapture::new();
     let encoder = H264Encoder::default();
-    let config = if audio {
-        // Opt the new stream into PipeWire audio capture (default
-        // sink monitor → AAC-LC). Bitrate comes from the target
-        // device's capability table — see
+    let config = if picked.audio {
+        // Opt the new stream into system audio capture. Bitrate comes
+        // from the target device's capability table — see
         // `AudioStreamConfig::for_device`.
         // The mute handle is dropped here for now — once the UI
         // grows a mute toggle the handle needs to be threaded back
@@ -188,36 +188,8 @@ async fn start_stream_with_dto(
     } else {
         StreamConfig::default()
     };
-    sm.start_stream(device_id, cap_source, capture, encoder, config)
+    sm.start_stream(device_id, picked.source, capture, encoder, config)
         .await
-}
-
-fn dto_to_capture_source(s: &SourceDto) -> CaptureSource {
-    fn str_arg(s: &SourceDto, key: &str) -> Option<String> {
-        let v = s.args.get(key)?;
-        v.downcast_ref::<&str>()
-            .ok()
-            .map(std::string::ToString::to_string)
-    }
-    match s.kind.as_str() {
-        "monitor" | "screen" => CaptureSource::FullScreen {
-            monitor: str_arg(s, "id").or_else(|| str_arg(s, "monitor")),
-        },
-        "window" => {
-            let id = str_arg(s, "id");
-            if let Some(id) = id {
-                // The picker lists the enumerator's ids: carried as is, so
-                // windows sharing a title stay apart.
-                return CaptureSource::Window {
-                    identifier: Some(crate::daemon::window_identifier(id)),
-                };
-            }
-            CaptureSource::Window {
-                identifier: str_arg(s, "title").map(WindowIdentifier::Title),
-            }
-        }
-        _ => CaptureSource::FullScreen { monitor: None },
-    }
 }
 
 // ── PickerWindowApp ───────────────────────────────────────────────
@@ -231,7 +203,7 @@ pub struct PickerWindowApp {
     /// `Rc` so both `on_select` and `on_cancel` can hold a clone;
     /// whichever fires first `.take()`s the sender and the other
     /// becomes a no-op.
-    sender: Rc<RefCell<Option<oneshot::Sender<Option<SourceDto>>>>>,
+    sender: Rc<RefCell<Option<oneshot::Sender<Option<PickedSource>>>>>,
 }
 
 impl App for PickerWindowApp {
@@ -239,9 +211,9 @@ impl App for PickerWindowApp {
         let sender_select = self.sender.clone();
         let sender_cancel = self.sender.clone();
 
-        let on_select: Rc<dyn Fn(SourceDto)> = Rc::new(move |dto: SourceDto| {
+        let on_select: Rc<dyn Fn(PickedSource)> = Rc::new(move |picked: PickedSource| {
             if let Some(tx) = sender_select.borrow_mut().take() {
-                let _ = tx.send(Some(dto));
+                let _ = tx.send(Some(picked));
             }
         });
         let on_cancel: Rc<dyn Fn()> = Rc::new(move || {
@@ -265,7 +237,7 @@ impl App for PickerWindowApp {
 /// appropriate callbacks).
 #[derive(Clone)]
 pub struct SourcePicker {
-    pub on_select: Rc<dyn Fn(SourceDto)>,
+    pub on_select: Rc<dyn Fn(PickedSource)>,
     pub on_cancel: Rc<dyn Fn()>,
 }
 
@@ -285,17 +257,17 @@ enum Tab {
 
 #[derive(Default, Clone)]
 struct Entries {
-    monitors: Vec<MonitorInfoDto>,
-    windows: Vec<WindowInfoDto>,
+    monitors: Vec<MonitorInfo>,
+    windows: Vec<WindowInfo>,
     loaded: bool,
     /// Whether the streaming side can actually honour a window
     /// pick. When `false` the picker hides the Windows tab — there
     /// would be no point in selecting a window the capture path
     /// would just fall back to portal-asking-again on. Driven by
-    /// the daemon's `CaptureCapabilities` property.
+    /// the enumerator's capabilities.
     can_capture_window: bool,
-    /// `Some` when the daemon refused enumeration with a hard
-    /// error. We render the message instead of an empty grid.
+    /// `Some` when the listing did not answer. We render the message
+    /// instead of an empty grid.
     error: Option<String>,
 }
 
@@ -306,13 +278,11 @@ impl Component for SourcePicker {
 
         let tab = use_state::<Tab>(Default::default);
         let entries = use_state::<Entries>(Default::default);
-        // Audio toggle. Default off — audio capture isn't wired
-        // through StreamManager yet, but the choice rides in
-        // `SourceDto.args["audio"]` so the daemon can pick it up
-        // once the audio pipeline lands.
+        // Audio toggle, off by default; the choice rides in
+        // `PickedSource::audio`.
         let audio = use_state::<bool>(|| false);
 
-        // List the sources on mount and again whenever the daemon
+        // List the sources on mount and again whenever the enumerator
         // reports a change, for as long as the picker is open.
         use_side_effect_with_deps(&(), move |(): &()| {
             spawn(watch_entries(entries));
@@ -323,11 +293,13 @@ impl Component for SourcePicker {
 
         // Wrap `on_select` so every emission carries the current
         // audio choice — the grid cards stay oblivious to it.
-        let on_select_with_audio: Rc<dyn Fn(SourceDto)> = {
+        let on_select_with_audio: Rc<dyn Fn(CaptureSource)> = {
             let on_select = on_select.clone();
-            Rc::new(move |dto: SourceDto| {
-                let dto = dto.with_audio(*audio.peek_state());
-                (on_select)(dto);
+            Rc::new(move |source: CaptureSource| {
+                (on_select)(PickedSource {
+                    source,
+                    audio: *audio.peek_state(),
+                });
             })
         };
 
@@ -492,7 +464,7 @@ fn tab_button(
 fn grid(
     current: Tab,
     entries: Entries,
-    on_select: Rc<dyn Fn(SourceDto)>,
+    on_select: Rc<dyn Fn(CaptureSource)>,
     compact_windows: bool,
 ) -> Rect {
     let body = rect()
@@ -513,7 +485,7 @@ fn grid(
     if let Some(err) = entries.error.as_ref() {
         return body.center().child(
             label()
-                .text(format!("Daemon: {err}"))
+                .text(format!("Sources: {err}"))
                 .color((220, 130, 130))
                 .font_size(13.),
         );
@@ -553,10 +525,10 @@ fn grid(
                 ));
             }
             // Two layouts for the Windows tab, picked on whether
-            // the daemon told us window previews are reachable:
+            // the enumerator says window previews are reachable:
             //
             //   - rich: same thumbnail-card grid as Monitors. Each
-            //     card lazy-loads `GetWindowThumbnail`.
+            //     card lazy-loads its window thumbnail.
             //   - compact: vertical list of name + app_id rows, no
             //     preview area. Used when the compositor doesn't
             //     expose `ext_foreign_toplevel_image_capture_source_manager_v1`
@@ -624,15 +596,15 @@ const THUMB_H: u16 = 124;
 
 #[derive(Clone)]
 struct MonitorCard {
-    info: MonitorInfoDto,
-    on_select: Rc<dyn Fn(SourceDto)>,
+    info: MonitorInfo,
+    on_select: Rc<dyn Fn(CaptureSource)>,
 }
 
 impl PartialEq for MonitorCard {
     fn eq(&self, other: &Self) -> bool {
         self.info.id == other.info.id
-            && self.info.width == other.info.width
-            && self.info.height == other.info.height
+            && self.info.geometry.width == other.info.geometry.width
+            && self.info.geometry.height == other.info.geometry.height
     }
 }
 
@@ -644,7 +616,7 @@ impl Component for MonitorCard {
         } else {
             format!("{} ({})", self.info.name, id)
         };
-        let geom = format!("{}×{}", self.info.width, self.info.height);
+        let geom = format!("{}×{}", self.info.geometry.width, self.info.geometry.height);
         let on_select = self.on_select.clone();
         let id_for_select = id.clone();
 
@@ -655,15 +627,19 @@ impl Component for MonitorCard {
             "monitor",
             THUMB_W,
             THUMB_H,
-            move |_| (on_select)(SourceDto::monitor(id_for_select.clone())),
+            move |_| {
+                (on_select)(CaptureSource::FullScreen {
+                    monitor: Some(id_for_select.clone()),
+                });
+            },
         )
     }
 }
 
 #[derive(Clone)]
 struct WindowCard {
-    info: WindowInfoDto,
-    on_select: Rc<dyn Fn(SourceDto)>,
+    info: WindowInfo,
+    on_select: Rc<dyn Fn(CaptureSource)>,
 }
 
 impl PartialEq for WindowCard {
@@ -680,29 +656,32 @@ impl Component for WindowCard {
         } else {
             self.info.title.clone()
         };
-        let app_id = if self.info.app_id.is_empty() {
-            "—".to_string()
-        } else {
-            self.info.app_id.clone()
-        };
+        let app_id = self
+            .info
+            .app_id
+            .clone()
+            .filter(|app_id| !app_id.is_empty())
+            .unwrap_or_else(|| "—".to_string());
         let on_select = self.on_select.clone();
         let id_for_select = id.clone();
 
         card_shell(title, app_id, &id, "window", THUMB_W, THUMB_H, move |_| {
-            (on_select)(SourceDto::window_by_id(id_for_select.clone()));
+            (on_select)(CaptureSource::Window {
+                identifier: Some(window_identifier(id_for_select.clone())),
+            });
         })
     }
 }
 
-/// Compact list-row variant of `WindowCard` used when the daemon
+/// Compact list-row variant of `WindowCard` used when the enumerator
 /// reports no window-preview capability. No thumbnail, just a row
 /// of text the user can scan and click. Selection routes through
-/// the same `SourceDto::window_by_id` as the card path, so click
+/// the same window source as the card path, so click
 /// behavior is identical — only the visual is different.
 #[derive(Clone)]
 struct WindowRow {
-    info: WindowInfoDto,
-    on_select: Rc<dyn Fn(SourceDto)>,
+    info: WindowInfo,
+    on_select: Rc<dyn Fn(CaptureSource)>,
 }
 
 impl PartialEq for WindowRow {
@@ -719,11 +698,12 @@ impl Component for WindowRow {
         } else {
             self.info.title.clone()
         };
-        let app_id = if self.info.app_id.is_empty() {
-            "—".to_string()
-        } else {
-            self.info.app_id.clone()
-        };
+        let app_id = self
+            .info
+            .app_id
+            .clone()
+            .filter(|app_id| !app_id.is_empty())
+            .unwrap_or_else(|| "—".to_string());
         let on_select = self.on_select.clone();
         let id_for_select = id.clone();
 
@@ -736,7 +716,11 @@ impl Component for WindowRow {
             .horizontal()
             .cross_align(Alignment::center())
             .spacing(12.)
-            .on_press(move |_| (on_select)(SourceDto::window_by_id(id_for_select.clone())))
+            .on_press(move |_| {
+                (on_select)(CaptureSource::Window {
+                    identifier: Some(window_identifier(id_for_select.clone())),
+                });
+            })
             .child(
                 rect()
                     .vertical()
@@ -789,8 +773,8 @@ fn card_shell(
     });
 
     // Outer thumb frame: always exactly `thumb_w × thumb_h` so the
-    // grid stays uniform regardless of what came back from the
-    // daemon. The ImageViewer / placeholder lives inside, centered.
+    // grid stays uniform regardless of what the enumerator
+    // returned. The ImageViewer / placeholder lives inside, centered.
     //
     // `AspectRatio::Min` + `ImageCover::Center` make the image
     // scale uniformly until it fills the smaller dimension, then
@@ -885,11 +869,11 @@ fn card_shell(
         )
 }
 
-// ── Daemon I/O ────────────────────────────────────────────────────
+// ── Source listing ────────────────────────────────────────────────
 
 /// Longest the picker waits for one listing call before reporting the
-/// daemon as unresponsive instead of showing "Loading" forever.
-const DAEMON_CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// enumerator as unresponsive instead of showing "Loading" forever.
+const LISTING_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Longest a card waits for its preview. Longer than the backend's own
 /// capture deadline so a slow capture still lands.
@@ -919,135 +903,63 @@ impl Entries {
         }
     }
 
-    /// Lists monitors, windows and the capture capabilities.
+    /// Lists monitors and windows.
     ///
     /// # Errors
     ///
-    /// When the daemon doesn't answer within [`DAEMON_CALL_TIMEOUT`].
+    /// When the enumerator doesn't answer within [`LISTING_TIMEOUT`].
     /// A call that answers with an error counts as an empty list.
-    async fn load(proxy: &ManagerProxy<'static>) -> std::result::Result<Self, String> {
-        let monitors = bounded(DAEMON_CALL_TIMEOUT, "ListMonitors", proxy.list_monitors())
+    async fn load(enumerator: &dyn SourceEnumerator) -> std::result::Result<Self, String> {
+        let monitors = bounded(LISTING_TIMEOUT, "monitors", enumerator.list_monitors())
             .await?
             .unwrap_or_else(|e| {
                 warn!(%e, "list_monitors failed");
                 Vec::new()
             });
-        let windows = bounded(DAEMON_CALL_TIMEOUT, "ListWindows", proxy.list_windows())
+        let windows = bounded(LISTING_TIMEOUT, "windows", enumerator.list_windows())
             .await?
             .unwrap_or_else(|e| {
                 warn!(%e, "list_windows failed");
                 Vec::new()
             });
-        // Whether the capture path can stream a window selection
-        // without falling back to a portal dialog. Without it the
-        // Windows tab shows a plain list instead of preview cards. A
-        // daemon without the property counts as "no".
-        let can_capture_window = bounded(
-            DAEMON_CALL_TIMEOUT,
-            "CaptureCapabilities",
-            proxy.capture_capabilities(),
-        )
-        .await?
-        .is_ok_and(|caps| caps.iter().any(|s| s == "window"));
         Ok(Self {
             monitors,
             windows,
             loaded: true,
-            can_capture_window,
+            // Whether the capture path can stream a window selection
+            // without falling back to a portal dialog. Without it the
+            // Windows tab shows a plain list instead of preview cards.
+            can_capture_window: enumerator
+                .capabilities()
+                .contains(&ferricast::EnumerationCapability::Windows),
             error: None,
         })
     }
 }
 
-/// [`watch_entries`] without a daemon: lists from the in-process
-/// enumerator, again after each change it reports.
-async fn watch_local_entries(
-    mut entries: State<Entries>,
-    enumerator: std::sync::Arc<dyn ferricast::SourceEnumerator>,
-) {
-    let mut changes = enumerator.subscribe();
-    loop {
-        let monitors = enumerator.list_monitors().await;
-        let windows = enumerator.list_windows().await;
-        let error = monitors.as_ref().err().map(ToString::to_string);
-        entries.set(Entries {
-            monitors: monitors
-                .unwrap_or_default()
-                .into_iter()
-                .map(crate::daemon::monitor_to_dto)
-                .collect(),
-            windows: windows
-                .unwrap_or_default()
-                .into_iter()
-                .map(crate::daemon::window_to_dto)
-                .collect(),
-            loaded: true,
-            can_capture_window: enumerator
-                .capabilities()
-                .contains(&ferricast::EnumerationCapability::Windows),
-            error,
-        });
-        if let Err(tokio::sync::broadcast::error::RecvError::Closed) = changes.recv().await {
-            return;
-        }
-        tokio::time::sleep(REFRESH_DEBOUNCE).await;
-    }
-}
-
-/// Keeps `entries` in sync with the daemon while the picker is open:
-/// lists once, then again after each `MonitorsChanged` /
-/// `WindowsChanged` signal. Ends with the picker window, which drops
-/// the task.
+/// Keeps `entries` in sync with the source enumerator while the picker
+/// is open: lists once, then again after each change it reports. Ends
+/// with the picker window, which drops the task.
 async fn watch_entries(mut entries: State<Entries>) {
-    if let Some(enumerator) = crate::local::sources() {
-        watch_local_entries(entries, enumerator).await;
+    let Some(enumerator) = crate::local::sources() else {
+        entries.set(Entries::failed("no source enumerator".to_owned()));
         return;
-    }
-    let proxy = match bounded(DAEMON_CALL_TIMEOUT, "connect", client::proxy())
-        .await
-        .and_then(|proxy| proxy.map_err(|e| e.to_string()))
-    {
-        Ok(proxy) => proxy,
-        Err(e) => {
-            entries.set(Entries::failed(format!("can't reach daemon: {e}")));
-            return;
-        }
     };
     // Subscribe before the first listing so a change in between is not
-    // lost. Without signals the picker still lists once.
-    let subscribe = async {
-        let monitors = proxy.receive_monitors_changed().await?;
-        let windows = proxy.receive_windows_changed().await?;
-        zbus::Result::Ok(futures_util::stream::select(
-            monitors.map(|_| ()),
-            windows.map(|_| ()),
-        ))
-    };
-    let subscribed = bounded(DAEMON_CALL_TIMEOUT, "subscribe", subscribe)
-        .await
-        .and_then(|r| r.map_err(|e| e.to_string()));
-    let mut changes = match subscribed {
-        Ok(changes) => Some(changes),
-        Err(e) => {
-            warn!(%e, "can't watch source changes; the picker lists once");
-            None
-        }
-    };
+    // lost.
+    let mut changes = enumerator.subscribe();
     loop {
-        match Entries::load(&proxy).await {
+        match Entries::load(enumerator.as_ref()).await {
             Ok(loaded) => entries.set(loaded),
             // Keep showing the last good listing on a failed refresh.
             Err(e) if entries.peek().loaded => warn!(%e, "refreshing sources failed"),
             Err(e) => entries.set(Entries::failed(e)),
         }
-        let Some(stream) = changes.as_mut() else {
-            return;
-        };
-        if stream.next().await.is_none() {
+        if let Err(tokio::sync::broadcast::error::RecvError::Closed) = changes.recv().await {
             return;
         }
         tokio::time::sleep(REFRESH_DEBOUNCE).await;
-        while futures_util::FutureExt::now_or_never(stream.next()).is_some_and(|c| c.is_some()) {}
+        changes = changes.resubscribe();
     }
 }
 
@@ -1062,7 +974,8 @@ enum Thumbnail {
 }
 
 impl From<Vec<u8>> for Thumbnail {
-    /// The daemon answers `[]` when the backend can't preview a source.
+    /// The enumerator answers `[]` when the backend can't preview a
+    /// source.
     fn from(png: Vec<u8>) -> Self {
         if png.is_empty() {
             Self::Unavailable
@@ -1074,25 +987,22 @@ impl From<Vec<u8>> for Thumbnail {
 
 impl Thumbnail {
     async fn fetch(kind: &str, id: &str, max_w: u32, max_h: u32) -> Self {
-        if let Some(enumerator) = crate::local::sources() {
-            let shot = match kind {
+        let Some(enumerator) = crate::local::sources() else {
+            return Self::Unavailable;
+        };
+        let request = async {
+            match kind {
                 "monitor" => enumerator.monitor_thumbnail(id, max_w, max_h).await,
                 _ => enumerator.window_thumbnail(id, max_w, max_h).await,
-            };
-            return shot.map_or(Self::Unavailable, Self::from);
-        }
-        let request = async {
-            let proxy = client::proxy().await.map_err(|e| e.to_string())?;
-            match kind {
-                "monitor" => proxy.get_monitor_thumbnail(id, max_w, max_h).await,
-                "window" => proxy.get_window_thumbnail(id, max_w, max_h).await,
-                other => return Err(format!("unknown source kind {other:?}")),
             }
-            .map_err(|e| e.to_string())
         };
         match bounded(THUMBNAIL_TIMEOUT, "thumbnail", request).await {
             Ok(Ok(png)) => png.into(),
-            Ok(Err(e)) | Err(e) => {
+            Ok(Err(e)) => {
+                tracing::debug!(kind, id, %e, "no thumbnail");
+                Self::Unavailable
+            }
+            Err(e) => {
                 tracing::debug!(kind, id, %e, "no thumbnail");
                 Self::Unavailable
             }
@@ -1107,10 +1017,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn unanswered_call_times_out_instead_of_waiting_forever() {
         let never = std::future::pending::<()>();
-        let err = bounded(DAEMON_CALL_TIMEOUT, "ListMonitors", never)
+        let err = bounded(LISTING_TIMEOUT, "monitors", never)
             .await
             .unwrap_err();
-        assert!(err.contains("ListMonitors"), "{err}");
+        assert!(err.contains("monitors"), "{err}");
     }
 
     #[test]
@@ -1120,19 +1030,13 @@ mod tests {
             ("window:0x2a00007", "Source(\"window:0x2a00007\")"),
             ("44040199", "Id(44040199)"),
         ] {
-            let CaptureSource::Window {
-                identifier: Some(identifier),
-            } = dto_to_capture_source(&SourceDto::window_by_id(id))
-            else {
-                panic!("a window source for {id}");
-            };
-            assert_eq!(format!("{identifier:?}"), expected);
+            assert_eq!(format!("{:?}", window_identifier(id.to_owned())), expected);
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn answered_call_passes_through() {
-        assert_eq!(bounded(DAEMON_CALL_TIMEOUT, "x", async { 7 }).await, Ok(7));
+        assert_eq!(bounded(LISTING_TIMEOUT, "x", async { 7 }).await, Ok(7));
     }
 
     #[test]

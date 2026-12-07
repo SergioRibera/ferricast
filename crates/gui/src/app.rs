@@ -10,7 +10,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::daemon::{PickerRequest, SharedManager};
+#[cfg(target_os = "linux")]
+use crate::daemon::PickerRequest;
 use crate::pairing::{self, PairingResponder};
 use crate::picker;
 use crate::receiver_window;
@@ -295,6 +296,12 @@ impl RadioChannel<AppState> for AppChannel {
     }
 }
 
+/// The manager shared by the window, the picker and, on Linux, the
+/// D-Bus service. Stream and discovery calls take the read lock and run
+/// concurrently (the manager locks internally); the write lock is only
+/// for receiver start-up and shutdown.
+pub type SharedManager = Arc<tokio::sync::RwLock<StreamManager>>;
+
 pub struct FerricastApp {
     pub stream_manager: SharedManager,
     pub radio_station: RadioStation<AppState, AppChannel>,
@@ -304,9 +311,10 @@ pub struct FerricastApp {
     /// `Rc<RefCell<Option<_>>>` because `App::render` only sees
     /// `&self` and the receiver isn't `Clone` — the first render
     /// `.take()`s it and starts the listener task.
+    #[cfg(target_os = "linux")]
     pub picker_req_rx: Rc<RefCell<Option<tokio::sync::mpsc::Receiver<PickerRequest>>>>,
     /// Receiver-window requests from the pump. Same one-shot-take
-    /// pattern as `picker_req_rx`.
+    /// pattern as the picker requests.
     pub receiver_req_rx: Rc<RefCell<Option<tokio::sync::mpsc::Receiver<ReceiverWindowReq>>>>,
     /// Pairing prompts and receiver lifecycle, same pattern.
     pub ui_cmd_rx: Rc<RefCell<Option<tokio::sync::mpsc::Receiver<UiCommand>>>>,
@@ -333,24 +341,27 @@ impl App for FerricastApp {
         // Picker-request listener: drive the daemon→freya channel
         // exactly once, on first mount, and answer each D-Bus
         // `StartStream` that needs a source with the user's pick.
-        let picker_req_rx_init = self.picker_req_rx.clone();
-        let picker_platform = platform.clone();
-        use_hook(move || {
-            if let Some(mut rx) = picker_req_rx_init.borrow_mut().take() {
-                let platform = picker_platform;
-                spawn(async move {
-                    while let Some(req) = rx.recv().await {
-                        tracing::debug!(
-                            device_id = ?req.device_id,
-                            "daemon picker request — opening picker window"
-                        );
-                        let (dto_tx, dto_rx) = tokio::sync::oneshot::channel();
-                        picker::open_picker_for_dto(platform.clone(), dto_tx);
-                        let _ = req.reply.send(dto_rx.await.ok().flatten());
-                    }
-                });
-            }
-        });
+        #[cfg(target_os = "linux")]
+        {
+            let picker_req_rx_init = self.picker_req_rx.clone();
+            let picker_platform = platform.clone();
+            use_hook(move || {
+                if let Some(mut rx) = picker_req_rx_init.borrow_mut().take() {
+                    let platform = picker_platform;
+                    spawn(async move {
+                        while let Some(req) = rx.recv().await {
+                            tracing::debug!(
+                                device_id = ?req.device_id,
+                                "daemon picker request — opening picker window"
+                            );
+                            let (picked_tx, picked_rx) = tokio::sync::oneshot::channel();
+                            picker::pick_source(platform.clone(), picked_tx);
+                            let _ = req.reply.send(picked_rx.await.ok().flatten());
+                        }
+                    });
+                }
+            });
+        }
 
         // Window listener: receiver windows (one per incoming session,
         // closed when that session ends) and pairing prompts.

@@ -1,20 +1,21 @@
 //! `clap`-derived CLI surface for `ferricast-gui`.
 //!
-//! The binary has three modes of operation; which one runs is
+//! The binary has four modes of operation; which one runs is
 //! determined entirely by what was passed on the command line:
 //!
 //! 1. **GUI + daemon** (no flags, no subcommand) — open the Freya
-//!    window and publish the D-Bus service in the same process.
+//!    window and, on Linux, publish the D-Bus service in the same
+//!    process.
 //! 2. **Daemon-only** (`--background`) — same daemon, no window.
-//!    Optionally auto-start a stream via `--device` / `--source`.
-//! 3. **Client** (any other subcommand) — talk to an already-running
-//!    daemon over D-Bus (Linux only). Fails with a clear message if
-//!    nothing owns the bus name.
+//! 3. **Client** (any other subcommand, Linux only) — talk to an
+//!    already-running daemon over D-Bus. Fails with a clear message if
+//!    nothing owns the bus name. These subcommands do not exist on
+//!    Windows and macOS, where there is no D-Bus service.
 //! 4. **In-process** (`discover`, `cast`) — discovery and a screen cast
-//!    run in this process, no daemon: the command-line path on Windows
-//!    and macOS, where the D-Bus service does not run.
+//!    run in this process, no daemon: the command-line path on every
+//!    platform.
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -114,7 +115,8 @@ impl Cli {
     }
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, clap::ValueEnum, PartialEq, Eq)]
 pub enum SourceKind {
     /// Full-screen capture.
     Screen,
@@ -125,6 +127,7 @@ pub enum SourceKind {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// List devices currently known to the daemon.
+    #[cfg(target_os = "linux")]
     List {
         /// Stream new/removed device events instead of exiting after
         /// the initial snapshot.
@@ -133,6 +136,7 @@ pub enum Command {
     },
 
     /// Start streaming to a device via the running daemon.
+    #[cfg(target_os = "linux")]
     Stream {
         /// UUID or case-insensitive device name.
         #[arg(value_name = "DEVICE")]
@@ -144,6 +148,7 @@ pub enum Command {
     },
 
     /// Stop the active stream on a device.
+    #[cfg(target_os = "linux")]
     Stop {
         /// UUID or case-insensitive device name.
         #[arg(value_name = "DEVICE")]
@@ -151,6 +156,7 @@ pub enum Command {
     },
 
     /// List monitors visible to the daemon.
+    #[cfg(target_os = "linux")]
     Monitors {
         /// Stream `MonitorsChanged` events instead of exiting.
         #[arg(long)]
@@ -159,6 +165,7 @@ pub enum Command {
 
     /// List top-level windows visible to the daemon. Same caveats
     /// as `monitors`.
+    #[cfg(target_os = "linux")]
     Windows {
         /// Stream `WindowsChanged` events instead of exiting.
         #[arg(long)]
@@ -168,6 +175,7 @@ pub enum Command {
     /// Capture a one-shot PNG preview of a monitor or window from
     /// the daemon. Writes to `--output` (or stdout if omitted) so it
     /// composes with `feh -`, `wl-copy`, etc.
+    #[cfg(target_os = "linux")]
     Thumb {
         /// What to capture.
         #[arg(value_enum)]
@@ -219,10 +227,12 @@ pub enum Command {
     /// Print the D-Bus introspection XML for the daemon's
     /// `Manager1` interface — feed it into `gdbus-codegen`, `pydbus`,
     /// etc.
+    #[cfg(target_os = "linux")]
     Introspect,
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, clap::ValueEnum, PartialEq, Eq)]
 pub enum ThumbKind {
     Monitor,
     Window,

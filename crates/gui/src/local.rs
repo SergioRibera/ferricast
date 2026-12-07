@@ -233,13 +233,12 @@ pub async fn cast(options: &SenderOptions, request: CastRequest) -> anyhow::Resu
     Ok(())
 }
 
-/// The source enumerator the window's picker lists from where there is
-/// no daemon to ask over D-Bus (see [`install_sources`]).
+/// The source enumerator the window's picker lists from (see
+/// [`install_sources`]).
 static SOURCES: std::sync::OnceLock<std::sync::Arc<dyn ferricast::SourceEnumerator>> =
     std::sync::OnceLock::new();
 
-/// Makes the picker list monitors and windows from `enumerator` instead
-/// of the daemon.
+/// Makes the picker list monitors and windows from `enumerator`.
 pub fn install_sources(enumerator: std::sync::Arc<dyn ferricast::SourceEnumerator>) {
     if SOURCES.set(enumerator).is_err() {
         tracing::warn!("in-process source enumerator already installed");
@@ -253,6 +252,7 @@ pub fn sources() -> Option<std::sync::Arc<dyn ferricast::SourceEnumerator>> {
 
 /// Hands the manager's events to the window, which the D-Bus service does
 /// where it runs.
+#[cfg(not(target_os = "linux"))]
 pub fn forward_events(
     mut events: mpsc::Receiver<ManagerEvent>,
     window: mpsc::Sender<ManagerEvent>,

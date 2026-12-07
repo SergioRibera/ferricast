@@ -10,11 +10,14 @@ use tokio::sync::mpsc;
 use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::app::ReceiverWindowReq;
-use crate::daemon::{PickerRequest, SharedManager};
+#[cfg(target_os = "linux")]
+use crate::daemon::PickerRequest;
 
 mod app;
 mod cli;
+#[cfg(target_os = "linux")]
 mod client;
+#[cfg(target_os = "linux")]
 mod daemon;
 mod local;
 mod log_file;
@@ -22,7 +25,7 @@ mod pairing;
 mod picker;
 mod receiver_window;
 
-use crate::app::{AppChannel, AppState, FerricastApp, UiCommand};
+use crate::app::{AppChannel, AppState, FerricastApp, SharedManager, UiCommand};
 use crate::cli::{Cli, Command};
 
 fn main() -> anyhow::Result<()> {
@@ -44,6 +47,7 @@ fn main() -> anyhow::Result<()> {
         run_window(
             daemon.manager.clone(),
             daemon.ui_rx,
+            #[cfg(target_os = "linux")]
             daemon.picker_rx,
             daemon.receiver_window_rx,
             daemon.hidden,
@@ -57,11 +61,13 @@ fn main() -> anyhow::Result<()> {
 struct Daemon {
     manager: SharedManager,
     ui_rx: mpsc::Receiver<ManagerEvent>,
+    #[cfg(target_os = "linux")]
     picker_rx: mpsc::Receiver<PickerRequest>,
     receiver_window_rx: mpsc::Receiver<ReceiverWindowReq>,
     hidden: bool,
-    /// Owns the bus name for as long as the window runs (Linux).
-    _bus: Option<zbus::Connection>,
+    /// Owns the bus name for as long as the window runs.
+    #[cfg(target_os = "linux")]
+    _bus: zbus::Connection,
 }
 
 /// Sets up the manager, the D-Bus service, discovery and receivers, or
@@ -248,33 +254,33 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     let manager: SharedManager = Arc::new(tokio::sync::RwLock::new(manager));
 
     // Source enumerator: the screen-capture plugin's listing, or the stub
-    // where nothing lists sources without a dialog (GNOME). The
-    // daemon doesn't need to know which backend it is — the trait
-    // hides everything. Capability discovery happens over D-Bus.
+    // where nothing lists sources without a dialog (GNOME). The picker
+    // and the D-Bus service list from it; the trait hides the backend.
     let enumerator = ferricast::capture::auto_enumerator();
     tracing::info!(
         backend = enumerator.backend_name(),
         capabilities = ?enumerator.capabilities(),
         "source enumerator selected"
     );
+    local::install_sources(enumerator.clone());
 
-    // Fan-out: the daemon owns the original receiver and forwards a
-    // clone of each event into `ui_rx` so the in-process window sees
-    // the same stream the bus does, in the same order.
+    // The window sees the manager's events through `ui_rx`: forwarded
+    // by the D-Bus service on Linux, so the window and the bus see the
+    // same stream in the same order, and straight from the manager
+    // elsewhere.
     let (ui_tx, ui_rx) = mpsc::channel::<ManagerEvent>(256);
 
-    // Picker delegation channel: the daemon's `StartStream` handler
-    // pushes a request here when the D-Bus caller didn't pick a
-    // concrete source, and the Freya app drains it to open the
-    // picker window. Capacity 4 because requests are user-driven —
-    // bursts higher than that mean a buggy client.
-    let (picker_tx, picker_rx) = mpsc::channel::<PickerRequest>(4);
-
-    // The D-Bus service runs on Linux only. Elsewhere there is no session
-    // bus: the window lists sources in this process and gets the
-    // manager's events straight.
-    let bus_conn = if cfg!(target_os = "linux") {
-        let conn = daemon::start(
+    // The D-Bus service runs on Linux only; there is no session bus
+    // elsewhere.
+    #[cfg(target_os = "linux")]
+    let (picker_rx, bus) = {
+        // Picker delegation channel: the service's `StartStream` handler
+        // pushes a request here when the D-Bus caller didn't pick a
+        // concrete source, and the Freya app drains it to open the
+        // picker window. Capacity 4 because requests are user-driven —
+        // bursts higher than that mean a buggy client.
+        let (picker_tx, picker_rx) = mpsc::channel::<PickerRequest>(4);
+        let bus = daemon::start(
             manager.clone(),
             enumerator,
             manager_events,
@@ -288,13 +294,10 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
             path = ferricast_dbus::OBJECT_PATH,
             "D-Bus service published"
         );
-        Some(conn)
-    } else {
-        local::install_sources(enumerator);
-        local::forward_events(manager_events, ui_tx);
-        drop(picker_tx);
-        None
+        (picker_rx, bus)
     };
+    #[cfg(not(target_os = "linux"))]
+    local::forward_events(manager_events, ui_tx);
 
     // Start discovery (both modes need it).
     {
@@ -323,9 +326,9 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     }
 
     // Both modes mount the Freya runtime so the picker window can
-    // be opened on demand from the D-Bus path. `--background` just
-    // hides the main window — the user only sees Ferricast UI when
-    // the picker pops, which is what they want for headless
+    // be opened on demand from the D-Bus path (Linux). `--background`
+    // just hides the main window — the user only sees Ferricast UI
+    // when the picker pops, which is what they want for headless
     // workflows that drive the daemon over the bus.
     if args.background {
         tracing::info!(
@@ -336,10 +339,12 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     Ok(Some(Daemon {
         manager,
         ui_rx,
+        #[cfg(target_os = "linux")]
         picker_rx,
         receiver_window_rx,
         hidden: args.background,
-        _bus: bus_conn,
+        #[cfg(target_os = "linux")]
+        _bus: bus,
     }))
 }
 
@@ -365,7 +370,7 @@ async fn shutdown_manager(manager: &SharedManager) {
 fn run_window(
     stream_manager: SharedManager,
     mut ui_rx: mpsc::Receiver<ManagerEvent>,
-    picker_rx: mpsc::Receiver<PickerRequest>,
+    #[cfg(target_os = "linux")] picker_rx: mpsc::Receiver<PickerRequest>,
     receiver_window_rx: mpsc::Receiver<ReceiverWindowReq>,
     hidden: bool,
 ) {
@@ -381,6 +386,7 @@ fn run_window(
         // `Clone` and `App::render` takes `&self`. The first render
         // `take()`s it from inside `use_hook` and starts the
         // listener; subsequent renders see `None` and skip.
+        #[cfg(target_os = "linux")]
         picker_req_rx: Rc::new(RefCell::new(Some(picker_rx))),
         receiver_req_rx: Rc::new(RefCell::new(Some(receiver_window_rx))),
         ui_cmd_rx: Rc::new(RefCell::new(Some(ui_cmd_rx))),
@@ -489,7 +495,7 @@ fn run_window(
 
 async fn run_client(cmd: Command, sender: local::SenderOptions) -> anyhow::Result<()> {
     match cmd {
-        Command::Discover { seconds } => return local::discover(&sender, seconds).await,
+        Command::Discover { seconds } => local::discover(&sender, seconds).await,
         Command::Cast {
             device,
             monitor,
@@ -497,7 +503,7 @@ async fn run_client(cmd: Command, sender: local::SenderOptions) -> anyhow::Resul
             seconds,
             discover_seconds,
         } => {
-            return local::cast(
+            local::cast(
                 &sender,
                 local::CastRequest {
                     device,
@@ -507,23 +513,19 @@ async fn run_client(cmd: Command, sender: local::SenderOptions) -> anyhow::Resul
                     discover_seconds,
                 },
             )
-            .await;
+            .await
         }
-        _ if !cfg!(target_os = "linux") => {
-            return Err(anyhow::anyhow!(
-                "this subcommand talks to the ferricast daemon over D-Bus, which runs on \
-                 Linux only; use `discover` and `cast` here"
-            ));
-        }
-        _ => {}
-    }
-    match cmd {
-        Command::Discover { .. } | Command::Cast { .. } => Ok(()),
+        #[cfg(target_os = "linux")]
         Command::List { watch } => client::list(watch).await,
+        #[cfg(target_os = "linux")]
         Command::Stream { device, source } => client::stream(device, source).await,
+        #[cfg(target_os = "linux")]
         Command::Stop { device } => client::stop(device).await,
+        #[cfg(target_os = "linux")]
         Command::Monitors { watch } => client::monitors(watch).await,
+        #[cfg(target_os = "linux")]
         Command::Windows { watch } => client::windows(watch).await,
+        #[cfg(target_os = "linux")]
         Command::Thumb {
             kind,
             id,
@@ -531,6 +533,7 @@ async fn run_client(cmd: Command, sender: local::SenderOptions) -> anyhow::Resul
             max_height,
             output,
         } => client::thumb(kind, id, max_width, max_height, output).await,
+        #[cfg(target_os = "linux")]
         Command::Introspect => {
             client::introspect();
             Ok(())

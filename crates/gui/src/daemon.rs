@@ -17,10 +17,13 @@ use ferricast_dbus::{
     ActiveStreamDto, BUS_NAME, DeviceDto, GpuDto, MonitorInfoDto, OBJECT_PATH, SourceDto,
     WindowInfoDto,
 };
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Value};
+
+use crate::app::SharedManager;
+use crate::picker::{PickedSource, window_identifier};
 
 /// Build a [`DeviceDto`] from a core [`Device`]. The `protocol_icon`
 /// is dropped — sending raw bytes over D-Bus for every signal is
@@ -64,16 +67,6 @@ fn str_arg(s: &SourceDto, key: &str) -> Option<String> {
     v.downcast_ref::<&str>()
         .ok()
         .map(std::borrow::ToOwned::to_owned)
-}
-
-/// A window id a caller passed (`args.id`) as a capture identifier: a
-/// number is an X11 XID, anything else a source id as the enumerator
-/// lists it (`toplevel:…`, `window:0x…`).
-pub(crate) fn window_identifier(id: String) -> ferricast::WindowIdentifier {
-    id.parse::<u64>().map_or_else(
-        |_| ferricast::WindowIdentifier::Source(id),
-        ferricast::WindowIdentifier::Id,
-    )
 }
 
 /// Translate a wire [`SourceDto`] into a [`CaptureSource`], resolving
@@ -225,15 +218,9 @@ pub(crate) fn window_to_dto(w: ferricast::WindowInfo) -> WindowInfoDto {
 /// listens on the corresponding `mpsc::Receiver`, opens the picker
 /// window, and replies through the embedded oneshot. `None` reply
 /// means the user cancelled.
-/// The manager shared by the window, the D-Bus service and the
-/// picker. Stream and discovery calls take the read lock and run
-/// concurrently (the manager locks internally); the write lock is only
-/// for receiver start-up and shutdown.
-pub type SharedManager = Arc<RwLock<StreamManager>>;
-
 pub struct PickerRequest {
     pub device_id: Uuid,
-    pub reply: tokio::sync::oneshot::Sender<Option<SourceDto>>,
+    pub reply: tokio::sync::oneshot::Sender<Option<PickedSource>>,
 }
 
 /// Object exported on the bus. The manager is shared with the rest
@@ -276,14 +263,14 @@ fn needs_picker(s: &SourceDto) -> bool {
 
 impl ManagerService {
     /// Send a picker request to the Freya app and await the reply.
-    /// Returns the chosen `SourceDto` or a `zbus::fdo::Error` when
+    /// Returns the chosen source or a `zbus::fdo::Error` when
     /// the user cancelled / the picker channel collapsed.
     async fn run_picker(
         &self,
         tx: tokio::sync::mpsc::Sender<PickerRequest>,
         device_id: Uuid,
-    ) -> zbus::fdo::Result<SourceDto> {
-        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<Option<SourceDto>>();
+    ) -> zbus::fdo::Result<PickedSource> {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<Option<PickedSource>>();
         tx.send(PickerRequest {
             device_id,
             reply: reply_tx,
@@ -295,7 +282,7 @@ impl ManagerService {
             )
         })?;
         match reply_rx.await {
-            Ok(Some(dto)) => Ok(dto),
+            Ok(Some(picked)) => Ok(picked),
             Ok(None) => Err(zbus::fdo::Error::Failed("picker cancelled by user".into())),
             Err(_) => Err(zbus::fdo::Error::Failed(
                 "picker oneshot dropped without reply".into(),
@@ -351,7 +338,7 @@ impl ManagerService {
         // Without picker support (no Freya runtime) the call fails
         // explicitly so the caller knows it has to supply a source
         // itself instead of waiting on a window that won't open.
-        let source = if needs_picker(&source) {
+        let picked = if needs_picker(&source) {
             match self.picker_req_tx.as_ref() {
                 Some(tx) => self.run_picker(tx.clone(), id).await?,
                 None => {
@@ -365,18 +352,19 @@ impl ManagerService {
                 }
             }
         } else {
-            source
+            // Resolve the source *before* taking the manager lock: id
+            // lookup hits the enumerator and we don't want capture-side
+            // contention to back up behind a slow enumerator call.
+            PickedSource {
+                source: resolve_source(self.enumerator.as_ref(), &source).await?,
+                audio: source.audio(),
+            }
         };
-
-        // Resolve the source *before* taking the manager lock: id
-        // lookup hits the enumerator and we don't want capture-side
-        // contention to back up behind a slow enumerator call.
-        let cap_source = resolve_source(self.enumerator.as_ref(), &source).await?;
 
         let m = self.manager.read().await;
         let capture = NativeCapture::new();
         let encoder = H264Encoder::default();
-        let config = if source.audio() {
+        let config = if picked.audio {
             // D-Bus client opted into audio capture. Bitrate comes
             // from the target device's capability table — see
             // `AudioStreamConfig::for_device`. Mute handle dropped
@@ -397,7 +385,7 @@ impl ManagerService {
         } else {
             StreamConfig::default()
         };
-        m.start_stream(id, cap_source, capture, encoder, config)
+        m.start_stream(id, picked.source, capture, encoder, config)
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
         Ok(())

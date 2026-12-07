@@ -70,14 +70,12 @@ mediacodec = ["ferricast/mediacodec"]
 
 [dependencies]
 ferricast.workspace = true
-ferricast-dbus.workspace = true
 
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 uuid.workspace = true
-zbus.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 
@@ -98,12 +96,18 @@ rodio = { version = "0.20", default-features = false, features = ["symphonia-aac
 # both resolve to the one prebuilt Skia.
 skia-safe = { version = "0.105.0-beta.3", package = "freya-skia-safe", default-features = false, features = ["gl", "vulkan"] }
 
+# The D-Bus service and its client subcommands: there is no session bus
+# off Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+ferricast-dbus.workspace = true
+zbus.workspace = true
+
 [dev-dependencies]
 # Headless Vulkan device for the receiver window's GPU video tests.
 ash = "0.38"
 # Scratch directories for the log rotation tests.
 tempfile = "3.27"
-# Paused-clock tests for the picker's daemon-call timeouts.
+# Paused-clock tests for the picker's listing timeouts.
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
