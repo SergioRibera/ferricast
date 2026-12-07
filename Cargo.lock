@@ -2251,6 +2251,7 @@ dependencies = [
  "freya",
  "freya-skia-safe",
  "futures-util",
+ "glutin",
  "rodio",
  "rustls",
  "tempfile",

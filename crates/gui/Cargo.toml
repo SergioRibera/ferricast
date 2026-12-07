@@ -110,6 +110,8 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 [dev-dependencies]
 # Headless Vulkan device for the receiver window's GPU video tests.
 ash = "0.38"
+# Headless EGL context for the receiver window's OpenGL video tests.
+glutin = { version = "0.32.3", default-features = false, features = ["egl"] }
 # Scratch directories for the log rotation tests.
 tempfile = "3.27"
 # Paused-clock tests for the picker's listing timeouts.

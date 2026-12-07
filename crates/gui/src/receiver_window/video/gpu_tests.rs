@@ -149,7 +149,7 @@ fn gpu() -> Option<Gpu> {
 }
 
 /// An NV12 picture of vertical colour bars, one per (Y, Cb, Cr).
-fn bars(width: usize, height: usize, bars: &[(u8, u8, u8)]) -> Vec<u8> {
+pub(super) fn bars(width: usize, height: usize, bars: &[(u8, u8, u8)]) -> Vec<u8> {
     let bar = |x: usize| bars[x * bars.len() / width];
     let mut data = Vec::with_capacity(width * height * 3 / 2);
     for _ in 0..height {
@@ -379,7 +379,7 @@ fn access_units(stream: &[u8]) -> Vec<Bytes> {
         .collect()
 }
 
-fn ffmpeg_1080p60(dir: &Path) -> Option<Vec<Bytes>> {
+pub(super) fn ffmpeg_1080p60(dir: &Path) -> Option<Vec<Bytes>> {
     let ffmpeg = std::env::var_os("FERRICAST_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
     let out = dir.join("bars.h264");
     let status = std::process::Command::new(ffmpeg)
@@ -399,10 +399,10 @@ fn ffmpeg_1080p60(dir: &Path) -> Option<Vec<Bytes>> {
 }
 
 #[derive(Default)]
-struct Samples(Vec<Duration>);
+pub(super) struct Samples(pub(super) Vec<Duration>);
 
 impl Samples {
-    fn report(&mut self, name: &str) -> String {
+    pub(super) fn report(&mut self, name: &str) -> String {
         self.0.sort();
         let mean = self.0.iter().sum::<Duration>() / self.0.len().max(1) as u32;
         let p95 = self.0[self.0.len() * 95 / 100];

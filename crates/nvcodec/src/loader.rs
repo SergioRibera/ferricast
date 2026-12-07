@@ -257,6 +257,7 @@ driver_library! {
             graphics_sub_resource_get_mapped_array: sys::cuda::tcuGraphicsSubResourceGetMappedArray = ["cuGraphicsSubResourceGetMappedArray"],
             graphics_resource_get_mapped_pointer: sys::cuda::tcuGraphicsResourceGetMappedPointer = ["cuGraphicsResourceGetMappedPointer_v2"],
             graphics_resource_set_map_flags: sys::cuda::tcuGraphicsResourceSetMapFlags_v2 = ["cuGraphicsResourceSetMapFlags_v2"],
+            graphics_gl_register_image: sys::cuda::tcuGraphicsGLRegisterImage = ["cuGraphicsGLRegisterImage"],
             /// Linux (EGL) only.
             graphics_egl_register_image: sys::cuda::tcuGraphicsEGLRegisterImage = ["cuGraphicsEGLRegisterImage"],
             /// Linux (EGL) only.

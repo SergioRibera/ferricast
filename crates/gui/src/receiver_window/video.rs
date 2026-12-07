@@ -109,23 +109,12 @@ impl TryFrom<RawFrame> for CpuFrame {
     type Error = FerricastError;
 
     fn try_from(raw: RawFrame) -> Result<Self> {
-        let layout = match raw.format {
-            PixelFormat::Nv12 => Layout::Nv12(raw.colour.map_or_else(
-                || YuvColour::guess(raw.height as usize),
-                |colour| colour.yuv(raw.height as usize),
-            )),
-            PixelFormat::P010 => Layout::P010(
-                raw.colour
-                    .unwrap_or(ColourDescription::unspecified(ColourRange::Limited)),
-            ),
-            PixelFormat::Bgra => Layout::Bgra,
-            PixelFormat::Rgba | PixelFormat::I420 => {
-                return Err(FerricastError::Decode(format!(
-                    "receiver window: cannot show {:?} frames",
-                    raw.format
-                )));
-            }
-        };
+        let layout = Layout::of(raw.format, raw.colour, raw.height).ok_or_else(|| {
+            FerricastError::Decode(format!(
+                "receiver window: cannot show {:?} frames",
+                raw.format
+            ))
+        })?;
         Ok(Self {
             width: raw.width,
             height: raw.height,
@@ -152,29 +141,10 @@ impl CpuFrame {
     /// of washed out; HDR is tone-mapped down to SDR by Skia's colour
     /// management, not shown as HDR.
     fn yuv_texture(&self, context: &mut RecordingContext) -> Option<Image> {
-        let (space, planes, image_space) = match self.layout {
-            Layout::Nv12(colour) => (
-                yuv_colour_space(colour, false),
-                [ColorType::Gray8, ColorType::R8G8UNorm],
-                None,
-            ),
-            Layout::P010(colour) => (
-                yuv_colour_space(colour.yuv(self.height as usize), true),
-                [ColorType::A16UNorm, ColorType::R16G16UNorm],
-                managed_colour_space(colour),
-            ),
-            Layout::Bgra => return None,
-        };
-        let info = YUVAInfo::new(
-            self.dimensions(),
-            PlaneConfig::Y_UV,
-            Subsampling::S420,
-            space,
-            None,
-            None,
-        )?;
+        let planar = self.layout.planar(self.height)?;
+        let info = planar.info(self.dimensions())?;
         let stride = self.stride as usize;
-        let pixmap_info = YUVAPixmapInfo::new(&info, &planes, Some(&[stride, stride]))?;
+        let pixmap_info = YUVAPixmapInfo::new(&info, &planar.planes, Some(&[stride, stride]))?;
         if pixmap_info.compute_total_bytes(None) > self.data.len() {
             return None;
         }
@@ -193,16 +163,9 @@ impl CpuFrame {
             &pixmaps,
             Mipmapped::No,
             false,
-            image_space.clone(),
+            planar.image_space.clone(),
         )?;
-        if image_space.is_none() {
-            return Some(image);
-        }
-        image.make_color_space(
-            Some(context.as_recorder()),
-            ColorSpace::new_srgb(),
-            RequiredProperties::default(),
-        )
+        planar.managed(context, image)
     }
 
     /// A CPU image of the frame, converting NV12 into `scratch` (P010
@@ -231,6 +194,79 @@ impl CpuFrame {
             None,
         );
         images::raster_from_data(&info, Data::new_copy(bytes), row_bytes)
+    }
+}
+
+impl Layout {
+    /// The layout of a `format` picture `height` rows tall signalling
+    /// `colour`; `None` for the formats the window does not show.
+    fn of(format: PixelFormat, colour: Option<ColourDescription>, height: u32) -> Option<Self> {
+        match format {
+            PixelFormat::Nv12 => Some(Self::Nv12(colour.map_or_else(
+                || YuvColour::guess(height as usize),
+                |colour| colour.yuv(height as usize),
+            ))),
+            PixelFormat::P010 => Some(Self::P010(
+                colour.unwrap_or(ColourDescription::unspecified(ColourRange::Limited)),
+            )),
+            PixelFormat::Bgra => Some(Self::Bgra),
+            PixelFormat::Rgba | PixelFormat::I420 => None,
+        }
+    }
+
+    /// How Skia reads the two planes of a YCbCr picture `height` rows
+    /// tall; `None` for packed RGB.
+    fn planar(self, height: u32) -> Option<Planar> {
+        match self {
+            Self::Nv12(colour) => Some(Planar {
+                space: yuv_colour_space(colour, false),
+                planes: [ColorType::Gray8, ColorType::R8G8UNorm],
+                image_space: None,
+            }),
+            Self::P010(colour) => Some(Planar {
+                space: yuv_colour_space(colour.yuv(height as usize), true),
+                planes: [ColorType::A16UNorm, ColorType::R16G16UNorm],
+                image_space: managed_colour_space(colour),
+            }),
+            Self::Bgra => None,
+        }
+    }
+}
+
+/// A two-plane 4:2:0 picture as Skia takes it, from CPU planes or from
+/// textures alike.
+struct Planar {
+    space: YUVColorSpace,
+    /// The colour types of the luma and the interleaved chroma plane.
+    planes: [ColorType; 2],
+    /// The colour space the converted RGB lives in when the window must
+    /// bring it to sRGB; see [`managed_colour_space`].
+    image_space: Option<ColorSpace>,
+}
+
+impl Planar {
+    fn info(&self, dimensions: ISize) -> Option<YUVAInfo> {
+        YUVAInfo::new(
+            dimensions,
+            PlaneConfig::Y_UV,
+            Subsampling::S420,
+            self.space,
+            None,
+            None,
+        )
+    }
+
+    /// `image` (made with [`Self::image_space`]) converted to sRGB on the
+    /// GPU when its colour space is a managed one, as is otherwise.
+    fn managed(&self, context: &mut RecordingContext, image: Image) -> Option<Image> {
+        if self.image_space.is_none() {
+            return Some(image);
+        }
+        image.make_color_space(
+            Some(context.as_recorder()),
+            ColorSpace::new_srgb(),
+            RequiredProperties::default(),
+        )
     }
 }
 
@@ -383,6 +419,12 @@ impl VideoReceiver {
     /// The next frame; `None` once the pipeline has gone.
     pub async fn recv(&mut self) -> Option<VideoFrame> {
         self.rx.recv().await
+    }
+
+    /// The Freya renderer a video window should ask for so that decoder
+    /// pictures stay on the GPU; `None` leaves Freya's own choice.
+    pub fn preferred_renderer() -> Option<freya::prelude::RendererPreference> {
+        native::Importer::renderer()
     }
 
     /// A renderer for this channel's frames.
@@ -597,6 +639,9 @@ fn aspect_fit(dst_w: f32, dst_h: f32, src_w: f32, src_h: f32) -> (f32, f32, f32,
 
 #[cfg(test)]
 mod gpu_tests;
+
+#[cfg(all(test, target_os = "linux", feature = "nvdec"))]
+mod gl_tests;
 
 #[cfg(test)]
 mod tests {

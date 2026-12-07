@@ -1765,6 +1765,49 @@ impl DeviceBuffer {
         };
         self.run(Some(&copy), Some(stream))
     }
+
+    /// Queues the copy of `src_region` of this buffer to `dst` in the CUDA
+    /// array `array`, whose elements are `element_bytes` wide, on `stream`.
+    /// The region and `dst` are in bytes per row and rows.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::CopyOutOfBounds`] when the region leaves either side
+    /// (`element_bytes` only feeds this check: the driver bounds-checks
+    /// arrays itself), [`Error::SizeOverflow`], [`Error::Cuda`].
+    pub fn copy_to_array_async(
+        &self,
+        src_region: Region,
+        array: ArrayView<'_>,
+        element_bytes: usize,
+        dst: Point,
+        stream: &Stream,
+    ) -> Result<()> {
+        if src_region.is_empty() {
+            return Ok(());
+        }
+        src_region.check_within("source", self.width_bytes, self.rows)?;
+        let dst_width_bytes = usize::try_from(array.width())
+            .ok()
+            .and_then(|width| width.checked_mul(element_bytes))
+            .ok_or(Error::SizeOverflow {
+                what: "a CUDA array row",
+            })?;
+        let dst_rows = usize::try_from(array.height()).map_err(|_| Error::SizeOverflow {
+            what: "a CUDA array height",
+        })?;
+        src_region
+            .at(dst)
+            .check_within("destination", dst_width_bytes, dst_rows)?;
+        let copy = sys::CUDA_MEMCPY2D {
+            dstXInBytes: dst.x_bytes,
+            dstY: dst.row,
+            dstMemoryType: sys::CUmemorytype::CU_MEMORYTYPE_ARRAY,
+            dstArray: array.raw(),
+            ..self.device_side(Side::Source, src_region)
+        };
+        self.run(Some(&copy), Some(stream))
+    }
 }
 
 #[cfg(test)]

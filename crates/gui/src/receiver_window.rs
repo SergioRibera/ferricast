@@ -698,7 +698,7 @@ pub async fn open_receiver_window(
 ) -> freya::winit::window::WindowId {
     let title = receiver_title(&remote, &info);
     let app = ReceiverWindowApp::new(remote, info, counters, video_rx, audio_rx);
-    let config = WindowConfig::new_app(app)
+    let mut config = WindowConfig::new_app(app)
         .with_size(720., 480.)
         .with_background((10, 10, 14))
         .with_app_id("rs.sergioribera.ferricast.Receiver")
@@ -707,6 +707,9 @@ pub async fn open_receiver_window(
                 .with_title(title.clone())
                 .with_window_level(WindowLevel::Normal)
         });
+    if let Some(renderer) = VideoReceiver::preferred_renderer() {
+        config = config.with_renderer(renderer);
+    }
     platform.launch_window(config).await
 }
 
