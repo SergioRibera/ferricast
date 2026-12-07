@@ -365,3 +365,99 @@ fn receiver_video_cost_nvdec_cpu_memory() {
 fn receiver_video_cost_nvdec_gpu_memory() {
     receiver_video_cost(FrameMemory::Native);
 }
+
+/// A VA-API H.264 decoder handing out its surfaces; `None` when VA-API
+/// does not decode H.264 here.
+#[cfg(feature = "vaapi")]
+fn vaapi(width: u32, height: u32) -> Option<ferricast::decoder::h264::VaapiH264Decoder> {
+    let config = DecoderConfig {
+        gpu: ferricast::GpuPreference::Auto,
+        hdr: None,
+        memory: FrameMemory::Native,
+        codec: Codec::H264,
+        width,
+        height,
+        pixel_format: PixelFormat::Nv12,
+        low_latency: true,
+        colour: None,
+        backend: ferricast::BackendSelection::default(),
+    };
+    let mut decoder = match ferricast::decoder::h264::VaapiH264Decoder::probe_with(&config) {
+        Ok(decoder) => decoder,
+        Err(error) => {
+            eprintln!("VA-API: skipped, {error}");
+            return None;
+        }
+    };
+    decoder.configure(&config).unwrap();
+    Some(decoder)
+}
+
+#[cfg(feature = "vaapi")]
+#[test]
+fn vaapi_pictures_are_drawn_from_their_dmabuf_planes_like_their_readback() {
+    let Some(mut gl) = gl() else { return };
+    let (width, height) = (320, 240);
+    let Some(units) = bar_stream(width, height, 24) else {
+        return;
+    };
+    let Some(mut decoder) = vaapi(width, height) else {
+        return;
+    };
+    let mut renderer = VideoRenderer::default();
+    let mut slot = FrameSlot::default();
+    let mut drawn: Vec<Vec<u8>> = Vec::new();
+    // Each picture is drawn as it comes out, as a window does, and there
+    // are more of them than the decoder has surfaces: surfaces come round
+    // again, and the textures kept for them must show the new picture.
+    let mut draw = |gl: &mut Gl, frame: CapturedFrame| -> bool {
+        let index = drawn.len();
+        let CapturedFrame::Native(native) = frame else {
+            eprintln!("VA-API surfaces do not export here (picture {index}); skipping");
+            return false;
+        };
+        let gpu_pixels =
+            gl.draw_and_read(&mut renderer, &mut slot, VideoFrame::Native(native.clone()));
+        if !renderer.gate.is_open() {
+            eprintln!("the OpenGL context does not import VA-API's DMA-BUFs; skipping");
+            return false;
+        }
+        let shown = renderer.shown.as_ref().unwrap();
+        assert!(shown.surface.is_some(), "imported, not read back");
+        assert!(shown.image.is_texture_backed());
+
+        let cpu = CpuFrame::try_from(native.into_cpu().unwrap()).unwrap();
+        let cpu_pixels = gl.draw_and_read(
+            &mut VideoRenderer::default(),
+            &mut FrameSlot::default(),
+            cpu.into(),
+        );
+        let worst = gpu_pixels
+            .iter()
+            .zip(&cpu_pixels)
+            .map(|(gpu, cpu)| gpu.abs_diff(*cpu))
+            .max()
+            .unwrap();
+        assert!(
+            worst <= 1,
+            "picture {index}: the DMA-BUF path is {worst} levels off its readback"
+        );
+        drawn.push(gpu_pixels);
+        true
+    };
+    for unit in units {
+        if let Some(frame) = decoder.decode(unit).unwrap()
+            && !draw(&mut gl, frame)
+        {
+            return;
+        }
+    }
+    for frame in decoder.flush().unwrap() {
+        if !draw(&mut gl, frame) {
+            return;
+        }
+    }
+    assert!(drawn.len() >= 16, "{} pictures decoded", drawn.len());
+    assert!(drawn[0] != drawn[1], "the pictures differ: the bars move");
+    eprintln!("VA-API: {} pictures drawn from DMA-BUF planes", drawn.len());
+}

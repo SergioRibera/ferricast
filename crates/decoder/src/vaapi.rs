@@ -1,6 +1,11 @@
 //! The render node the VA-API decoders open: the configuration's GPU
 //! preference, else the first one that opens.
 
+#[cfg(vaapi_decode)]
+pub(crate) mod export;
+#[cfg(vaapi_decode)]
+pub(crate) mod lease;
+
 use std::path::Path;
 use std::rc::Rc;
 

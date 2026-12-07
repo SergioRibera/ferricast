@@ -102,6 +102,10 @@ thiserror.workspace = true
 # off Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
 ferricast-dbus.workspace = true
+# Imports VA-API's DMA-BUF planes as textures of the receiver window's
+# OpenGL context; `dynamic` loads the libEGL the renderer already uses
+# instead of linking one.
+khronos-egl = { version = "6.0.0", features = ["dynamic"] }
 zbus.workspace = true
 
 [target."cfg(windows)".dependencies]

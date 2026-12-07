@@ -7,6 +7,8 @@
 
 #[cfg(all(feature = "nvdec", any(target_os = "linux", target_os = "windows")))]
 mod cuda;
+#[cfg(all(feature = "vaapi", target_os = "linux"))]
+mod dmabuf;
 
 use ferricast::{NativeFrame, PixelFormat, SurfaceKind};
 use freya::prelude::RendererPreference;
@@ -34,6 +36,9 @@ pub(super) enum ImportError {
     #[cfg(all(feature = "nvdec", any(target_os = "linux", target_os = "windows")))]
     #[error("CUDA: {0}")]
     Cuda(#[from] ferricast::codec::cuda::nvcodec::Error),
+    #[cfg(all(feature = "vaapi", target_os = "linux"))]
+    #[error("EGL: {0}")]
+    Egl(#[from] dmabuf::EglError),
 }
 
 /// Imports decoder surfaces into one window's GPU context. Lives on the
@@ -42,14 +47,19 @@ pub(super) enum ImportError {
 pub(super) struct Importer {
     #[cfg(all(feature = "nvdec", any(target_os = "linux", target_os = "windows")))]
     cuda: cuda::CudaImporter,
+    #[cfg(all(feature = "vaapi", target_os = "linux"))]
+    dmabuf: dmabuf::DmaBufImporter,
 }
 
 impl Importer {
     /// Whether this build imports any surface at all; decoders are only
     /// asked for their own surfaces when it does.
-    pub(super) const COMPILED: bool = cfg!(all(
-        feature = "nvdec",
-        any(target_os = "linux", target_os = "windows")
+    pub(super) const COMPILED: bool = cfg!(any(
+        all(
+            feature = "nvdec",
+            any(target_os = "linux", target_os = "windows")
+        ),
+        all(feature = "vaapi", target_os = "linux")
     ));
 
     /// Whether some surface can be imported into a `backend` context.
@@ -64,8 +74,9 @@ impl Importer {
     /// Freya prefers Vulkan on Linux, which takes no decoder surface
     /// here, so OpenGL is asked for where an importer has something to
     /// gain: the display's GPU is NVIDIA's, whose decoder pictures only
-    /// reach textures of an OpenGL context on that same GPU. An explicit
-    /// `FREYA_RENDERER` wins.
+    /// reach textures of an OpenGL context on that same GPU, or it is one
+    /// VA-API decodes on, whose surfaces an EGL context samples in place.
+    /// An explicit `FREYA_RENDERER` wins.
     pub(super) fn renderer() -> Option<RendererPreference> {
         if !(Self::COMPILED && cfg!(target_os = "linux")) {
             return None;
@@ -76,7 +87,10 @@ impl Importer {
         let gpus = ferricast::Gpus::scan();
         let gpus = gpus.as_slice();
         let display = gpus.iter().find(|gpu| gpu.boot_vga).or(gpus.first())?;
-        (display.vendor == ferricast::GpuVendor::NVIDIA).then_some(RendererPreference::OpenGl)
+        let nvidia = display.vendor == ferricast::GpuVendor::NVIDIA;
+        let vaapi = cfg!(feature = "vaapi")
+            && [ferricast::GpuVendor::INTEL, ferricast::GpuVendor::AMD].contains(&display.vendor);
+        (nvidia || vaapi).then_some(RendererPreference::OpenGl)
     }
 
     /// `frame` as an image of `context`, sampling the decoder's surface.
@@ -85,7 +99,10 @@ impl Importer {
     /// The surface kind, its format or the renderer's backend has no
     /// importer, or the platform refused the import.
     #[cfg_attr(
-        not(all(feature = "nvdec", any(target_os = "linux", target_os = "windows"))),
+        not(any(
+            all(feature = "nvdec", any(target_os = "linux", target_os = "windows")),
+            all(feature = "vaapi", target_os = "linux")
+        )),
         expect(
             clippy::unused_self,
             reason = "the platform importers keep their textures in `self`"
@@ -100,6 +117,8 @@ impl Importer {
         match (frame.kind(), backend) {
             #[cfg(all(feature = "nvdec", any(target_os = "linux", target_os = "windows")))]
             (SurfaceKind::CudaDevice, BackendAPI::OpenGL) => self.cuda.import(context, frame),
+            #[cfg(all(feature = "vaapi", target_os = "linux"))]
+            (SurfaceKind::DmaBuf, BackendAPI::OpenGL) => self.dmabuf.import(context, frame),
             (kind, backend) => Err(ImportError::Surface { kind, backend }),
         }
     }

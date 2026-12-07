@@ -12,8 +12,10 @@ use bytes::Bytes;
 use super::{BufferLease, Damage, FrameError, Orientation, PixelFormat, RawFrame};
 use crate::error::Result;
 
+mod surface;
 mod syncobj;
 
+pub use self::surface::{DmaBufImage, DmaBufSurface};
 pub use self::syncobj::{SyncWait, Syncobj, SyncobjDevice};
 
 /// A DRM device node, by device number (`st_rdev`, the `dev_t` that
