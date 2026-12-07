@@ -1,0 +1,232 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release (v0.1.0). Empty → build every artifact from the selected ref without publishing."
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+# Optional secrets; without them the step that needs each is skipped:
+#
+#   ATTIC_TOKEN
+#       Pushes what the release built to cache.sergioribera.rs (main:main).
+#   GPG_PRIVATE_KEY, GPG_PASSPHRASE
+#       Armored private key: signs SHA256SUMS (SHA256SUMS.asc).
+
+jobs:
+  # Resolves what is being built and fans the desktop matrix out of
+  # nix/targets.nix (`nix run .#matrix`), so the workflow never lists
+  # platforms itself.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.r.outputs.ref }}
+      tag: ${{ steps.r.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+      publish: ${{ steps.r.outputs.publish }}
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: r
+        name: Resolve ref
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          raw="${INPUT_TAG:-}"
+          if [ -z "$raw" ] && [ "$GITHUB_REF_TYPE" = tag ]; then raw="$GITHUB_REF_NAME"; fi
+          if [ -n "$raw" ]; then
+            tag="v${raw#v}"
+            {
+              echo "ref=refs/tags/$tag"
+              echo "tag=$tag"
+              echo "publish=true"
+            } >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "ref=$GITHUB_SHA"
+              echo "publish=false"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.r.outputs.ref }}
+
+      # The version of the shipped binary: the one nix/package.nix reads.
+      - id: v
+        name: Version (must match the tag)
+        env:
+          TAG: ${{ steps.r.outputs.tag }}
+        run: |
+          version=$(awk -F\" '/^version *= /{print $2; exit}' crates/gui/Cargo.toml)
+          if [ -n "$TAG" ] && [ "$version" != "${TAG#v}" ]; then
+            echo "::error::crates/gui/Cargo.toml version ($version) does not match tag ($TAG)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/setup-nix
+
+      - id: m
+        name: Generate matrix
+        run: |
+          matrix=$(nix run .#matrix --quiet)
+          echo "$matrix" | jq .
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    name: Desktop (${{ matrix.system }})
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.matrix).nix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      - id: nix
+        uses: ./.github/actions/setup-nix
+        with:
+          attic-token: ${{ secrets.ATTIC_TOKEN }}
+          watch-store: "true"
+
+      # The wrapped package doubles as the "Nix" release format: once in
+      # attic, `nix run github:SergioRibera/ferricast/<tag>` is a download.
+      - name: Build Nix package
+        run: nix build -L .#ferricast -o result-app
+
+      - name: Build bundles
+        run: nix build -L .#bundles -o result-bundles
+
+      - name: Stage artifacts
+        run: bash .github/scripts/stage-bundles.sh result-bundles dist ${{ matrix.system }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.system }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Push closures to attic
+        if: always()
+        uses: ./.github/actions/attic-push
+        with:
+          push-enabled: ${{ steps.nix.outputs.push-enabled }}
+          paths: result-app result-bundles
+          closure-of: .#ferricast
+
+  publish:
+    name: Publish GitHub Release
+    needs: [plan, desktop]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Full history + tags: git-cliff needs the previous tag to cut the range.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "desktop-*"
+          path: dist
+          merge-multiple: true
+
+      # This release's section only (feat / fix / perf since the previous
+      # tag). A hand-written `release-notes/<tag>.md` replaces it: the first
+      # release would otherwise list every commit since the repo started.
+      - name: Changelog for this release
+        if: hashFiles(format('release-notes/{0}.md', needs.plan.outputs.tag)) == ''
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
+        with:
+          config: cliff.toml
+          args: --current --strip header
+        env:
+          OUTPUT: CHANGES.md
+
+      - name: Curated notes for this release
+        if: hashFiles(format('release-notes/{0}.md', needs.plan.outputs.tag)) != ''
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: cp "release-notes/$TAG.md" CHANGES.md
+
+      - name: Full changelog
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
+        with:
+          config: cliff.toml
+          args: --strip header
+        env:
+          OUTPUT: dist/CHANGELOG.md
+
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          find . -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum -- > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Sign SHA256SUMS (GPG)
+        working-directory: dist
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          if [ -z "$GPG_PRIVATE_KEY" ]; then
+            echo "No GPG_PRIVATE_KEY: SHA256SUMS ships unsigned."
+            exit 0
+          fi
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --import <<<"$GPG_PRIVATE_KEY"
+          gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+            --armor --detach-sign --output SHA256SUMS.asc SHA256SUMS <<<"${GPG_PASSPHRASE:-}"
+          gpg --batch --verify SHA256SUMS.asc SHA256SUMS
+          rm -rf "$GNUPGHOME"
+
+      - name: Release notes
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          {
+            cat CHANGES.md
+            cat <<EOF
+
+          ## Install
+
+          - **Linux**: AppImage, \`.deb\`, \`.rpm\` or \`.tar.gz\` (x86_64 and aarch64).
+          - **Nix**: \`nix run github:SergioRibera/ferricast/$TAG\` (binary cache: \`cache.sergioribera.rs/main\`).
+
+          \`SHA256SUMS\` lists every file's checksum (\`sha256sum -c SHA256SUMS --ignore-missing\`).
+          EOF
+          } > NOTES.md
+          head -60 NOTES.md
+
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          name: ferricast ${{ needs.plan.outputs.tag }}
+          prerelease: ${{ contains(needs.plan.outputs.tag, '-') }}
+          make_latest: ${{ !contains(needs.plan.outputs.tag, '-') }}
+          body_path: NOTES.md
+          fail_on_unmatched_files: true
+          files: dist/*

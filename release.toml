@@ -1,0 +1,20 @@
+# cargo-release — version bump and tag; nothing goes to crates.io.
+#
+# `cargo release <level> --workspace --execute` (or no level to release the
+# current version; `just release`) bumps every crate to the same version,
+# rewrites the intra-workspace dependency versions, commits
+# `chore(release): <version>`, tags `v<version>` and pushes both. The tag
+# triggers `.github/workflows/release.yml`, which builds the desktop bundles
+# and publishes the GitHub release.
+publish = false
+verify = false
+shared-version = true
+consolidate-commits = true
+allow-branch = ["main"]
+push = true
+tag = true
+sign-tag = true
+pre-release-commit-message = "chore(release): {{version}}"
+tag-name = "v{{version}}"
+tag-message = "ferricast v{{version}}"
+dependent-version = "upgrade"

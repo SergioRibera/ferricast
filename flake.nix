@@ -230,7 +230,8 @@
 
               claude-code
 
-              cargo-dist
+              just
+              # Releases: version bump and tag (release.toml), notes (cliff.toml).
               cargo-release
               git-cliff
 
