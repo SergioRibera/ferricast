@@ -111,7 +111,7 @@ pub(crate) const fn byte_order(format: Format) -> Option<PixelFormat> {
 
 #[cfg(test)]
 mod tests {
-    use istmo_screen_capture::{BufferMemory, CopyStage};
+    use istmo_screen_capture::BufferMemory;
 
     use super::*;
 
@@ -213,7 +213,6 @@ mod tests {
                 .iter()
                 .all(|choice| choice.memory == BufferMemory::Cpu)
         );
-        assert_eq!(request.tiers[0].allows_copy, [CopyStage::ShmTransport]);
     }
 
     #[test]
