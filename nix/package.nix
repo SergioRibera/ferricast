@@ -1,5 +1,6 @@
-# Desktop build of the `ferricast-gui` binary (crane), shipped as
-# `ferricast`: the name the desktop entry and the D-Bus activation use.
+# Native desktop build of the `ferricast-gui` binary (crane) for Linux and
+# macOS, shipped as `ferricast`: the name the desktop entry and the D-Bus
+# activation use. Windows is cross-built in nix/windows.nix.
 {
   pkgs,
   lib,
@@ -11,6 +12,7 @@ let
   inherit (manifest.package) version;
   pname = "ferricast";
   crate = "ferricast-gui";
+  inherit (pkgs.stdenv.hostPlatform) isLinux isDarwin;
 
   prebuilt = pkgs.callPackage ./prebuilt.nix { inherit system; };
 
@@ -42,6 +44,17 @@ let
     libxi
   ];
 
+  # ScreenCaptureKit captures the system sound from macOS 13 on.
+  macosMinimum = "13.0";
+
+  meta = {
+    description = "Send and receive screen casts over AirPlay, Miracast and Chromecast";
+    homepage = "https://github.com/SergioRibera/ferricast";
+    # The default `airplay` feature links ferricast-fairplay.
+    license = lib.licenses.gpl3Plus;
+    mainProgram = pname;
+  };
+
   commonArgs = {
     inherit
       src
@@ -60,25 +73,33 @@ let
       # aws-lc-sys (rustls' default provider) builds its C with cmake.
       cmake
       perl
-      # bindgen: libspa, pipewire, cros-libva, fdk-aac.
+      # bindgen: libspa, pipewire, cros-libva, fdk-aac; coreaudio on macOS.
       rustPlatform.bindgenHook
     ];
     buildInputs =
-      with pkgs;
-      [
-        fontconfig
-        freetype
-        libxcb
-        pipewire
-        libva
-        x264
-        fdk_aac
-        alsa-lib
-        dbus
-        libgbm
-        libdrm
-      ]
-      ++ dlopenLibs;
+      lib.optionals isLinux (
+        with pkgs;
+        [
+          fontconfig
+          freetype
+          libxcb
+          pipewire
+          libva
+          x264
+          fdk_aac
+          alsa-lib
+          dbus
+          libgbm
+          libdrm
+        ]
+        ++ dlopenLibs
+      )
+      ++ lib.optionals isDarwin [
+        pkgs.libiconv
+        # ScreenCaptureKit with audio capture needs the macOS 13 SDK.
+        pkgs.apple-sdk_15
+        (pkgs.darwinMinVersionHook macosMinimum)
+      ];
 
     SKIA_BINARIES_URL = "file://${prebuilt.skia}/skia-binaries-{key}.tar.gz";
   };
@@ -92,13 +113,8 @@ let
       postInstall = ''
         mv $out/bin/${crate} $out/bin/${pname}
       '';
-      meta = {
-        description = "Send and receive screen casts over AirPlay, Miracast and Chromecast";
-        homepage = "https://github.com/SergioRibera/ferricast";
-        # The default `airplay` feature links ferricast-fairplay.
-        license = lib.licenses.gpl3Plus;
-        mainProgram = pname;
-        platforms = lib.platforms.linux;
+      meta = meta // {
+        platforms = lib.platforms.linux ++ lib.platforms.darwin;
       };
     }
   );
@@ -106,16 +122,19 @@ let
   # `/run/opengl-driver/lib` first: on NixOS it holds the proprietary
   # driver's libcuda / libnvidia-encode, which NVENC and NVDEC dlopen.
   wrapped =
-    pkgs.runCommand "${pname}-${version}"
-      {
-        nativeBuildInputs = [ pkgs.makeWrapper ];
-        inherit (unwrapped) meta;
-        passthru = { inherit unwrapped; };
-      }
-      ''
-        makeWrapper ${unwrapped}/bin/${pname} $out/bin/${pname} \
-          --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib:${lib.makeLibraryPath dlopenLibs}
-      '';
+    if isLinux then
+      pkgs.runCommand "${pname}-${version}"
+        {
+          nativeBuildInputs = [ pkgs.makeWrapper ];
+          inherit (unwrapped) meta;
+          passthru = { inherit unwrapped; };
+        }
+        ''
+          makeWrapper ${unwrapped}/bin/${pname} $out/bin/${pname} \
+            --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib:${lib.makeLibraryPath dlopenLibs}
+        ''
+    else
+      unwrapped;
 
   # Library name prefixes the bundles take from the target system
   # (nix-bundle-app `info.hostLibs`): its defaults, plus PipeWire, whose
@@ -145,34 +164,38 @@ let
     "libpipewire"
   ];
 
-  # What the bundles package. nix-bundle-app copies every library of the
+  # What the bundles package; on macOS the binary as built. On Linux,
+  # nix-bundle-app copies every library of the
   # binary's closure, and the build RPATH keeps PipeWire (with GStreamer,
   # FFmpeg and BlueZ behind it), libva and X11 in that closure although the
   # host provides them. Keeping only the RPATH entries that resolve a
   # NEEDED library the host does not provide leaves libstdc++ and x264.
   bundled =
-    pkgs.runCommand "${pname}-bundled-${version}"
-      {
-        nativeBuildInputs = [ pkgs.patchelf ];
-        inherit (unwrapped) meta;
-      }
-      ''
-        install -Dm755 ${unwrapped}/bin/${pname} $out/bin/${pname}
-        bin=$out/bin/${pname}
-        keep=()
-        for needed in $(patchelf --print-needed "$bin"); do
-          case "$needed" in
-            ${lib.concatMapStringsSep "|" (p: "${p}.so*|${p}-*.so*|${p}_*.so*") hostLibs}) continue ;;
-          esac
-          for dir in $(patchelf --print-rpath "$bin" | tr ':' ' '); do
-            if [ -e "$dir/$needed" ]; then
-              keep+=("$dir")
-              break
-            fi
+    if isLinux then
+      pkgs.runCommand "${pname}-bundled-${version}"
+        {
+          nativeBuildInputs = [ pkgs.patchelf ];
+          inherit (unwrapped) meta;
+        }
+        ''
+          install -Dm755 ${unwrapped}/bin/${pname} $out/bin/${pname}
+          bin=$out/bin/${pname}
+          keep=()
+          for needed in $(patchelf --print-needed "$bin"); do
+            case "$needed" in
+              ${lib.concatMapStringsSep "|" (p: "${p}.so*|${p}-*.so*|${p}_*.so*") hostLibs}) continue ;;
+            esac
+            for dir in $(patchelf --print-rpath "$bin" | tr ':' ' '); do
+              if [ -e "$dir/$needed" ]; then
+                keep+=("$dir")
+                break
+              fi
+            done
           done
-        done
-        patchelf --set-rpath "$(printf '%s\n' "''${keep[@]}" | sort -u | paste -sd:)" "$bin"
-      '';
+          patchelf --set-rpath "$(printf '%s\n' "''${keep[@]}" | sort -u | paste -sd:)" "$bin"
+        ''
+    else
+      unwrapped;
 in
 {
   inherit
@@ -184,5 +207,8 @@ in
     bundled
     hostLibs
     prebuilt
+    src
+    meta
+    macosMinimum
     ;
 }

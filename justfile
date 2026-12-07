@@ -22,6 +22,10 @@ nix:
 bundles:
     nix build -L .#bundles -o result-bundles
 
+# The Windows installer, MSI and zip, cross-built from x86_64 Linux (nix/windows.nix).
+bundles-windows:
+    nix build -L .#windows-bundles -o result-bundles-windows
+
 # Tag a release (release.toml); dry run unless `--execute`: `just release "" --execute`, `just release minor --execute`.
 release level="" *flags="":
     cargo release {{level}} --workspace {{flags}}

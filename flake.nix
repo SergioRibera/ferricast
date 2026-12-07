@@ -76,7 +76,8 @@
 
         # The packages build with the minimal profile: the extra targets are
         # part of the toolchain's store path and with it of every build's.
-        craneLib = (crane.mkLib pkgs).overrideToolchain (p: p.rust-bin.stable.${rustVersion}.minimal);
+        buildToolchain = pkgs.rust-bin.stable.${rustVersion}.minimal;
+        craneLib = (crane.mkLib pkgs).overrideToolchain (_: buildToolchain);
 
         targets = import ./nix/targets.nix;
         nativeTarget = targets.desktop.${system} or null;
@@ -108,6 +109,21 @@
           bundleId = "rs.sergioribera.ferricast";
           downloadUrl = "https://github.com/SergioRibera/ferricast/releases/download/v${version}";
           inherit (ferricast) hostLibs;
+          macos = {
+            minimumSystemVersion = ferricast.macosMinimum;
+            category = "public.app-category.video";
+            infoPlist = {
+              NSLocalNetworkUsageDescription = "Finds AirPlay, Chromecast and Miracast devices on your network and streams to and from them.";
+              NSBonjourServices = [
+                "_googlecast._tcp"
+                "_airplay._tcp"
+                "_raop._tcp"
+              ];
+              NSAudioCaptureUsageDescription = "Sends the system sound together with the screen.";
+            };
+          };
+          # Pinned so every future MSI upgrades the previous install.
+          windows.upgradeCode = "6B0C6E0A-5F0B-4B66-9B5C-6D1F0C1E7A42";
           urlSchemes = [ { scheme = "ferricast"; } ];
           desktopEntries = [
             {
@@ -130,34 +146,74 @@
         attrOf = format: lib.replaceStrings [ "." ] [ "_" ] format;
 
         # `bundle-<format>` per format plus `bundles`, all of them in one
-        # linkFarm (<format>/<artifact>) for the release to stage. The
-        # bundles take the binary without wrapper and with an RPATH of only
-        # what they ship: the host's GPU, audio and display stack must win
-        # over the store's.
-        bundles =
+        # linkFarm (<format>/<artifact>) for the release to stage.
+        mkBundles =
+          {
+            drv,
+            formats,
+            target ? null,
+          }:
           let
-            built = lib.genAttrs nativeTarget.formats (
+            built = lib.genAttrs formats (
               format:
               bundler.bundle {
-                drv = ferricast.bundled;
-                inherit format info;
+                inherit
+                  drv
+                  format
+                  info
+                  target
+                  ;
               }
             );
           in
           lib.mapAttrs' (format: value: lib.nameValuePair "bundle-${attrOf format}" value) built
           // {
-            bundles = pkgs.linkFarm "${pname}-${version}-${system}-bundles" (
-              lib.mapAttrsToList (name: path: { inherit name path; }) built
-            );
+            bundles = pkgs.linkFarm "${pname}-${version}-${
+              if target == null then system else "${target.arch}-${target.os}"
+            }-bundles" (lib.mapAttrsToList (name: path: { inherit name path; }) built);
           };
+
+        # The Linux bundles take the binary without wrapper and with an
+        # RPATH of only what they ship: the host's GPU, audio and display
+        # stack must win over the store's.
+        nativeBundles = lib.optionalAttrs buildable (mkBundles {
+          drv = ferricast.bundled;
+          inherit (nativeTarget) formats;
+        });
+
+        # Windows: cross-built from Linux with LLVM against the MSVC SDK
+        # (nix/windows.nix), then packaged by nix-bundle-app like any other
+        # target. Only x86_64-linux hosts it.
+        windows = import ./nix/windows.nix {
+          inherit
+            pkgs
+            lib
+            crane
+            pname
+            version
+            ;
+          inherit (ferricast) src meta;
+          toolchain = buildToolchain;
+        };
+        windowsBundles = lib.mapAttrs' (name: value: lib.nameValuePair "windows-${name}" value) (mkBundles {
+          drv = windows.package;
+          inherit (targets.desktop.x86_64-windows) formats;
+          target = {
+            arch = "x86_64";
+            os = "windows";
+          };
+        });
 
         # What a release workflow fans out over (`nix run .#matrix`).
         matrix =
           let
             entries = lib.mapAttrsToList (system: t: t // { inherit system; }) targets.desktop;
+            ofKind =
+              kind: map (t: { inherit (t) system runner; }) (builtins.filter (t: t.kind == kind) entries);
           in
           builtins.toJSON {
-            nix = map (t: { inherit (t) system runner; }) (builtins.filter (t: t.kind == "nix") entries);
+            nix = ofKind "nix";
+            cross = ofKind "cross";
           };
 
         libraries = with pkgs; [
@@ -207,16 +263,25 @@
         ];
       in
       {
-        packages = lib.optionalAttrs buildable (
-          {
-            default = ferricast.wrapped;
-            ${pname} = ferricast.wrapped;
-            "${pname}-unwrapped" = ferricast.unwrapped;
-            # Built and pushed on its own so CI caches the dependencies.
-            inherit (ferricast) cargoArtifacts;
-          }
-          // bundles
-        );
+        packages =
+          lib.optionalAttrs buildable (
+            {
+              default = ferricast.wrapped;
+              ${pname} = ferricast.wrapped;
+              "${pname}-unwrapped" = ferricast.unwrapped;
+              # Built and pushed on its own so CI caches the dependencies.
+              inherit (ferricast) cargoArtifacts;
+            }
+            // nativeBundles
+          )
+          // lib.optionalAttrs (system == "x86_64-linux") (
+            windowsBundles
+            // {
+              "${pname}-windows" = windows.package;
+              windows-cargoArtifacts = windows.cargoArtifacts;
+              windows-sdk = windows.xwinSdk;
+            }
+          );
 
         apps.matrix = {
           type = "app";
