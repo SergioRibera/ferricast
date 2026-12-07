@@ -96,6 +96,7 @@ rodio = { version = "0.20", default-features = false, features = ["symphonia-aac
 # GPU backends per platform (GL and Vulkan on Linux and Windows, Metal on
 # macOS), and only those combinations have a prebuilt Skia.
 skia-safe = { version = "0.105.0-beta.5", package = "freya-skia-safe", default-features = false }
+thiserror.workspace = true
 
 # The D-Bus service and its client subcommands: there is no session bus
 # off Linux.

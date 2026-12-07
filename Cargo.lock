@@ -2254,6 +2254,7 @@ dependencies = [
  "rodio",
  "rustls",
  "tempfile",
+ "thiserror 2.0.18",
  "tokio",
  "tracing",
  "tracing-appender",

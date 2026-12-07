@@ -26,7 +26,7 @@ use ferricast::{
 use skia_safe::gpu::{self, Budgeted, DirectContext, vk as skvk};
 use skia_safe::{AlphaType, ColorType, ImageInfo, Surface};
 
-use super::{FrameSlot, Layout, VideoFrame, VideoRenderer};
+use super::{CpuFrame, FrameSlot, Layout, VideoRenderer};
 
 /// A Vulkan device and the Skia context on it.
 struct Gpu {
@@ -185,7 +185,7 @@ fn the_gpu_converts_nv12_like_the_cpu_for_every_colour_space() {
     for matrix in [YuvMatrix::Bt601, YuvMatrix::Bt709, YuvMatrix::Bt2020] {
         for range in [ColourRange::Limited, ColourRange::Full] {
             let colour = YuvColour { matrix, range };
-            let frame = VideoFrame {
+            let frame = CpuFrame {
                 width: width as u32,
                 height: height as u32,
                 stride: width as u32,
@@ -196,7 +196,7 @@ fn the_gpu_converts_nv12_like_the_cpu_for_every_colour_space() {
             let mut surface = gpu.surface(width as i32, height as i32);
             let mut slot = FrameSlot::default();
             slot.replace(frame);
-            VideoRenderer::default().draw(surface.canvas(), &slot, width as f32, height as f32);
+            VideoRenderer::default().draw(surface.canvas(), &mut slot, width as f32, height as f32);
             gpu.context.flush_submit_and_sync_cpu().unwrap();
             let info = ImageInfo::new(
                 (width as i32, height as i32),
@@ -233,15 +233,15 @@ fn widen(nv12: &[u8]) -> Vec<u8> {
 }
 
 /// Draws `frame` into a fresh `width` × `height` surface and reads it back.
-fn draw_and_read(gpu: &mut Gpu, frame: VideoFrame) -> Vec<u8> {
+fn draw_and_read(gpu: &mut Gpu, frame: CpuFrame) -> Vec<u8> {
     let (width, height) = (frame.width as usize, frame.height as usize);
     let mut surface = gpu.surface(width as i32, height as i32);
     let mut slot = FrameSlot::default();
     slot.replace(frame);
     let mut renderer = VideoRenderer::default();
-    renderer.draw(surface.canvas(), &slot, width as f32, height as f32);
+    renderer.draw(surface.canvas(), &mut slot, width as f32, height as f32);
     assert!(
-        renderer.image.as_ref().unwrap().1.is_texture_backed(),
+        renderer.shown.as_ref().unwrap().image.is_texture_backed(),
         "uploaded, not a raster image"
     );
     gpu.context.flush_submit_and_sync_cpu().unwrap();
@@ -280,7 +280,7 @@ fn the_gpu_draws_sdr_p010_like_its_top_eight_bits() {
             matrix,
             ..ColourDescription::BT709_LIMITED
         };
-        let frame = VideoFrame {
+        let frame = CpuFrame {
             width: width as u32,
             height: height as u32,
             stride: width as u32 * 2,
@@ -311,7 +311,7 @@ fn pq_p010_is_converted_to_srgb_rather_than_drawn_as_sdr() {
     let (width, height) = (16, 4);
     // A BT.2020 limited-range mid grey, chroma neutral.
     let data = widen(&bars(width, height, &[(128, 128, 128)]));
-    let frame = |colour: ColourDescription| VideoFrame {
+    let frame = |colour: ColourDescription| CpuFrame {
         width: width as u32,
         height: height as u32,
         stride: width as u32 * 2,
@@ -341,7 +341,7 @@ fn pq_p010_is_converted_to_srgb_rather_than_drawn_as_sdr() {
 #[test]
 fn a_frame_is_uploaded_once_however_often_it_is_drawn() {
     let Some(mut gpu) = gpu() else { return };
-    let frame = VideoFrame {
+    let frame = CpuFrame {
         width: 4,
         height: 4,
         stride: 4,
@@ -353,15 +353,15 @@ fn a_frame_is_uploaded_once_however_often_it_is_drawn() {
     let mut slot = FrameSlot::default();
     slot.replace(frame.clone());
     let mut renderer = VideoRenderer::default();
-    renderer.draw(surface.canvas(), &slot, 4.0, 4.0);
-    let image = &renderer.image.as_ref().unwrap().1;
+    renderer.draw(surface.canvas(), &mut slot, 4.0, 4.0);
+    let image = &renderer.shown.as_ref().unwrap().image;
     assert!(image.is_texture_backed(), "uploaded, not a raster image");
     let first = image.unique_id();
-    renderer.draw(surface.canvas(), &slot, 4.0, 4.0);
-    assert_eq!(renderer.image.as_ref().unwrap().1.unique_id(), first);
+    renderer.draw(surface.canvas(), &mut slot, 4.0, 4.0);
+    assert_eq!(renderer.shown.as_ref().unwrap().image.unique_id(), first);
     slot.replace(frame);
-    renderer.draw(surface.canvas(), &slot, 4.0, 4.0);
-    assert_ne!(renderer.image.as_ref().unwrap().1.unique_id(), first);
+    renderer.draw(surface.canvas(), &mut slot, 4.0, 4.0);
+    assert_ne!(renderer.shown.as_ref().unwrap().image.unique_id(), first);
 }
 
 /// Splits an Annex-B stream at its access unit delimiters.
@@ -459,8 +459,8 @@ fn receiver_video_cost(format: PixelFormat) {
         decode.0.push(started.elapsed());
 
         let started = Instant::now();
-        slot.replace(VideoFrame::try_from(raw).unwrap());
-        renderer.draw(surface.canvas(), &slot, 1280.0, 720.0);
+        slot.replace(CpuFrame::try_from(raw).unwrap());
+        renderer.draw(surface.canvas(), &mut slot, 1280.0, 720.0);
         gpu.context.flush_submit_and_sync_cpu().unwrap();
         draw.0.push(started.elapsed());
     }

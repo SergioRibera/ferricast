@@ -31,15 +31,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use ferricast::{
-    AudioCodec, CapturedFrame, Codec, DecodedAudio, FrameSink, MediaInfo, PixelFormat,
+    AudioCodec, CapturedFrame, Codec, DecodedAudio, FrameMemory, FrameSink, MediaInfo, PixelFormat,
     RemoteSender, Result,
 };
 use freya::prelude::*;
 use freya::winit::window::WindowLevel;
 use tokio::sync::mpsc;
 
-pub use video::VideoFrame;
 use video::{FrameSlot, VideoRenderer};
+pub use video::{VideoReceiver, VideoSender, channel as video_channel};
 
 /// Frame counters surfaced to the receiver-side telemetry — kept
 /// public because `main.rs` collects them across active sessions
@@ -152,7 +152,7 @@ pub struct AudioBuf {
 pub struct WindowSink {
     counters: Arc<ReceiverCounters>,
     label: String,
-    video_tx: mpsc::Sender<VideoFrame>,
+    video_tx: VideoSender,
     audio_tx: mpsc::Sender<AudioBuf>,
     /// Channels of the output device the window plays to.
     output_channels: u16,
@@ -162,7 +162,7 @@ impl WindowSink {
     pub fn new(
         label: impl Into<String>,
         counters: Arc<ReceiverCounters>,
-        video_tx: mpsc::Sender<VideoFrame>,
+        video_tx: VideoSender,
         audio_tx: mpsc::Sender<AudioBuf>,
     ) -> Self {
         Self {
@@ -316,24 +316,26 @@ impl FrameSink for WindowSink {
         PixelFormat::P010
     }
 
+    fn video_memory(&self) -> FrameMemory {
+        self.video_tx.memory()
+    }
+
     async fn push_video(&mut self, frame: CapturedFrame) -> Result<()> {
-        let frame = VideoFrame::try_from(frame.into_cpu()?)?;
+        let frame = self.video_tx.prepare(frame)?;
         let n = self.counters.video_frames.fetch_add(1, Ordering::Relaxed) + 1;
         if n.is_multiple_of(120) {
             tracing::debug!(
                 receiver = %self.label,
                 count = n,
-                width = frame.width,
-                height = frame.height,
+                width = frame.width(),
+                height = frame.height(),
                 "WindowSink: video"
             );
         }
-        // try_send drops on backpressure: a frame older than the
-        // newest in flight is useless for display anyway, and
-        // blocking the decoder would back-pressure into the puller
-        // and then into the sender (bad UX — the sender notices a
-        // stuck connection and disconnects). Drop instead.
-        let _ = self.video_tx.try_send(frame);
+        // Dropped on backpressure: blocking the decoder would
+        // back-pressure into the puller and then into the sender (bad
+        // UX — the sender notices a stuck connection and disconnects).
+        self.video_tx.offer(frame);
         Ok(())
     }
 
@@ -413,7 +415,10 @@ pub struct ReceiverWindowApp {
     /// `Clone` and `App::render` takes `&self`. First mount takes
     /// them out; subsequent renders find `None` and skip the
     /// drain-task setup.
-    video_rx: std::rc::Rc<std::cell::RefCell<Option<mpsc::Receiver<VideoFrame>>>>,
+    video_rx: std::rc::Rc<std::cell::RefCell<Option<VideoReceiver>>>,
+    /// One renderer per window, kept across renders so a frame is
+    /// uploaded once however often the window redraws.
+    renderer: std::rc::Rc<std::cell::RefCell<VideoRenderer>>,
     audio_rx: std::rc::Rc<std::cell::RefCell<Option<mpsc::Receiver<AudioBuf>>>>,
 }
 
@@ -422,13 +427,14 @@ impl ReceiverWindowApp {
         remote: RemoteSender,
         info: MediaInfo,
         counters: Arc<ReceiverCounters>,
-        video_rx: mpsc::Receiver<VideoFrame>,
+        video_rx: VideoReceiver,
         audio_rx: mpsc::Receiver<AudioBuf>,
     ) -> Self {
         Self {
             remote,
             info,
             counters,
+            renderer: std::rc::Rc::new(std::cell::RefCell::new(video_rx.renderer())),
             video_rx: std::rc::Rc::new(std::cell::RefCell::new(Some(video_rx))),
             audio_rx: std::rc::Rc::new(std::cell::RefCell::new(Some(audio_rx))),
         }
@@ -482,7 +488,7 @@ impl App for ReceiverWindowApp {
                 let slot = video_slot_for_task;
                 spawn(async move {
                     while let Some(frame) = rx.recv().await {
-                        tracing::trace!(pts_us = frame.pts_us, "receiver window: frame");
+                        tracing::trace!(pts_us = frame.pts_us(), "receiver window: frame");
                         if let Ok(mut g) = slot.lock() {
                             g.replace(frame);
                         }
@@ -612,17 +618,19 @@ impl App for ReceiverWindowApp {
         );
 
         let audio_only = info.video.is_none();
-        // One renderer per window, kept across renders so a frame is
-        // uploaded once however often the window redraws.
         let render_slot = video_slot.clone();
+        let renderer = self.renderer.clone();
         let on_render = use_hook(move || {
-            let mut renderer = VideoRenderer::default();
             RenderCallback::new(move |ctx| {
                 let RenderTarget::Background { canvas, .. } = &ctx.target else {
                     return;
                 };
-                let Ok(slot) = render_slot.lock() else { return };
-                renderer.draw(canvas, &slot, ctx.size.width, ctx.size.height);
+                let Ok(mut slot) = render_slot.lock() else {
+                    return;
+                };
+                renderer
+                    .borrow_mut()
+                    .draw(canvas, &mut slot, ctx.size.width, ctx.size.height);
             })
         });
         rect()
@@ -685,7 +693,7 @@ pub async fn open_receiver_window(
     remote: RemoteSender,
     info: MediaInfo,
     counters: Arc<ReceiverCounters>,
-    video_rx: mpsc::Receiver<VideoFrame>,
+    video_rx: VideoReceiver,
     audio_rx: mpsc::Receiver<AudioBuf>,
 ) -> freya::winit::window::WindowId {
     let title = receiver_title(&remote, &info);

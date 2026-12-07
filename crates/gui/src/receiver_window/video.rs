@@ -8,11 +8,22 @@
 //! the fragment shader, so the CPU never touches a pixel. Freya's
 //! software renderer has no GPU context; it gets a CPU conversion
 //! into a reused buffer instead.
+//!
+//! A hardware decoder's picture can also arrive still in the decoder's
+//! own surface ([`VideoFrame::Native`]). [`native::Importer`] then wraps
+//! it as textures of the window's GPU context, so it is never copied to
+//! CPU memory; where the renderer cannot take that surface the picture
+//! is read back and drawn like any other.
+
+mod native;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
 use ferricast::{
-    ColourDescription, ColourPrimaries, ColourRange, FerricastError, PixelFormat, RawFrame, Result,
-    TransferCharacteristics, YuvColour, YuvMatrix,
+    CapturedFrame, ColourDescription, ColourPrimaries, ColourRange, FerricastError, FrameMemory,
+    NativeFrame, PixelFormat, RawFrame, Result, TransferCharacteristics, YuvColour, YuvMatrix,
 };
 use skia_safe::gpu::{self, Mipmapped, RecordingContext};
 use skia_safe::image::RequiredProperties;
@@ -22,6 +33,7 @@ use skia_safe::{
     MipmapMode, Paint, Rect, SamplingOptions, YUVAInfo, YUVAPixmapInfo, YUVAPixmaps, YUVColorSpace,
     images,
 };
+use tokio::sync::mpsc;
 
 /// How a frame's bytes are laid out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,22 +50,62 @@ pub enum Layout {
 }
 
 /// One decoded video frame on its way from the pipeline to the
-/// window. Plain bytes, because Skia images are tied to the render
-/// thread's GPU context; the window uploads them when it draws.
+/// window: Skia images are tied to the render thread's GPU context, so
+/// the window turns it into one when it draws.
 #[derive(Clone, Debug)]
-pub struct VideoFrame {
+pub enum VideoFrame {
+    /// Plain bytes, uploaded as textures (or converted on the CPU for
+    /// the software renderer).
+    Cpu(CpuFrame),
+    /// The decoder's own surface, imported without a copy.
+    Native(NativeFrame),
+}
+
+impl VideoFrame {
+    pub const fn width(&self) -> u32 {
+        match self {
+            Self::Cpu(frame) => frame.width,
+            Self::Native(frame) => frame.width,
+        }
+    }
+
+    pub const fn height(&self) -> u32 {
+        match self {
+            Self::Cpu(frame) => frame.height,
+            Self::Native(frame) => frame.height,
+        }
+    }
+
+    /// Presentation timestamp. The pipeline already delivers each
+    /// frame at its presentation time, so the window shows frames as
+    /// they arrive; the PTS is kept for diagnostics.
+    pub const fn pts_us(&self) -> u64 {
+        match self {
+            Self::Cpu(frame) => frame.pts_us,
+            Self::Native(frame) => frame.timestamp_us,
+        }
+    }
+}
+
+impl From<CpuFrame> for VideoFrame {
+    fn from(frame: CpuFrame) -> Self {
+        Self::Cpu(frame)
+    }
+}
+
+/// A decoded picture in CPU memory.
+#[derive(Clone, Debug)]
+pub struct CpuFrame {
     pub width: u32,
     pub height: u32,
     pub stride: u32,
     pub layout: Layout,
     pub data: Bytes,
-    /// Presentation timestamp. The pipeline already delivers each
-    /// frame at its presentation time, so the window shows frames as
-    /// they arrive; the PTS is kept for diagnostics.
+    /// See [`VideoFrame::pts_us`].
     pub pts_us: u64,
 }
 
-impl TryFrom<RawFrame> for VideoFrame {
+impl TryFrom<RawFrame> for CpuFrame {
     type Error = FerricastError;
 
     fn try_from(raw: RawFrame) -> Result<Self> {
@@ -85,7 +137,7 @@ impl TryFrom<RawFrame> for VideoFrame {
     }
 }
 
-impl VideoFrame {
+impl CpuFrame {
     fn dimensions(&self) -> ISize {
         ISize::new(
             i32::try_from(self.width).unwrap_or(0),
@@ -245,6 +297,103 @@ fn narrow_p010(
     Some((out, out_stride))
 }
 
+/// Whether the window's renderer takes decoder surfaces. Shared by the
+/// window, which finds out when it draws, and the sink feeding it, which
+/// from then on reads pictures back on the pipeline's side instead of
+/// leaving that to the render thread.
+#[derive(Clone, Debug, Default)]
+pub struct ImportGate {
+    refused: Arc<AtomicBool>,
+}
+
+impl ImportGate {
+    fn is_open(&self) -> bool {
+        !self.refused.load(Ordering::Relaxed)
+    }
+
+    /// Closes the gate for the rest of the stream, saying why the first
+    /// time.
+    fn refuse(&self, reason: &native::ImportError) {
+        if !self.refused.swap(true, Ordering::Relaxed) {
+            tracing::info!(
+                %reason,
+                "receiver window: decoder surfaces are read back to CPU memory"
+            );
+        }
+    }
+}
+
+/// The pipeline's end of a window's video channel.
+pub struct VideoSender {
+    tx: mpsc::Sender<VideoFrame>,
+    gate: ImportGate,
+}
+
+/// The window's end of its video channel.
+pub struct VideoReceiver {
+    rx: mpsc::Receiver<VideoFrame>,
+    gate: ImportGate,
+}
+
+/// A window's video channel, `depth` frames deep.
+pub fn channel(depth: usize) -> (VideoSender, VideoReceiver) {
+    let (tx, rx) = mpsc::channel(depth);
+    let gate = ImportGate::default();
+    (
+        VideoSender {
+            tx,
+            gate: gate.clone(),
+        },
+        VideoReceiver { rx, gate },
+    )
+}
+
+impl VideoSender {
+    /// Where decoders should leave their pictures: in their own surface
+    /// while the window may be able to import it.
+    pub fn memory(&self) -> FrameMemory {
+        if native::Importer::COMPILED && self.gate.is_open() {
+            FrameMemory::Native
+        } else {
+            FrameMemory::Cpu
+        }
+    }
+
+    /// `frame` as the window takes it: a decoder surface as is while the
+    /// window imports those, anything else in CPU memory.
+    ///
+    /// # Errors
+    /// A failed readback, or a pixel format the window cannot show.
+    pub fn prepare(&self, frame: CapturedFrame) -> Result<VideoFrame> {
+        match frame {
+            CapturedFrame::Native(native) if self.gate.is_open() => Ok(VideoFrame::Native(native)),
+            other => Ok(VideoFrame::Cpu(CpuFrame::try_from(other.into_cpu()?)?)),
+        }
+    }
+
+    /// Queues `frame` unless the window is behind: a frame older than
+    /// the newest in flight is useless for display, so it is dropped
+    /// rather than holding the pipeline up.
+    pub fn offer(&self, frame: VideoFrame) {
+        let _ = self.tx.try_send(frame);
+    }
+}
+
+impl VideoReceiver {
+    /// The next frame; `None` once the pipeline has gone.
+    pub async fn recv(&mut self) -> Option<VideoFrame> {
+        self.rx.recv().await
+    }
+
+    /// A renderer for this channel's frames.
+    pub fn renderer(&self) -> VideoRenderer {
+        VideoRenderer {
+            gate: self.gate.clone(),
+            ..VideoRenderer::default()
+        }
+    }
+}
+
 /// The newest frame the window has been handed, numbered so the
 /// renderer knows when it changed.
 #[derive(Default)]
@@ -254,73 +403,179 @@ pub struct FrameSlot {
 }
 
 impl FrameSlot {
-    pub fn replace(&mut self, frame: VideoFrame) {
+    pub fn replace(&mut self, frame: impl Into<VideoFrame>) {
         self.serial += 1;
-        self.frame = Some(frame);
+        self.frame = Some(frame.into());
     }
+}
+
+/// The image of one frame. An imported image samples the decoder's
+/// surface, which therefore lives as long as the image: `image` is
+/// declared first so it is dropped first.
+struct Shown {
+    serial: u64,
+    image: Image,
+    surface: Option<NativeFrame>,
 }
 
 /// Draws the latest frame of a [`FrameSlot`], uploading each frame
 /// once however often the window redraws.
 #[derive(Default)]
 pub struct VideoRenderer {
-    /// The image of frame `serial`.
-    image: Option<(u64, Image)>,
+    /// The image of the frame on screen.
+    shown: Option<Shown>,
+    /// The image `shown` replaced. The GPU may still be sampling it
+    /// when the frame after it is submitted, so it is kept until the
+    /// draw after that one.
+    retired: Option<Shown>,
     /// Reused BGRA buffer of the software path.
     scratch: Vec<u8>,
     /// Whether the first drawn frame was logged.
     announced: bool,
+    gate: ImportGate,
+    importer: native::Importer,
+    /// Whether the renderer's backend was checked against the importer.
+    probed: bool,
 }
 
 impl VideoRenderer {
     /// Draws `slot`'s frame letterboxed into a `width` × `height` area
-    /// at the canvas origin.
+    /// at the canvas origin. A decoder surface the renderer cannot
+    /// import is replaced in `slot` by its readback.
     #[expect(
         clippy::cast_precision_loss,
         reason = "frame sizes are far below 2^24, exact in f32"
     )]
-    pub fn draw(&mut self, canvas: &Canvas, slot: &FrameSlot, width: f32, height: f32) {
-        let Some(frame) = &slot.frame else { return };
+    pub fn draw(&mut self, canvas: &Canvas, slot: &mut FrameSlot, width: f32, height: f32) {
+        // The frame after it was submitted by the previous draw.
+        self.retired = None;
         let mut context = canvas.recording_context();
-        let cached = self.image.take().filter(|(serial, image)| {
-            *serial == slot.serial && image.is_valid(context.as_mut().map(|c| c.as_recorder() as _))
-        });
-        let image = match cached {
-            Some((_, image)) => Some(image),
-            None => match (frame.layout, context.as_mut()) {
-                (Layout::Nv12(_) | Layout::P010(_), Some(context)) => frame.yuv_texture(context),
-                _ => frame.raster(&mut self.scratch),
-            },
+        self.probe(context.as_ref());
+        if slot.frame.is_none() {
+            return;
+        }
+        let shown = match self.shown.take() {
+            Some(shown)
+                if shown.serial == slot.serial
+                    && shown
+                        .image
+                        .is_valid(context.as_mut().map(|c| c.as_recorder() as _)) =>
+            {
+                Some(shown)
+            }
+            stale => {
+                self.retired = stale;
+                self.image_of(context.as_mut(), slot)
+            }
         };
+        let Some(frame) = &slot.frame else { return };
         if !self.announced
-            && let Some(image) = &image
+            && let Some(shown) = &shown
         {
             self.announced = true;
             tracing::info!(
-                width = frame.width,
-                height = frame.height,
-                layout = ?frame.layout,
-                gpu = image.is_texture_backed(),
+                width = frame.width(),
+                height = frame.height(),
+                zero_copy = shown.surface.is_some(),
+                gpu = shown.image.is_texture_backed(),
                 "receiver window: first video frame"
             );
         }
-        let Some(image) = image else {
+        let Some(shown) = shown else {
             tracing::warn!(
-                width = frame.width,
-                height = frame.height,
+                width = frame.width(),
+                height = frame.height(),
                 "receiver window: frame could not be turned into an image"
             );
             return;
         };
-        let (x, y, w, h) = aspect_fit(width, height, frame.width as f32, frame.height as f32);
+        let (x, y, w, h) = aspect_fit(width, height, frame.width() as f32, frame.height() as f32);
         canvas.draw_image_rect_with_sampling_options(
-            &image,
+            &shown.image,
             None,
             Rect::from_xywh(x, y, w, h),
             SamplingOptions::new(FilterMode::Linear, MipmapMode::None),
             &Paint::default(),
         );
-        self.image = Some((slot.serial, image));
+        self.shown = Some(shown);
+    }
+
+    /// Closes the gate ahead of the first frame when the renderer's
+    /// backend takes no decoder surface at all, so the sink reads back
+    /// from the start instead of the render thread doing it once.
+    fn probe(&mut self, context: Option<&RecordingContext>) {
+        if self.probed || !native::Importer::COMPILED {
+            return;
+        }
+        self.probed = true;
+        match context.map(RecordingContext::backend) {
+            None => self.gate.refuse(&native::ImportError::NoGpuContext),
+            Some(backend) if !native::Importer::accepts(backend) => {
+                self.gate.refuse(&native::ImportError::Backend(backend));
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// An image of `slot`'s frame.
+    fn image_of(
+        &mut self,
+        mut context: Option<&mut RecordingContext>,
+        slot: &mut FrameSlot,
+    ) -> Option<Shown> {
+        let serial = slot.serial;
+        if let Some(VideoFrame::Native(native)) = &slot.frame {
+            let native = native.clone();
+            match self.import(context.as_deref_mut(), &native) {
+                Ok(image) => {
+                    return Some(Shown {
+                        serial,
+                        image,
+                        surface: Some(native),
+                    });
+                }
+                Err(error) => {
+                    // Once: the sink reads the following frames back
+                    // itself, and this one stays in the slot as bytes.
+                    self.gate.refuse(&error);
+                    slot.frame = match native
+                        .into_cpu()
+                        .map_err(FerricastError::from)
+                        .and_then(CpuFrame::try_from)
+                    {
+                        Ok(frame) => Some(VideoFrame::Cpu(frame)),
+                        Err(error) => {
+                            tracing::warn!(%error, "receiver window: frame readback failed");
+                            None
+                        }
+                    };
+                }
+            }
+        }
+        let Some(VideoFrame::Cpu(frame)) = &slot.frame else {
+            return None;
+        };
+        let image = match (frame.layout, context) {
+            (Layout::Nv12(_) | Layout::P010(_), Some(context)) => frame.yuv_texture(context),
+            _ => frame.raster(&mut self.scratch),
+        }?;
+        Some(Shown {
+            serial,
+            image,
+            surface: None,
+        })
+    }
+
+    fn import(
+        &mut self,
+        context: Option<&mut RecordingContext>,
+        frame: &NativeFrame,
+    ) -> std::result::Result<Image, native::ImportError> {
+        if !self.gate.is_open() {
+            return Err(native::ImportError::Refused);
+        }
+        let context = context.ok_or(native::ImportError::NoGpuContext)?;
+        self.importer.import(context, frame)
     }
 }
 
@@ -378,15 +633,15 @@ mod tests {
     #[test]
     fn nv12_frames_keep_their_colour_or_get_a_guess() {
         let full = ColourDescription::unspecified(ColourRange::Full);
-        let frame = VideoFrame::try_from(nv12(Some(full))).unwrap();
+        let frame = CpuFrame::try_from(nv12(Some(full))).unwrap();
         assert_eq!((frame.layout, frame.pts_us), (Layout::Nv12(full.yuv(2)), 7));
-        let guessed = VideoFrame::try_from(nv12(None)).unwrap();
+        let guessed = CpuFrame::try_from(nv12(None)).unwrap();
         assert_eq!(guessed.layout, Layout::Nv12(YuvColour::guess(2)));
     }
 
     #[test]
     fn the_software_path_converts_nv12_on_the_cpu() {
-        let frame = VideoFrame::try_from(nv12(None)).unwrap();
+        let frame = CpuFrame::try_from(nv12(None)).unwrap();
         let mut scratch = Vec::new();
         let image = frame.raster(&mut scratch).unwrap();
         assert_eq!((image.width(), image.height()), (2, 2));
@@ -410,9 +665,9 @@ mod tests {
             transfer: ferricast::TransferCharacteristics::Pq,
             ..ColourDescription::BT709_LIMITED
         };
-        let frame = VideoFrame::try_from(p010(Some(pq))).unwrap();
+        let frame = CpuFrame::try_from(p010(Some(pq))).unwrap();
         assert_eq!(frame.layout, Layout::P010(pq));
-        let unsignalled = VideoFrame::try_from(p010(None)).unwrap();
+        let unsignalled = CpuFrame::try_from(p010(None)).unwrap();
         assert_eq!(
             unsignalled.layout,
             Layout::P010(ColourDescription::unspecified(ColourRange::Limited))
@@ -423,7 +678,7 @@ mod tests {
 
     #[test]
     fn the_software_path_draws_p010_from_its_top_eight_bits() {
-        let frame = VideoFrame::try_from(p010(None)).unwrap();
+        let frame = CpuFrame::try_from(p010(None)).unwrap();
         let mut scratch = Vec::new();
         let image = frame.raster(&mut scratch).unwrap();
         assert_eq!((image.width(), image.height()), (2, 2));
@@ -431,10 +686,75 @@ mod tests {
         assert!(narrow_p010(&[0; 11], 4, (2, 2)).is_none(), "short data");
     }
 
+    /// An NV12 decoder surface that counts its readbacks.
+    #[derive(Debug, Default)]
+    struct Surface {
+        readbacks: std::sync::atomic::AtomicUsize,
+    }
+
+    impl ferricast::NativeSurface for Surface {
+        fn kind(&self) -> ferricast::SurfaceKind {
+            ferricast::SurfaceKind::CudaDevice
+        }
+        fn format(&self) -> PixelFormat {
+            PixelFormat::Nv12
+        }
+        fn readback(&self) -> std::result::Result<ferricast::SurfacePixels, ferricast::FrameError> {
+            self.readbacks.fetch_add(1, Ordering::Relaxed);
+            let raw = nv12(None);
+            Ok(ferricast::SurfacePixels {
+                stride: raw.stride,
+                data: raw.data,
+            })
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    fn native(surface: &Arc<Surface>) -> CapturedFrame {
+        CapturedFrame::Native(NativeFrame {
+            width: 2,
+            height: 2,
+            timestamp_us: 9,
+            colour: None,
+            hdr: None,
+            surface: surface.clone(),
+            damage: ferricast::Damage::Full,
+        })
+    }
+
+    #[test]
+    fn a_surface_the_renderer_cannot_import_is_read_back_once() {
+        let (tx, rx) = channel(1);
+        let surface = Arc::new(Surface::default());
+        let frame = tx.prepare(native(&surface)).unwrap();
+        assert!(matches!(frame, VideoFrame::Native(_)), "kept as a surface");
+        assert_eq!(frame.pts_us(), 9);
+
+        // A raster canvas: no GPU context to import into.
+        let mut canvas = skia_safe::surfaces::raster_n32_premul((4, 4)).unwrap();
+        let mut renderer = rx.renderer();
+        let mut slot = FrameSlot::default();
+        slot.replace(frame);
+        for _ in 0..3 {
+            renderer.draw(canvas.canvas(), &mut slot, 4.0, 4.0);
+        }
+        assert_eq!(surface.readbacks.load(Ordering::Relaxed), 1);
+        assert!(matches!(slot.frame, Some(VideoFrame::Cpu(_))));
+        assert!(renderer.shown.is_some(), "drawn from the readback");
+
+        // From then on the sink reads back before queueing.
+        assert_eq!(tx.memory(), FrameMemory::Cpu);
+        let later = tx.prepare(native(&surface)).unwrap();
+        assert!(matches!(later, VideoFrame::Cpu(_)));
+        assert_eq!(surface.readbacks.load(Ordering::Relaxed), 2);
+    }
+
     #[test]
     fn rgba_frames_are_refused() {
         let mut raw = nv12(None);
         raw.format = PixelFormat::Rgba;
-        assert!(VideoFrame::try_from(raw).is_err());
+        assert!(CpuFrame::try_from(raw).is_err());
     }
 }

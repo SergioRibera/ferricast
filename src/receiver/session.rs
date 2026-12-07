@@ -730,7 +730,7 @@ async fn prepare(
             let config = DecoderConfig {
                 gpu: ctx.gpu.clone(),
                 hdr: None,
-                memory: ferricast_core::FrameMemory::Cpu,
+                memory: sink.video_memory(),
                 codec: v.codec,
                 width: v.width,
                 height: v.height,

@@ -22,7 +22,7 @@
 
 use async_trait::async_trait;
 
-use crate::decoder::DecodedAudio;
+use crate::decoder::{DecodedAudio, FrameMemory};
 use crate::error::Result;
 use crate::frame::{CapturedFrame, PixelFormat};
 
@@ -34,6 +34,15 @@ pub trait FrameSink: Send {
     /// [`crate::RawFrame::colour`] with it.
     fn video_format(&self) -> PixelFormat {
         PixelFormat::Bgra
+    }
+
+    /// Where video decoders should leave the pictures they hand this
+    /// sink. CPU memory by default; a sink that draws a backend's own
+    /// surface (see [`crate::NativeFrame`]) asks for
+    /// [`FrameMemory::Native`] and still gets CPU pictures from backends
+    /// without one.
+    fn video_memory(&self) -> FrameMemory {
+        FrameMemory::Cpu
     }
 
     async fn push_video(&mut self, frame: CapturedFrame) -> Result<()>;
