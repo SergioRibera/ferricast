@@ -187,9 +187,9 @@ fn create_instance(entry: &ash::Entry) -> Result<ash::Instance> {
         .engine_version(0)
         .api_version(vk::API_VERSION_1_1);
 
-    let ext_ptrs: Vec<*const i8> = INSTANCE_EXTS.iter().map(|c| c.as_ptr()).collect();
+    let ext_ptrs: Vec<*const std::ffi::c_char> = INSTANCE_EXTS.iter().map(|c| c.as_ptr()).collect();
 
-    let layer_names_raw: Vec<*const i8> = if validation_requested() {
+    let layer_names_raw: Vec<*const std::ffi::c_char> = if validation_requested() {
         if validation_layer_available(entry) {
             info!("enabling {VALIDATION_LAYER:?} ({VALIDATION_ENV}=1)");
             vec![VALIDATION_LAYER.as_ptr()]
@@ -470,7 +470,8 @@ fn create_device(
         .queue_priorities(&priorities);
     let queue_infos = [queue_info];
 
-    let mut ext_ptrs: Vec<*const i8> = REQUIRED_DEVICE_EXTS.iter().map(|c| c.as_ptr()).collect();
+    let mut ext_ptrs: Vec<*const std::ffi::c_char> =
+        REQUIRED_DEVICE_EXTS.iter().map(|c| c.as_ptr()).collect();
     if sync_fd_import {
         ext_ptrs.push(ash::khr::external_semaphore_fd::NAME.as_ptr());
     }
