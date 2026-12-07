@@ -2245,6 +2245,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "clap",
+ "embed-resource",
  "ferricast",
  "ferricast-dbus",
  "freya",
@@ -2258,6 +2259,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "uuid",
+ "windows-sys 0.61.2",
  "zbus 5.19.0",
 ]
 

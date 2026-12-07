@@ -1,3 +1,8 @@
+// A GUI program on Windows: started from Explorer or the Start menu it
+// opens no console window. `attach_parent_console` gives the command-line
+// modes their output back.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,7 +33,23 @@ mod receiver_window;
 use crate::app::{AppChannel, AppState, FerricastApp, SharedManager, UiCommand};
 use crate::cli::{Cli, Command};
 
+/// Connects the standard streams to the console of the shell that started
+/// the process, so `--help`, `discover`, `cast` and `--list-gpus` print
+/// there. A GUI-subsystem program gets none by default.
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // SAFETY: the call takes no pointer. It fails, and changes nothing,
+    // when the parent has no console (Explorer, a shortcut) or the streams
+    // are already redirected to a console of this process.
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    attach_parent_console();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

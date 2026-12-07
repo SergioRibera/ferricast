@@ -27,6 +27,8 @@ let
       # Discovery icons embedded by the AirPlay and Chromecast crates.
       ../assets/airplay.svg
       ../assets/chromecast.svg
+      # The Windows executable's icon (crates/gui/build.rs).
+      ../assets/brand/icon/windows
     ];
   };
 

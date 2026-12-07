@@ -103,6 +103,9 @@ skia-safe = { version = "0.105.0-beta.5", package = "freya-skia-safe", default-f
 ferricast-dbus.workspace = true
 zbus.workspace = true
 
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
 [dev-dependencies]
 # Headless Vulkan device for the receiver window's GPU video tests.
 ash = "0.38"
@@ -113,3 +116,6 @@ tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
+
+[build-dependencies]
+embed-resource = "3.0"
