@@ -706,7 +706,7 @@ dependencies = [
  "clang-sys",
  "itertools 0.13.0",
  "log",
- "prettyplease 0.2.37",
+ "prettyplease",
  "proc-macro2",
  "quote",
  "regex",
@@ -727,7 +727,7 @@ dependencies = [
  "clang-sys",
  "itertools 0.13.0",
  "log",
- "prettyplease 0.2.37",
+ "prettyplease",
  "proc-macro2",
  "quote",
  "regex",
@@ -746,7 +746,6 @@ dependencies = [
  "cexpr",
  "clang-sys",
  "log",
- "prettyplease 0.3.0",
  "proc-macro2",
  "quote",
  "regex",
@@ -2691,9 +2690,9 @@ dependencies = [
 
 [[package]]
 name = "freya-skia-bindings"
-version = "0.105.0-beta.3"
+version = "0.105.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73c139cc847f5bdac5f1b9f57b16dfb2d7e9e9a5a6d85421cddcebe1c5a47326"
+checksum = "e18a7938af1ed9b404f3a0824e1238382f05106c1a0c11d263c3a0e2dd2e0bcd"
 dependencies = [
  "bindgen 0.73.2",
  "cc",
@@ -2708,9 +2707,9 @@ dependencies = [
 
 [[package]]
 name = "freya-skia-safe"
-version = "0.105.0-beta.3"
+version = "0.105.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb4745382fb1a12a59612389e92c248edbd6f7970c1f8a98c32f1bbc2d2e1a04"
+checksum = "952a4d787ff70fe858aaa9f608e485919078269e20c11fbd8b80e4793b1903d5"
 dependencies = [
  "base64 0.23.1",
  "bitflags 2.13.2",
@@ -2721,9 +2720,9 @@ dependencies = [
 
 [[package]]
 name = "freya-skia-svg-macros"
-version = "0.105.0-beta.3"
+version = "0.105.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d81fa7a989aa6f178ac748e943fe5eb857d5e007b5bf66221d3098d589ef2641"
+checksum = "363504ea0cf043fac8029da46303705eedfc990b49d75c348d20e16c49869ec5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5365,16 +5364,6 @@ checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
 dependencies = [
  "proc-macro2",
  "syn 2.0.117",
-]
-
-[[package]]
-name = "prettyplease"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
-dependencies = [
- "proc-macro2",
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -8519,7 +8508,7 @@ dependencies = [
  "anyhow",
  "heck 0.5.0",
  "indexmap",
- "prettyplease 0.2.37",
+ "prettyplease",
  "syn 2.0.117",
  "wasm-metadata",
  "wit-bindgen-core",
@@ -8533,7 +8522,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c0f9bfd77e6a48eccf51359e3ae77140a7f50b1e2ebfe62422d8afdaffab17a"
 dependencies = [
  "anyhow",
- "prettyplease 0.2.37",
+ "prettyplease",
  "proc-macro2",
  "quote",
  "syn 2.0.117",

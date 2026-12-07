@@ -14,23 +14,30 @@
   system,
 }:
 let
-  skiaTag = "0.105.0-beta.3";
-  skiaHash = "e174c2e0df7b34e6e225";
+  skiaTag = "0.105.0-beta.5";
+  skiaHash = "6a7e5d76555788b351d5";
 
   # freya-engine: textlayout, svg, webp; freya-winit on Linux: gl, vulkan,
   # x11, wayland (egl and ganesh follow); Skia's defaults: jpeg.
   linuxFeatures = "egl-ganesh-gl-jpegd-jpege-svg-textlayout-vulkan-wayland-webpd-webpe-x11";
+  # freya-winit on macOS: metal.
+  darwinFeatures = "ganesh-jpegd-jpege-metal-svg-textlayout-webpd-webpe";
 
   perSystem = {
     x86_64-linux = {
       triple = "x86_64-unknown-linux-gnu";
       features = linuxFeatures;
-      hash = "sha256-TG7HTlNBSPBZFGIfHaL+UHjcFBT8k55KRgZkh9XHq/A=";
+      hash = "sha256-xjHgsLCRicol7ywiXUHg1A5hjvfoQ75xg8e6+HJgwFw=";
     };
     aarch64-linux = {
       triple = "aarch64-unknown-linux-gnu";
       features = linuxFeatures;
-      hash = "sha256-9NkK1mtNpZ4cS5a0G/ZQrqQ1VD+D02ZGzhdSONjrYkE=";
+      hash = "sha256-WmvkJb5ianDLRTzbmNtbp1ugetBq8cqfp7G/cLne2VM=";
+    };
+    aarch64-darwin = {
+      triple = "aarch64-apple-darwin";
+      features = darwinFeatures;
+      hash = "sha256-2e5GVKr4xSzdcYIuXXYlclkKtYgHDJlzVzEqx+GiVMY=";
     };
   };
 
