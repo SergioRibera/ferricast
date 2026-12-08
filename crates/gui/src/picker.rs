@@ -43,6 +43,12 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::app::SharedManager;
+use crate::theme::{Palette, Rgb, current_palette};
+
+#[inline]
+fn palette_rgb(c: Rgb) -> (u8, u8, u8) {
+    c.into()
+}
 
 // ── Entry point used by the main app ──────────────────────────────
 
@@ -86,10 +92,11 @@ pub fn pick_source(platform: Platform, reply_tx: oneshot::Sender<Option<PickedSo
             sender: Rc::new(RefCell::new(Some(tx))),
         };
 
+        let p = current_palette();
         let config = WindowConfig::new_app(app)
             .with_title("Choose what to share")
-            .with_size(522., 530.)
-            .with_background((20, 20, 28))
+            .with_size(560., 560.)
+            .with_background(palette_rgb(p.bg_canvas))
             .with_transparency(true)
             .with_decorations(false)
             .with_app_id("rs.sergioribera.ferricast.Picker")
@@ -314,25 +321,28 @@ impl Component for SourcePicker {
         // back to the portal flow.
         let compact_windows = !snapshot.can_capture_window;
 
+        let palette = current_palette();
         rect()
             .expanded()
+            .background(palette_rgb(palette.bg_canvas))
             .vertical()
-            .padding(16.)
-            .spacing(12.)
+            .padding(20.)
+            .spacing(14.)
             .content(Content::Flex)
-            .child(header(on_cancel.clone()))
-            .child(tabs_row(current_tab, tab))
+            .child(header(&palette, on_cancel.clone()))
+            .child(tabs_row(&palette, current_tab, tab))
             .child(grid(
+                &palette,
                 current_tab,
                 snapshot,
                 on_select_with_audio,
                 compact_windows,
             ))
-            .child(footer(on_cancel, audio))
+            .child(footer(&palette, on_cancel, audio))
     }
 }
 
-fn header(on_cancel: Rc<dyn Fn()>) -> Rect {
+fn header(p: &Palette, on_cancel: Rc<dyn Fn()>) -> Rect {
     rect()
         .width(Size::fill())
         .horizontal()
@@ -342,33 +352,34 @@ fn header(on_cancel: Rc<dyn Fn()>) -> Rect {
             label()
                 .text("Choose what to share")
                 .font_size(16.)
-                .color((230, 230, 240)),
+                .color(palette_rgb(p.fg_default)),
         )
         .child(rect().width(Size::flex(1.)))
         .child(
             rect()
                 .padding(Gaps::new(4., 10., 4., 10.))
                 .corner_radius(6.)
-                .background((50, 50, 65))
+                .background(palette_rgb(p.bg_surface_alt))
                 .on_press(move |_| (on_cancel)())
-                .child(label().text("✕").color((230, 230, 240)).font_size(13.)),
+                .child(
+                    label()
+                        .text("✕")
+                        .color(palette_rgb(p.fg_default))
+                        .font_size(13.),
+                ),
         )
 }
 
-fn footer(on_cancel: Rc<dyn Fn()>, audio_state: State<bool>) -> Rect {
+fn footer(p: &Palette, on_cancel: Rc<dyn Fn()>, audio_state: State<bool>) -> Rect {
     let audio_on = *audio_state.read();
     // Click target: the whole row toggles. Box-shaped indicator on
     // the left mirrors the state so the affordance reads "checkbox".
     let toggle_row = {
-        let bg_indicator = if audio_on {
-            (60, 90, 160)
-        } else {
-            (40, 40, 55)
-        };
+        let bg_indicator = if audio_on { p.accent } else { p.bg_surface_alt };
         let fg_indicator = if audio_on {
-            (245, 245, 250)
+            p.fg_on_accent
         } else {
-            (90, 90, 105)
+            p.fg_subtle
         };
         rect()
             .horizontal()
@@ -384,18 +395,20 @@ fn footer(on_cancel: Rc<dyn Fn()>, audio_state: State<bool>) -> Rect {
                     .width(Size::px(18.))
                     .height(Size::px(18.))
                     .corner_radius(4.)
-                    .background(bg_indicator)
-                    .border(Border::new().fill((90, 90, 105)).width(1.))
+                    .background(palette_rgb(bg_indicator))
+                    .border(Border::new().fill(palette_rgb(p.border_strong)).width(1.))
                     .center()
-                    // U+2713 (check). Renders only when on.
-                    .maybe_child(
-                        audio_on.then(|| label().text("✓").color(fg_indicator).font_size(13.)),
-                    ),
+                    .maybe_child(audio_on.then(|| {
+                        label()
+                            .text("✓")
+                            .color(palette_rgb(fg_indicator))
+                            .font_size(13.)
+                    })),
             )
             .child(
                 label()
                     .text("Include audio")
-                    .color((220, 220, 230))
+                    .color(palette_rgb(p.fg_default))
                     .font_size(13.),
             )
     };
@@ -406,30 +419,30 @@ fn footer(on_cancel: Rc<dyn Fn()>, audio_state: State<bool>) -> Rect {
         .cross_align(Alignment::center())
         .content(Content::Flex)
         .child(toggle_row)
-        // Filler pushes the cancel button to the far right.
         .child(rect().width(Size::flex(1.)))
         .child(
             rect()
                 .padding(Gaps::new(6., 14., 6., 14.))
                 .corner_radius(8.)
-                .background((50, 50, 65))
+                .background(palette_rgb(p.bg_surface_alt))
                 .on_press(move |_| (on_cancel)())
-                .child(label().text("Cancel").color((230, 230, 240)).font_size(13.)),
+                .child(
+                    label()
+                        .text("Cancel")
+                        .color(palette_rgb(p.fg_default))
+                        .font_size(13.),
+                ),
         )
 }
 
 // ── Tabs ──────────────────────────────────────────────────────────
 
-fn tabs_row(current: Tab, tab_state: State<Tab>) -> Rect {
-    // `State<T>` is `Copy` (it's a handle into the global signal
-    // store), so we capture by-value into the closure and re-bind
-    // as `mut` inside the body — Fn closures can't mutably borrow
-    // a captured variable directly, but they can shadow it.
-    let monitor_btn = tab_button("Monitors", current == Tab::Monitors, move |_| {
+fn tabs_row(p: &Palette, current: Tab, tab_state: State<Tab>) -> Rect {
+    let monitor_btn = tab_button(p, "Monitors", current == Tab::Monitors, move |_| {
         let mut t = tab_state;
         t.set(Tab::Monitors);
     });
-    let window_btn = tab_button("Windows", current == Tab::Windows, move |_| {
+    let window_btn = tab_button(p, "Windows", current == Tab::Windows, move |_| {
         let mut t = tab_state;
         t.set(Tab::Windows);
     });
@@ -441,27 +454,32 @@ fn tabs_row(current: Tab, tab_state: State<Tab>) -> Rect {
 }
 
 fn tab_button(
+    p: &Palette,
     text: &'static str,
     active: bool,
     on_press: impl Fn(Event<PressEventData>) + 'static,
 ) -> Rect {
-    let bg = if active { (60, 90, 160) } else { (40, 40, 55) };
-    let fg = if active {
-        (245, 245, 250)
+    let (bg, fg) = if active {
+        (p.accent, p.fg_on_accent)
     } else {
-        (200, 200, 210)
+        (p.bg_surface_alt, p.fg_muted)
     };
     rect()
         .padding(Gaps::new(6., 14., 6., 14.))
         .corner_radius(8.)
-        .background(bg)
+        .background(palette_rgb(bg))
         .on_press(on_press)
-        .child(label().text(text).color(fg).font_size(13.))
+        .child(label().text(text).color(palette_rgb(fg)).font_size(13.))
 }
 
 // ── Grid ──────────────────────────────────────────────────────────
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the grid branches over tab + populated/empty + compact-list/rich-cards and reads top to bottom"
+)]
 fn grid(
+    p: &Palette,
     current: Tab,
     entries: Entries,
     on_select: Rc<dyn Fn(CaptureSource)>,
@@ -470,15 +488,16 @@ fn grid(
     let body = rect()
         .width(Size::fill())
         .height(Size::flex(1.))
-        .background((22, 22, 30))
-        .corner_radius(10.)
-        .padding(8.);
+        .background(palette_rgb(p.bg_surface))
+        .corner_radius(12.)
+        .border(Border::new().fill(palette_rgb(p.border)).width(1.))
+        .padding(10.);
 
     if !entries.loaded {
         return body.center().child(
             label()
                 .text("Loading sources…")
-                .color((150, 150, 165))
+                .color(palette_rgb(p.fg_muted))
                 .font_size(13.),
         );
     }
@@ -486,7 +505,7 @@ fn grid(
         return body.center().child(
             label()
                 .text(format!("Sources: {err}"))
-                .color((220, 130, 130))
+                .color(palette_rgb(p.signal_error))
                 .font_size(13.),
         );
     }
@@ -495,12 +514,15 @@ fn grid(
         Tab::Monitors => {
             if entries.monitors.is_empty() {
                 return body.center().child(empty_msg(
+                    p,
                     "No monitors enumerable on this compositor — picker will fall back to the portal at stream time.",
                 ));
             }
+            let palette = *p;
             let cards = entries.monitors.into_iter().map(move |m| {
                 rect().key(m.id.clone()).child(MonitorCard {
                     info: m,
+                    palette,
                     on_select: on_select.clone(),
                 })
             });
@@ -521,27 +543,19 @@ fn grid(
         Tab::Windows => {
             if entries.windows.is_empty() {
                 return body.center().child(empty_msg(
+                    p,
                     "No windows enumerable on this compositor — pick a monitor or fall back to the portal.",
                 ));
             }
-            // Two layouts for the Windows tab, picked on whether
-            // the enumerator says window previews are reachable:
-            //
-            //   - rich: same thumbnail-card grid as Monitors. Each
-            //     card lazy-loads its window thumbnail.
-            //   - compact: vertical list of name + app_id rows, no
-            //     preview area. Used when the compositor doesn't
-            //     expose `ext_foreign_toplevel_image_capture_source_manager_v1`
-            //     — we'd just be rendering placeholder boxes
-            //     otherwise. The list is denser, scrolls naturally,
-            //     and reads as "this is by design", not "I'm broken".
             if compact_windows {
+                let palette = *p;
                 let rows = entries.windows.into_iter().map(move |w| {
                     rect()
                         .key(w.id.clone())
                         .width(Size::fill())
                         .child(WindowRow {
                             info: w,
+                            palette,
                             on_select: on_select.clone(),
                         })
                 });
@@ -558,9 +572,11 @@ fn grid(
                         ),
                 )
             } else {
+                let palette = *p;
                 let cards = entries.windows.into_iter().map(move |w| {
                     rect().key(w.id.clone()).child(WindowCard {
                         info: w,
+                        palette,
                         on_select: on_select.clone(),
                     })
                 });
@@ -582,10 +598,10 @@ fn grid(
     }
 }
 
-fn empty_msg(text: &str) -> Label {
+fn empty_msg(p: &Palette, text: &str) -> Label {
     label()
         .text(text.to_string())
-        .color((180, 180, 195))
+        .color(palette_rgb(p.fg_muted))
         .font_size(13.)
 }
 
@@ -597,6 +613,7 @@ const THUMB_H: u16 = 124;
 #[derive(Clone)]
 struct MonitorCard {
     info: MonitorInfo,
+    palette: Palette,
     on_select: Rc<dyn Fn(CaptureSource)>,
 }
 
@@ -605,6 +622,7 @@ impl PartialEq for MonitorCard {
         self.info.id == other.info.id
             && self.info.geometry.width == other.info.geometry.width
             && self.info.geometry.height == other.info.geometry.height
+            && self.palette == other.palette
     }
 }
 
@@ -621,6 +639,7 @@ impl Component for MonitorCard {
         let id_for_select = id.clone();
 
         card_shell(
+            &self.palette,
             label_text,
             geom,
             &id,
@@ -639,12 +658,15 @@ impl Component for MonitorCard {
 #[derive(Clone)]
 struct WindowCard {
     info: WindowInfo,
+    palette: Palette,
     on_select: Rc<dyn Fn(CaptureSource)>,
 }
 
 impl PartialEq for WindowCard {
     fn eq(&self, other: &Self) -> bool {
-        self.info.id == other.info.id && self.info.title == other.info.title
+        self.info.id == other.info.id
+            && self.info.title == other.info.title
+            && self.palette == other.palette
     }
 }
 
@@ -665,11 +687,20 @@ impl Component for WindowCard {
         let on_select = self.on_select.clone();
         let id_for_select = id.clone();
 
-        card_shell(title, app_id, &id, "window", THUMB_W, THUMB_H, move |_| {
-            (on_select)(CaptureSource::Window {
-                identifier: Some(window_identifier(id_for_select.clone())),
-            });
-        })
+        card_shell(
+            &self.palette,
+            title,
+            app_id,
+            &id,
+            "window",
+            THUMB_W,
+            THUMB_H,
+            move |_| {
+                (on_select)(CaptureSource::Window {
+                    identifier: Some(window_identifier(id_for_select.clone())),
+                });
+            },
+        )
     }
 }
 
@@ -681,17 +712,21 @@ impl Component for WindowCard {
 #[derive(Clone)]
 struct WindowRow {
     info: WindowInfo,
+    palette: Palette,
     on_select: Rc<dyn Fn(CaptureSource)>,
 }
 
 impl PartialEq for WindowRow {
     fn eq(&self, other: &Self) -> bool {
-        self.info.id == other.info.id && self.info.title == other.info.title
+        self.info.id == other.info.id
+            && self.info.title == other.info.title
+            && self.palette == other.palette
     }
 }
 
 impl Component for WindowRow {
     fn render(&self) -> impl IntoElement {
+        let p = &self.palette;
         let id = self.info.id.clone();
         let title = if self.info.title.is_empty() {
             "(untitled)".to_string()
@@ -709,10 +744,10 @@ impl Component for WindowRow {
 
         rect()
             .width(Size::fill())
-            .background((28, 28, 38))
+            .background(palette_rgb(p.bg_surface_alt))
             .corner_radius(8.)
-            .border(Border::new().fill((50, 50, 65)).width(1.))
-            .padding(Gaps::new(8., 12., 8., 12.))
+            .border(Border::new().fill(palette_rgb(p.border)).width(1.))
+            .padding(Gaps::new(10., 12., 10., 12.))
             .horizontal()
             .cross_align(Alignment::center())
             .spacing(12.)
@@ -729,7 +764,7 @@ impl Component for WindowRow {
                     .child(
                         label()
                             .text(title)
-                            .color((230, 230, 240))
+                            .color(palette_rgb(p.fg_default))
                             .font_size(14.)
                             .max_lines(1)
                             .text_overflow(TextOverflow::Ellipsis),
@@ -737,7 +772,7 @@ impl Component for WindowRow {
                     .child(
                         label()
                             .text(app_id)
-                            .color((140, 140, 160))
+                            .color(palette_rgb(p.fg_muted))
                             .font_size(11.)
                             .max_lines(1)
                             .text_overflow(TextOverflow::Ellipsis),
@@ -753,7 +788,12 @@ impl Component for WindowRow {
 /// decoding via Freya's asset cache — same path Freya itself uses
 /// for any byte-blob image source. Re-renders that re-fetch the same
 /// `(cache_key, bytes)` tuple deduplicate via the asset cache.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "card_shell is the shared shell for Monitor and Window cards; packing into a struct would just rename the fields"
+)]
 fn card_shell(
+    p: &Palette,
     title: String,
     subtitle: String,
     cache_key: &str,
@@ -786,7 +826,7 @@ fn card_shell(
         .width(Size::px(f32::from(thumb_w)))
         .height(Size::px(f32::from(thumb_h)))
         .corner_radius(6.)
-        .background((10, 10, 16))
+        .background(palette_rgb(p.bg_canvas))
         .center()
         .overflow(Overflow::Clip)
         .child(match thumb.read().clone() {
@@ -825,36 +865,35 @@ fn card_shell(
                     .child(
                         label()
                             .text(big)
-                            .color((180, 180, 195))
+                            .color(palette_rgb(p.fg_muted))
                             .font_size(18.)
                             .max_lines(1)
                             .text_overflow(TextOverflow::Ellipsis),
                     )
-                    .child(label().text(status).color((110, 110, 125)).font_size(11.))
+                    .child(
+                        label()
+                            .text(status)
+                            .color(palette_rgb(p.fg_subtle))
+                            .font_size(11.),
+                    )
                     .into()
             }
         });
 
-    // Card frame: fixed width = thumb width + 2*padding; height is
-    // auto-sized to thumb + subtitle/title rows. Using Size::px (not
-    // Size::fill / flex) on width is what stops the wrap-grid from
-    // stretching cards when the window resizes — every card stays
-    // at the same width and the row reflows by reflowing whole
-    // cards, not by resizing them.
     rect()
         .width(Size::px(f32::from(thumb_w) + 12.))
-        .background((28, 28, 38))
+        .background(palette_rgb(p.bg_surface_alt))
         .corner_radius(10.)
         .padding(6.)
         .vertical()
         .spacing(4.)
-        .border(Border::new().fill((50, 50, 65)).width(1.))
+        .border(Border::new().fill(palette_rgb(p.border)).width(1.))
         .on_press(on_press)
         .child(preview_frame)
         .child(
             label()
                 .text(title)
-                .color((230, 230, 240))
+                .color(palette_rgb(p.fg_default))
                 .font_size(13.)
                 .max_lines(1)
                 .text_overflow(TextOverflow::Ellipsis),
@@ -862,7 +901,7 @@ fn card_shell(
         .child(
             label()
                 .text(subtitle)
-                .color((140, 140, 160))
+                .color(palette_rgb(p.fg_muted))
                 .font_size(11.)
                 .max_lines(1)
                 .text_overflow(TextOverflow::Ellipsis),
