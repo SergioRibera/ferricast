@@ -305,6 +305,9 @@ pub type SharedManager = Arc<tokio::sync::RwLock<StreamManager>>;
 pub struct FerricastApp {
     pub stream_manager: SharedManager,
     pub radio_station: RadioStation<AppState, AppChannel>,
+    /// Theme the window renders with. Comes from the persisted
+    /// `general.theme` at boot; resolved against the OS preference.
+    pub theme_mode: crate::theme::ThemeMode,
     /// Receiver for picker requests coming from the daemon's
     /// D-Bus path (e.g. `--background` mode where there's no
     /// in-process share button to trigger the picker). Wrapped in
@@ -386,24 +389,21 @@ impl App for FerricastApp {
         cards.sort_by(|a, b| a.1.name.cmp(&b.1.name));
 
         let settings_platform = platform.clone();
+        let palette = crate::theme::palette(crate::theme::resolve(self.theme_mode, true));
+        let device_count = binding.devices.len();
         rect()
             .expanded()
-            .background((18, 18, 24))
+            .background(palette_rgb(palette.bg_canvas))
             .vertical()
-            .child(top_bar(settings_platform))
+            .child(top_bar(&palette, settings_platform, device_count))
             .child(
                 rect()
                     .expanded()
-                    .padding(24.)
+                    .padding(Gaps::new(16., 24., 16., 24.))
                     .vertical()
-                    .spacing(8.)
+                    .spacing(12.)
                     .maybe_child(
-                        binding.devices.is_empty().then_some(
-                            label()
-                                .text("Buscando dispositivos...")
-                                .font_size(13.)
-                                .color((140, 140, 160)),
-                        ),
+                        binding.devices.is_empty().then(|| empty_state(&palette)),
                     )
                     .maybe(!binding.devices.is_empty(), |r| {
                         r.child(
@@ -419,6 +419,7 @@ impl App for FerricastApp {
                                         device,
                                         status,
                                         lost,
+                                        palette,
                                         on_request_picker: Rc::new({
                                             let sm = sm.clone();
                                             let platform = platform.clone();
@@ -461,10 +462,39 @@ impl App for FerricastApp {
                     .spacing(6.)
                     .children(notices.into_iter().map(|notice| {
                         let id = notice.id;
-                        notice_banner(notice, move || notices_radio.write().dismiss(id))
+                        notice_banner(&palette, notice, move || notices_radio.write().dismiss(id))
                     }))
             }))
     }
+}
+
+/// Convert a semantic colour into the tuple Freya accepts.
+#[inline]
+fn palette_rgb(c: crate::theme::Rgb) -> (u8, u8, u8) {
+    c.into()
+}
+
+/// First-paint hint shown when discovery has not surfaced anything yet.
+/// Copy mirrors `design/DESIGN.md` → voice samples.
+fn empty_state(p: &crate::theme::Palette) -> Rect {
+    rect()
+        .width(Size::fill())
+        .expanded()
+        .center()
+        .vertical()
+        .spacing(10.)
+        .child(
+            label()
+                .text("No casting devices nearby.")
+                .font_size(15.)
+                .color(palette_rgb(p.fg_default)),
+        )
+        .child(
+            label()
+                .text("ferricast is listening on this network — Bonjour, mDNS and SSDP are active.")
+                .font_size(12.)
+                .color(palette_rgb(p.fg_muted)),
+        )
 }
 
 /// Opens receiver windows and pairing prompts; closes a receiver's
@@ -536,19 +566,23 @@ async fn run_window_listener(
     }
 }
 
-fn notice_banner(notice: Notice, mut on_dismiss: impl FnMut() + 'static) -> Rect {
-    let (bg, border) = match notice.level {
-        NoticeLevel::Info => ((28, 36, 52), (80, 120, 200)),
-        NoticeLevel::Warning => ((52, 44, 24), (210, 170, 60)),
-        NoticeLevel::Error => ((56, 26, 30), (220, 80, 90)),
+fn notice_banner(
+    p: &crate::theme::Palette,
+    notice: Notice,
+    mut on_dismiss: impl FnMut() + 'static,
+) -> Rect {
+    let border = match notice.level {
+        NoticeLevel::Info => p.accent,
+        NoticeLevel::Warning => p.signal_warn,
+        NoticeLevel::Error => p.signal_error,
     };
     rect()
         .key(notice.id)
         .width(Size::fill())
-        .background(bg)
+        .background(palette_rgb(p.bg_surface_alt))
         .corner_radius(8.)
-        .border(Border::new().fill(border).width(1.))
-        .padding(Gaps::new(8., 12., 8., 12.))
+        .border(Border::new().fill(palette_rgb(border)).width(1.))
+        .padding(Gaps::new(10., 14., 10., 14.))
         .on_press(move |_| on_dismiss())
         .child(
             label()
@@ -558,7 +592,7 @@ fn notice_banner(notice: Notice, mut on_dismiss: impl FnMut() + 'static) -> Rect
                     notice.text
                 })
                 .font_size(13.)
-                .color((235, 235, 240)),
+                .color(palette_rgb(p.fg_default)),
         )
 }
 
@@ -571,6 +605,7 @@ struct DeviceCard {
     /// Discovery no longer sees the device; the card stays while its
     /// stream runs.
     lost: bool,
+    palette: crate::theme::Palette,
     /// Open the picker in a separate top-level window.
     on_request_picker: Rc<dyn Fn()>,
     /// Stop (or cancel the start of) the device's stream.
@@ -586,66 +621,77 @@ impl KeyExt for DeviceCard {
 
 impl PartialEq for DeviceCard {
     fn eq(&self, other: &Self) -> bool {
-        self.device == other.device && self.status == other.status && self.lost == other.lost
+        self.device == other.device
+            && self.status == other.status
+            && self.lost == other.lost
+            && self.palette == other.palette
     }
 }
 
 impl DeviceCard {
     fn status_line(&self) -> (String, (u8, u8, u8)) {
-        let muted = (170, 170, 190);
+        let p = &self.palette;
+        let muted = palette_rgb(p.fg_muted);
         match &self.status {
             None => (self.device.protocol.to_string(), muted),
             Some(StreamStatus::Starting) => ("Starting… (click to cancel)".into(), muted),
             Some(StreamStatus::Streaming) if self.lost => (
                 "Streaming, device no longer announced (click to stop)".into(),
-                (210, 170, 60),
+                palette_rgb(p.signal_warn),
             ),
-            Some(StreamStatus::Streaming) => ("Streaming (click to stop)".into(), (120, 210, 150)),
+            Some(StreamStatus::Streaming) => (
+                "Streaming (click to stop)".into(),
+                palette_rgb(p.signal_ready),
+            ),
             Some(StreamStatus::Reconnecting { attempt }) => (
                 format!("Reconnecting, attempt {attempt}… (click to stop)"),
-                (210, 170, 60),
+                palette_rgb(p.signal_warn),
             ),
-            Some(StreamStatus::Failed(message)) => (format!("Failed: {message}"), (230, 110, 110)),
+            Some(StreamStatus::Failed(message)) => {
+                (format!("Failed: {message}"), palette_rgb(p.signal_error))
+            }
         }
     }
 }
 
 impl Component for DeviceCard {
     fn render(&self) -> impl IntoElement {
+        let p = &self.palette;
         let active = self.status.as_ref().is_some_and(StreamStatus::is_active);
         let streaming = matches!(self.status, Some(StreamStatus::Streaming));
         let on_request_picker = self.on_request_picker.clone();
         let on_stop = self.on_stop.clone();
         let (status_text, status_color) = self.status_line();
 
-        let (bg, border_color) = match &self.status {
-            Some(StreamStatus::Failed(_)) => ((44, 26, 30), (200, 80, 90)),
-            _ if streaming => ((30, 60, 40), (80, 200, 120)),
-            _ if active => ((40, 40, 30), (200, 170, 70)),
-            _ => ((28, 28, 38), (50, 50, 65)),
+        let border_color = match &self.status {
+            Some(StreamStatus::Failed(_)) => p.signal_error,
+            _ if streaming => p.accent,
+            _ if active => p.signal_warn,
+            _ => p.border,
         };
+        let icon_fg = p.fg_default;
 
         let icon = SvgViewer::new(self.device.protocol_icon.clone())
             .show_loader(false)
-            .error_renderer(|_| rect().width(Size::px(36.)).height(Size::px(36.)).into())
-            .width(Size::px(36.))
-            .height(Size::px(36.));
+            .error_renderer(|_| rect().width(Size::px(32.)).height(Size::px(32.)).into())
+            .width(Size::px(32.))
+            .height(Size::px(32.));
         let icon = if self.device.protocol == "chromecast" {
-            icon.fill(Color::WHITE)
+            icon.fill(Color::from(palette_rgb(icon_fg)))
         } else {
-            icon.stroke(Color::WHITE)
+            icon.stroke(Color::from(palette_rgb(icon_fg)))
         };
 
         rect()
             .width(Size::fill())
-            .height(Size::px(72.))
-            .background(bg)
-            .corner_radius(10.)
-            .border(Border::new().fill(border_color).width(1.))
+            .height(Size::px(64.))
+            .background(palette_rgb(p.bg_surface))
+            .corner_radius(8.)
+            .border(Border::new().fill(palette_rgb(border_color)).width(1.))
             .padding(Gaps::new(0., 16., 0., 16.))
             .cross_align(Alignment::center())
             .horizontal()
-            .spacing(12.)
+            .spacing(14.)
             .on_press(move |_| {
                 if active {
                     (on_stop)();
@@ -658,12 +704,12 @@ impl Component for DeviceCard {
                 rect()
                     .width(Size::fill())
                     .vertical()
-                    .spacing(3.)
+                    .spacing(2.)
                     .child(
                         label()
                             .text(self.device.name.clone())
                             .font_size(15.)
-                            .color((230, 230, 240)),
+                            .color(palette_rgb(p.fg_default)),
                     )
                     .child(
                         label()
@@ -677,36 +723,50 @@ impl Component for DeviceCard {
                             .text(self.device.addresses.to_string())
                             .font_size(11.)
                             .max_lines(1)
-                            .color((130, 130, 150)),
+                            .color(palette_rgb(p.fg_subtle)),
                     ),
             )
     }
 }
 
-/// Thin header strip on top of the device list; today it only hosts the
-/// Settings launcher, future surfaces (notifications, cast status) go
-/// here as siblings.
-fn top_bar(platform: Platform) -> Rect {
+/// Window chrome strip: brand on the left, a `Nearby` count in the
+/// middle, Settings on the right. Follows the spec's window register
+/// (operate · typography and alignment lead).
+fn top_bar(p: &crate::theme::Palette, platform: Platform, device_count: usize) -> Rect {
+    let count_text = match device_count {
+        0 => "Searching…".to_owned(),
+        1 => "Nearby · 1 device".to_owned(),
+        n => format!("Nearby · {n} devices"),
+    };
     rect()
         .width(Size::fill())
-        .height(Size::px(44.))
-        .background((24, 24, 32))
+        .height(Size::px(52.))
+        .background(palette_rgb(p.bg_surface))
+        .border(Border::new().fill(palette_rgb(p.border)).width(1.))
         .horizontal()
         .cross_align(Alignment::center())
-        .padding(Gaps::new(0., 16., 0., 16.))
+        .padding(Gaps::new(0., 20., 0., 24.))
         .content(Content::Flex)
+        .spacing(16.)
         .child(
             label()
                 .text("ferricast")
-                .font_size(13.)
-                .color((230, 230, 240)),
+                .font_size(15.)
+                .color(palette_rgb(p.fg_default)),
+        )
+        .child(
+            label()
+                .text(count_text)
+                .font_size(12.)
+                .color(palette_rgb(p.fg_muted)),
         )
         .child(rect().width(Size::flex(1.)))
         .child(
             rect()
-                .padding(Gaps::new(6., 12., 6., 12.))
+                .padding(Gaps::new(6., 14., 6., 14.))
                 .corner_radius(6.)
-                .background((50, 50, 65))
+                .background(palette_rgb(p.bg_surface_alt))
+                .border(Border::new().fill(palette_rgb(p.border)).width(1.))
                 .on_press(move |_| {
                     // The receiver would fire when the Settings window
                     // closes; today no caller needs that signal, so we
@@ -717,7 +777,7 @@ fn top_bar(platform: Platform) -> Rect {
                     label()
                         .text("Settings")
                         .font_size(12.)
-                        .color((230, 230, 240)),
+                        .color(palette_rgb(p.fg_default)),
                 ),
         )
 }

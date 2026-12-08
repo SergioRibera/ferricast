@@ -33,8 +33,8 @@ mod autostart;
 mod config;
 mod device_name;
 mod runtime;
-mod settings;
 mod theme;
+mod settings;
 
 use crate::app::{AppChannel, AppState, FerricastApp, SharedManager, UiCommand};
 use crate::cli::{Cli, Command};
@@ -78,6 +78,7 @@ fn main() -> anyhow::Result<()> {
             daemon.picker_rx,
             daemon.receiver_window_rx,
             daemon.hidden,
+            daemon.theme_mode,
         );
     }
     runtime.block_on(shutdown_manager(&daemon.manager));
@@ -92,6 +93,10 @@ struct Daemon {
     picker_rx: mpsc::Receiver<PickerRequest>,
     receiver_window_rx: mpsc::Receiver<ReceiverWindowReq>,
     hidden: bool,
+    /// Theme the window renders with on first paint. Comes from the
+    /// persisted `general.theme` so the user's choice applies before
+    /// anything else runs.
+    theme_mode: theme::ThemeMode,
     /// Owns the bus name for as long as the window runs.
     #[cfg(target_os = "linux")]
     _bus: zbus::Connection,
@@ -434,6 +439,7 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
         picker_rx,
         receiver_window_rx,
         hidden: args.background,
+        theme_mode: persisted.general.theme,
         #[cfg(target_os = "linux")]
         _bus: bus,
         _istmo: istmo.runtime.clone(),
@@ -465,15 +471,18 @@ fn run_window(
     #[cfg(target_os = "linux")] picker_rx: mpsc::Receiver<PickerRequest>,
     receiver_window_rx: mpsc::Receiver<ReceiverWindowReq>,
     hidden: bool,
+    theme_mode: theme::ThemeMode,
 ) {
     let radio_station = RadioStation::create_global(AppState::default());
     let mut radio_events = radio_station;
     // Pump → window listener: pairing prompts and receiver lifecycle.
     let (ui_cmd_tx, ui_cmd_rx) = mpsc::channel::<UiCommand>(16);
 
+    let palette = theme::palette(theme::resolve(theme_mode, true));
     let mut window_config = WindowConfig::new_app(FerricastApp {
         stream_manager,
         radio_station,
+        theme_mode,
         // `Rc<RefCell<Option<_>>>` because the receiver isn't
         // `Clone` and `App::render` takes `&self`. The first render
         // `take()`s it from inside `use_hook` and starts the
@@ -483,8 +492,9 @@ fn run_window(
         receiver_req_rx: Rc::new(RefCell::new(Some(receiver_window_rx))),
         ui_cmd_rx: Rc::new(RefCell::new(Some(ui_cmd_rx))),
     })
-    .with_title("Ferricast")
-    .with_size(800., 600.);
+    .with_title("ferricast")
+    .with_size(880., 640.)
+    .with_background(<(u8, u8, u8)>::from(palette.bg_canvas));
     if hidden {
         // `--background`: open the main window invisible. winit
         // accepts `with_visible(false)` at creation; the surface
