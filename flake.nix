@@ -24,6 +24,7 @@
 
   outputs =
     {
+      self,
       nixpkgs,
       flake-utils,
       crane,
@@ -123,25 +124,13 @@
           };
           # The local network prompt on macOS, and on Windows the inbound
           # firewall rules the installers add for the ports with a fixed
-          # number: the AirPlay receiver (7000 and 7100 TCP, 6000, 6001 and
-          # 7011 UDP), Miracast (RTSP on 7236, MS-MICE on 7250) and mDNS.
-          # The HLS server and the Miracast RTP socket take a free port
-          # each time (or one of `--port-min`/`--port-max`), which no rule
-          # by port can name: Defender asks for those on first use.
+          # number (nix/ports.nix). The HLS server and the Miracast RTP
+          # socket take a free port each time (or one of `--port-min` /
+          # `--port-max`), which no rule by port can name: Defender asks
+          # for those on first use.
           permissions.network.local = {
             reason = "Finds AirPlay, Chromecast and Miracast devices on your network and streams to and from them.";
-            tcp = [
-              7000
-              7100
-              7236
-              7250
-            ];
-            udp = [
-              5353
-              6000
-              6001
-              7011
-            ];
+            inherit (import ./nix/ports.nix) tcp udp;
           };
           # Pinned so every future MSI upgrades the previous install.
           windows.upgradeCode = "6B0C6E0A-5F0B-4B66-9B5C-6D1F0C1E7A42";
@@ -354,5 +343,18 @@
 
         formatter = pkgs.nixfmt;
       }
-    );
+    )
+    // {
+      # `programs.ferricast.enable` in a NixOS configuration; see
+      # nix/module.nix for the firewall options.
+      nixosModules = rec {
+        ferricast = import ./nix/module.nix self;
+        default = ferricast;
+      };
+
+      # `pkgs.ferricast`, for configurations that list their own packages.
+      overlays.default = final: _prev: {
+        ferricast = self.packages.${final.stdenv.hostPlatform.system}.default;
+      };
+    };
 }

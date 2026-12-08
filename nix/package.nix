@@ -121,6 +121,23 @@ let
     }
   );
 
+  desktopItem = pkgs.makeDesktopItem {
+    name = pname;
+    desktopName = pname;
+    genericName = "Cast transmitter and receiver";
+    comment = meta.description;
+    exec = "${pname} %U";
+    icon = pname;
+    categories = [
+      "Network"
+      "AudioVideo"
+      "Video"
+      "RemoteAccess"
+    ];
+    mimeTypes = [ "x-scheme-handler/${pname}" ];
+    startupWMClass = pname;
+  };
+
   # `/run/opengl-driver/lib` first: on NixOS it holds the proprietary
   # driver's libcuda / libnvidia-encode, which NVENC and NVDEC dlopen.
   wrapped =
@@ -134,6 +151,10 @@ let
         ''
           makeWrapper ${unwrapped}/bin/${pname} $out/bin/${pname} \
             --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib:${lib.makeLibraryPath dlopenLibs}
+          # What a desktop needs to list the app once it is installed.
+          install -Dm644 -t $out/share/applications ${desktopItem}/share/applications/*
+          mkdir -p $out/share/icons
+          cp -r ${../assets/brand/icon/linux/hicolor} $out/share/icons/hicolor
         ''
     else
       unwrapped;
