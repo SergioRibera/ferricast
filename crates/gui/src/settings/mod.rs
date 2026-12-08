@@ -49,7 +49,7 @@ pub fn open_settings(platform: Platform) -> oneshot::Receiver<()> {
         let config = WindowConfig::new_app(app)
             .with_title("ferricast — Settings")
             .with_size(1024., 720.)
-            .with_background(palette_rgb(palette(crate::theme::ResolvedTheme::Dark).bg_canvas))
+            .with_background(palette_rgb(crate::theme::current_palette().bg_canvas))
             .with_app_id("rs.sergioribera.ferricast.Settings");
         let wid = platform.launch_window(config).await;
         platform.focus_window(wid);

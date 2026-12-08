@@ -465,6 +465,10 @@ async fn shutdown_manager(manager: &SharedManager) {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "window bring-up wires radio station, window config, event pumps and the Ctrl-C handler; split would just move the pieces"
+)]
 fn run_window(
     stream_manager: SharedManager,
     mut ui_rx: mpsc::Receiver<ManagerEvent>,
@@ -478,7 +482,9 @@ fn run_window(
     // Pump → window listener: pairing prompts and receiver lifecycle.
     let (ui_cmd_tx, ui_cmd_rx) = mpsc::channel::<UiCommand>(16);
 
-    let palette = theme::palette(theme::resolve(theme_mode, true));
+    let resolved = theme::resolve(theme_mode, true);
+    theme::set_current(resolved);
+    let palette = theme::palette(resolved);
     let mut window_config = WindowConfig::new_app(FerricastApp {
         stream_manager,
         radio_station,

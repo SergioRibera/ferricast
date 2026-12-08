@@ -115,6 +115,58 @@ pub const fn palette(theme: ResolvedTheme) -> Palette {
     }
 }
 
+// ── Global resolved theme ─────────────────────────────────────────
+//
+// The main process resolves the user's chosen mode once at boot and
+// writes it here; standalone top-levels (picker, Settings) read it
+// without needing to re-open the data-store. Later changes from
+// Settings call [`set_current`] again so new top-levels spawned after
+// pick up the new palette.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+static CURRENT: AtomicU8 = AtomicU8::new(THEME_SENTINEL_UNSET);
+
+const THEME_SENTINEL_UNSET: u8 = 255;
+const THEME_LIGHT_CODE: u8 = 0;
+const THEME_DARK_CODE: u8 = 1;
+const THEME_HC_LIGHT_CODE: u8 = 2;
+const THEME_HC_DARK_CODE: u8 = 3;
+
+const fn encode(theme: ResolvedTheme) -> u8 {
+    match theme {
+        ResolvedTheme::Light => THEME_LIGHT_CODE,
+        ResolvedTheme::Dark => THEME_DARK_CODE,
+        ResolvedTheme::HcLight => THEME_HC_LIGHT_CODE,
+        ResolvedTheme::HcDark => THEME_HC_DARK_CODE,
+    }
+}
+
+const fn decode(code: u8) -> Option<ResolvedTheme> {
+    match code {
+        THEME_LIGHT_CODE => Some(ResolvedTheme::Light),
+        THEME_DARK_CODE => Some(ResolvedTheme::Dark),
+        THEME_HC_LIGHT_CODE => Some(ResolvedTheme::HcLight),
+        THEME_HC_DARK_CODE => Some(ResolvedTheme::HcDark),
+        _ => None,
+    }
+}
+
+/// Record the theme the main window was launched with. Subsequent
+/// `current()` calls return the matching palette instead of the
+/// fallback [`DARK`]. Called from `main` and from the Settings `General`
+/// tab when the user switches modes.
+pub fn set_current(theme: ResolvedTheme) {
+    CURRENT.store(encode(theme), Ordering::Relaxed);
+}
+
+/// The palette standalone windows (picker, Settings) render with.
+/// Falls back to [`DARK`] before `main` has set one.
+#[must_use]
+pub fn current_palette() -> Palette {
+    decode(CURRENT.load(Ordering::Relaxed)).map_or(DARK, palette)
+}
+
 // ---------------------------------------------------------------- primitives
 const IRON_50: Rgb = rgb!(0xF6, 0xF1, 0xEC);
 const IRON_100: Rgb = rgb!(0xE8, 0xDE, 0xD2);

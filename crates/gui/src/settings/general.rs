@@ -66,6 +66,7 @@ fn theme_row(p: &Palette, state: State<WindowState>, loaded: Loaded, mode: Theme
         .on_press(move |_| {
             let mut settings = loaded.settings.clone();
             settings.general.theme = mode;
+            crate::theme::set_current(crate::theme::resolve(mode, true));
             save_in_background(&loaded, settings, state_for_click);
         })
         .child(
