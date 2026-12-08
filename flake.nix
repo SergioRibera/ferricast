@@ -123,14 +123,14 @@
             };
           };
           # The local network prompt on macOS, and on Windows the inbound
-          # firewall rules the installers add for the ports with a fixed
-          # number (nix/ports.nix). The HLS server and the Miracast RTP
-          # socket take a free port each time (or one of `--port-min` /
-          # `--port-max`), which no rule by port can name: Defender asks
-          # for those on first use.
+          # firewall rule the installers add. The HLS server and the stream
+          # sockets take a free port each time, which no rule by port can
+          # name, so the rule covers the program on every port. The fixed
+          # ports (nix/ports.nix) still tell snap that the app listens.
           permissions.network.local = {
             reason = "Finds AirPlay, Chromecast and Miracast devices on your network and streams to and from them.";
             inherit (import ./nix/ports.nix) tcp udp;
+            anyPort = true;
           };
           # Pinned so every future MSI upgrades the previous install.
           windows.upgradeCode = "6B0C6E0A-5F0B-4B66-9B5C-6D1F0C1E7A42";
