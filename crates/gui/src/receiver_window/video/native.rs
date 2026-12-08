@@ -9,6 +9,8 @@
 mod cuda;
 #[cfg(all(feature = "vaapi", target_os = "linux"))]
 mod dmabuf;
+#[cfg(all(feature = "videotoolbox", target_os = "macos"))]
+mod metal;
 
 use ferricast::{NativeFrame, PixelFormat, SurfaceKind};
 use freya::prelude::RendererPreference;
@@ -39,6 +41,9 @@ pub(super) enum ImportError {
     #[cfg(all(feature = "vaapi", target_os = "linux"))]
     #[error("EGL: {0}")]
     Egl(#[from] dmabuf::EglError),
+    #[cfg(all(feature = "videotoolbox", target_os = "macos"))]
+    #[error("Metal: {0}")]
+    Metal(#[from] ferricast::codec::apple::metal::MetalError),
 }
 
 /// Imports decoder surfaces into one window's GPU context. Lives on the
@@ -49,12 +54,17 @@ pub(super) struct Importer {
     cuda: cuda::CudaImporter,
     #[cfg(all(feature = "vaapi", target_os = "linux"))]
     dmabuf: dmabuf::DmaBufImporter,
+    #[cfg(all(feature = "videotoolbox", target_os = "macos"))]
+    metal: metal::MetalImporter,
 }
 
 impl Importer {
     /// Whether this build imports any surface at all; decoders are only
     /// asked for their own surfaces when it does.
-    pub(super) const COMPILED: bool = cfg!(any(
+    pub(super) const COMPILED: bool = Self::OPENGL || Self::METAL;
+
+    /// Whether this build imports some surface into an OpenGL renderer.
+    const OPENGL: bool = cfg!(any(
         all(
             feature = "nvdec",
             any(target_os = "linux", target_os = "windows")
@@ -62,9 +72,16 @@ impl Importer {
         all(feature = "vaapi", target_os = "linux")
     ));
 
+    /// Whether this build imports some surface into a Metal renderer.
+    const METAL: bool = cfg!(all(feature = "videotoolbox", target_os = "macos"));
+
     /// Whether some surface can be imported into a `backend` context.
     pub(super) const fn accepts(backend: BackendAPI) -> bool {
-        Self::COMPILED && matches!(backend, BackendAPI::OpenGL)
+        match backend {
+            BackendAPI::OpenGL => Self::OPENGL,
+            BackendAPI::Metal => Self::METAL,
+            _ => false,
+        }
     }
 
     /// The renderer a window showing video should ask Freya for so that
@@ -78,7 +95,7 @@ impl Importer {
     /// VA-API decodes on, whose surfaces an EGL context samples in place.
     /// An explicit `FREYA_RENDERER` wins.
     pub(super) fn renderer() -> Option<RendererPreference> {
-        if !(Self::COMPILED && cfg!(target_os = "linux")) {
+        if !(Self::OPENGL && cfg!(target_os = "linux")) {
             return None;
         }
         if std::env::var_os("FREYA_RENDERER").is_some_and(|value| !value.is_empty()) {
@@ -101,7 +118,8 @@ impl Importer {
     #[cfg_attr(
         not(any(
             all(feature = "nvdec", any(target_os = "linux", target_os = "windows")),
-            all(feature = "vaapi", target_os = "linux")
+            all(feature = "vaapi", target_os = "linux"),
+            all(feature = "videotoolbox", target_os = "macos")
         )),
         expect(
             clippy::unused_self,
@@ -119,6 +137,8 @@ impl Importer {
             (SurfaceKind::CudaDevice, BackendAPI::OpenGL) => self.cuda.import(context, frame),
             #[cfg(all(feature = "vaapi", target_os = "linux"))]
             (SurfaceKind::DmaBuf, BackendAPI::OpenGL) => self.dmabuf.import(context, frame),
+            #[cfg(all(feature = "videotoolbox", target_os = "macos"))]
+            (SurfaceKind::CvPixelBuffer, BackendAPI::Metal) => self.metal.import(context, frame),
             (kind, backend) => Err(ImportError::Surface { kind, backend }),
         }
     }

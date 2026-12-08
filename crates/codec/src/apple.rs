@@ -7,6 +7,8 @@
 //! Anything else reads the picture back with
 //! [`ferricast_core::NativeFrame::into_cpu`].
 
+pub mod metal;
+
 use std::any::Any;
 use std::fmt;
 use std::ptr;
