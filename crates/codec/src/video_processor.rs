@@ -466,14 +466,14 @@ mod tests {
         transfer: TransferCharacteristics,
         matrix: MatrixCoefficients,
         range: ColourRange,
-    ) -> Option<ColourDescription> {
-        Some(ColourDescription {
+    ) -> ColourDescription {
+        ColourDescription {
             primaries,
             transfer,
             matrix,
             range,
             chroma_location: None,
-        })
+        }
     }
 
     #[test]
@@ -506,7 +506,7 @@ mod tests {
             MatrixCoefficients::Bt2020Ncl,
             ColourRange::Limited,
         );
-        let conversion = Conversion::of(PixelFormat::P010, hdr10, 2160).unwrap();
+        let conversion = Conversion::of(PixelFormat::P010, Some(hdr10), 2160).unwrap();
         assert_eq!(conversion.target, RgbTarget::Rgb10A2);
         let pairs: Vec<_> = conversion.pairs().collect();
         assert_eq!(
@@ -523,8 +523,8 @@ mod tests {
                 .all(|pair| pair.output == ColourSpace::RgbFullG22P2020)
         );
 
-        let sited = hdr10.map(|colour| colour.with_chroma_location(ChromaLocation::TopLeft));
-        let conversion = Conversion::of(PixelFormat::P010, sited, 2160).unwrap();
+        let sited = hdr10.with_chroma_location(ChromaLocation::TopLeft);
+        let conversion = Conversion::of(PixelFormat::P010, Some(sited), 2160).unwrap();
         assert_eq!(
             conversion.pairs().next().map(|pair| pair.stream),
             Some(ColourSpace::YcbcrStudioG2084TopLeftP2020)
@@ -543,7 +543,7 @@ mod tests {
                 MatrixCoefficients::Bt2020Ncl,
                 ColourRange::Limited,
             );
-            let conversion = Conversion::of(PixelFormat::P010, colour, 2160).unwrap();
+            let conversion = Conversion::of(PixelFormat::P010, Some(colour), 2160).unwrap();
             let pairs: Vec<_> = conversion.pairs().collect();
             assert_eq!(
                 pairs,
@@ -565,7 +565,7 @@ mod tests {
             MatrixCoefficients::Bt2020Ncl,
             ColourRange::Full,
         );
-        let pairs: Vec<_> = Conversion::of(PixelFormat::P010, full, 2160)
+        let pairs: Vec<_> = Conversion::of(PixelFormat::P010, Some(full), 2160)
             .unwrap()
             .pairs()
             .collect();
@@ -600,7 +600,7 @@ mod tests {
             MatrixCoefficients::Bt2020Ncl,
             ColourRange::Limited,
         );
-        let eight = Conversion::of(PixelFormat::Nv12, wide, 1080).unwrap();
+        let eight = Conversion::of(PixelFormat::Nv12, Some(wide), 1080).unwrap();
         assert_eq!(eight.target, RgbTarget::Bgra8);
         assert_eq!(eight.pairs().count(), 2);
     }
@@ -654,13 +654,13 @@ mod tests {
         let mut degradation = Degradation::default();
         assert!(degradation.allows(1));
         assert!(!degradation.failed(Failure::Transient));
-        let waited = (0..).take_while(|_| !degradation.allows(1)).count();
+        let waited = (0..1000).take_while(|_| !degradation.allows(1)).count();
         assert_eq!(waited, FIRST_WAIT as usize);
         degradation.succeeded();
         assert!(degradation.allows(1));
         assert!(!degradation.failed(Failure::Transient));
         // Back to the first wait, not the doubled one.
-        let waited = (0..).take_while(|_| !degradation.allows(1)).count();
+        let waited = (0..1000).take_while(|_| !degradation.allows(1)).count();
         assert_eq!(waited, FIRST_WAIT as usize);
     }
 }
