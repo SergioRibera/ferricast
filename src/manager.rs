@@ -811,10 +811,12 @@ impl StreamManagerBuilder {
     ///
     /// Discovers MS-MICE sinks over mDNS and drives WFD M1-M7 + MPEG2-TS
     /// over RTP against them. On Linux the handler additionally runs
-    /// Wi-Fi Direct discovery via `wpa_supplicant`; on Windows it
-    /// enumerates `CastingDevice`s via WinRT. Runtime blockers
-    /// (no P2P radio, IWD-managed wifi, missing WDI driver) surface
-    /// through [`ProtocolHandler::availability`].
+    /// Wi-Fi Direct discovery via `wpa_supplicant`; on Windows it does
+    /// so through WinRT's `Windows.Devices.WiFiDirect`. macOS has no
+    /// Wi-Fi Direct, which [`ProtocolHandler::availability`] reports;
+    /// a radio that cannot do it (no P2P support, IWD-managed wifi,
+    /// missing WDI driver) leaves the MS-MICE sinks and a warning in
+    /// the log.
     #[must_use]
     pub fn with_miracast(self) -> Self {
         self.register::<ferricast_miracast::MiracastHandler>()
