@@ -396,12 +396,16 @@ impl MiracastSession {
                 step: "M6 SETUP",
                 source,
             })?;
-        let (socket, rtcp) = bind_media_sockets(local_ip, wanted.client_port.rtcp.is_some())
-            .await
-            .map_err(|source| WfdError::Io {
-                step: "binding the RTP socket",
-                source,
-            })?;
+        let (socket, rtcp) = bind_media_sockets(
+            local_ip,
+            wanted.client_port.rtcp.is_some(),
+            config.port_range,
+        )
+        .await
+        .map_err(|source| WfdError::Io {
+            step: "binding the RTP socket",
+            source,
+        })?;
         let io = |source| WfdError::Io {
             step: "M6 SETUP",
             source,
@@ -474,15 +478,29 @@ impl MiracastSession {
 }
 
 /// Binds the RTP socket and, when the sink wants RTCP, the port above
-/// it.
+/// it: both inside `ports` when a range is given, on free ports
+/// otherwise.
 async fn bind_media_sockets(
     local_ip: IpAddr,
     with_rtcp: bool,
+    ports: Option<(u16, u16)>,
 ) -> std::io::Result<(UdpSocket, Option<UdpSocket>)> {
     const ATTEMPTS: usize = 16;
+    // With RTCP the last port of a range is left for it.
+    let candidates: Box<dyn Iterator<Item = u16> + Send> = match ports {
+        Some((first, last)) => Box::new(first..=last.saturating_sub(u16::from(with_rtcp))),
+        None => Box::new(std::iter::repeat_n(0, ATTEMPTS)),
+    };
     let mut last_error = None;
-    for _ in 0..ATTEMPTS {
-        let rtp = UdpSocket::bind(SocketAddr::new(local_ip, 0)).await?;
+    for port in candidates {
+        let rtp = match UdpSocket::bind(SocketAddr::new(local_ip, port)).await {
+            Ok(rtp) => rtp,
+            Err(error) if ports.is_some() => {
+                last_error = Some(error);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         if !with_rtcp {
             return Ok((rtp, None));
         }
@@ -964,6 +982,21 @@ impl MiracastSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn media_sockets_stay_inside_the_port_range() {
+        let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        // A pair the system just handed out is free again once dropped.
+        let (free, _) = bind_media_sockets(local, true, None).await.unwrap();
+        let first = free.local_addr().unwrap().port();
+        drop(free);
+
+        let range = Some((first, first + 1));
+        let (rtp, rtcp) = bind_media_sockets(local, true, range).await.unwrap();
+        assert_eq!(rtp.local_addr().unwrap().port(), first);
+        assert_eq!(rtcp.unwrap().local_addr().unwrap().port(), first + 1);
+        assert!(bind_media_sockets(local, true, range).await.is_err());
+    }
     use ferricast_core::Ipv4Subnet;
 
     const SINK: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 0, 142));
