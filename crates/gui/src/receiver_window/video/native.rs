@@ -7,6 +7,8 @@
 
 #[cfg(all(feature = "nvdec", any(target_os = "linux", target_os = "windows")))]
 mod cuda;
+#[cfg(all(feature = "media-foundation", target_os = "windows"))]
+mod d3d11;
 #[cfg(all(feature = "vaapi", target_os = "linux"))]
 mod dmabuf;
 #[cfg(all(feature = "videotoolbox", target_os = "macos"))]
@@ -38,6 +40,9 @@ pub(super) enum ImportError {
     #[cfg(all(feature = "nvdec", any(target_os = "linux", target_os = "windows")))]
     #[error("CUDA: {0}")]
     Cuda(#[from] ferricast::codec::cuda::nvcodec::Error),
+    #[cfg(all(feature = "media-foundation", target_os = "windows"))]
+    #[error("Direct3D 11: {0}")]
+    Direct3d(#[from] ferricast::CodecError),
     #[cfg(all(feature = "vaapi", target_os = "linux"))]
     #[error("EGL: {0}")]
     Egl(#[from] dmabuf::EglError),
@@ -52,6 +57,8 @@ pub(super) enum ImportError {
 pub(super) struct Importer {
     #[cfg(all(feature = "nvdec", any(target_os = "linux", target_os = "windows")))]
     cuda: cuda::CudaImporter,
+    #[cfg(all(feature = "media-foundation", target_os = "windows"))]
+    d3d11: d3d11::D3d11Importer,
     #[cfg(all(feature = "vaapi", target_os = "linux"))]
     dmabuf: dmabuf::DmaBufImporter,
     #[cfg(all(feature = "videotoolbox", target_os = "macos"))]
@@ -69,6 +76,7 @@ impl Importer {
             feature = "nvdec",
             any(target_os = "linux", target_os = "windows")
         ),
+        all(feature = "media-foundation", target_os = "windows"),
         all(feature = "vaapi", target_os = "linux")
     ));
 
@@ -118,6 +126,7 @@ impl Importer {
     #[cfg_attr(
         not(any(
             all(feature = "nvdec", any(target_os = "linux", target_os = "windows")),
+            all(feature = "media-foundation", target_os = "windows"),
             all(feature = "vaapi", target_os = "linux"),
             all(feature = "videotoolbox", target_os = "macos")
         )),
@@ -135,6 +144,8 @@ impl Importer {
         match (frame.kind(), backend) {
             #[cfg(all(feature = "nvdec", any(target_os = "linux", target_os = "windows")))]
             (SurfaceKind::CudaDevice, BackendAPI::OpenGL) => self.cuda.import(context, frame),
+            #[cfg(all(feature = "media-foundation", target_os = "windows"))]
+            (SurfaceKind::D3d11Texture, BackendAPI::OpenGL) => self.d3d11.import(context, frame),
             #[cfg(all(feature = "vaapi", target_os = "linux"))]
             (SurfaceKind::DmaBuf, BackendAPI::OpenGL) => self.dmabuf.import(context, frame),
             #[cfg(all(feature = "videotoolbox", target_os = "macos"))]

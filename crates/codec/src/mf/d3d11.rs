@@ -55,8 +55,10 @@ use windows::core::Interface;
 use super::{BACKEND, MfResult, Transform};
 
 mod convert;
+mod gl;
 
 pub use self::convert::Converter;
+pub use self::gl::{GlPicture, GlPresenter};
 
 /// Keeps the process's multithreaded apartment alive once a D3D11
 /// object may outlive the worker thread that made it: without it, the

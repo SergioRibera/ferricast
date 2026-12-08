@@ -1,0 +1,626 @@
+//! Direct3D 11 decoder pictures as textures of an OpenGL (WGL) context.
+//!
+//! OpenGL cannot sample a decoder's NV12 texture array, and
+//! `WGL_NV_DX_interop2` shares no YCbCr format. A [`GlPresenter`]
+//! therefore blits each picture, on the decoder's own device, into an RGB
+//! texture of its own (`ID3D11VideoContext::VideoProcessorBlt`: the
+//! YCbCr conversion and the crop to the visible picture in one pass) and
+//! shares that texture with the OpenGL context current on the thread. The
+//! picture never leaves the GPU.
+//!
+//! - A shared texture is either Direct3D's to write or OpenGL's to
+//!   sample (`wglDXLockObjectsNV`). The presenter rotates through
+//!   [`TARGETS`] of them and takes one back only when it comes round
+//!   again, so the pictures a renderer is still drawing stay locked for
+//!   it.
+//! - Every call on the immediate (video) context runs under the device's
+//!   multithread lock, as everywhere in this module.
+//! - The WGL entry points belong to the context the presenter was opened
+//!   under; every method checks that it is the current one.
+
+use std::ffi::c_void;
+
+use ferricast_core::{
+    CodecError, CodecResult, ColourRange, NativeSurface, Operation, PixelFormat, YuvColour,
+    YuvMatrix,
+};
+use windows::Win32::Foundation::RECT;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
+    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+    D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device, ID3D11Texture2D,
+    ID3D11VideoContext, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
+    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::OpenGL::{
+    HGLRC, glDeleteTextures, glGenTextures, wglGetCurrentContext, wglGetProcAddress,
+};
+use windows::core::{Interface, PCSTR, s};
+
+use super::super::{BACKEND, MfResult};
+use super::{ContextLock, D3d11Texture};
+
+/// Shared textures the pictures rotate through: the one on screen, the
+/// one before it (which the renderer may still be drawing) and the one
+/// being written.
+const TARGETS: usize = 3;
+/// Decoder texture slices whose input views are kept; a decoder's pool
+/// holds about as many.
+const INPUT_VIEWS: usize = 32;
+/// `D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT`.
+const OUTPUT_SUPPORT: u32 = 0x2;
+/// `GL_TEXTURE_2D`.
+const TEXTURE_2D: u32 = 0x0DE1;
+/// `WGL_ACCESS_READ_ONLY_NV`: OpenGL only samples the shared textures.
+const ACCESS_READ_ONLY: u32 = 0;
+/// The colour space of the shared textures: full-range RGB.
+static RGB_FULL: D3D11_VIDEO_PROCESSOR_COLOR_SPACE =
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
+
+fn fail(what: impl Into<String>) -> CodecError {
+    CodecError::backend(BACKEND, Operation::Decode, what.into())
+}
+
+/// The video processor's colour space for YCbCr of `colour`; `None` for
+/// BT.2020, which this interface cannot name.
+fn stream_space(colour: YuvColour) -> Option<D3D11_VIDEO_PROCESSOR_COLOR_SPACE> {
+    let bt709 = match colour.matrix {
+        YuvMatrix::Bt601 => false,
+        YuvMatrix::Bt709 => true,
+        YuvMatrix::Bt2020 => return None,
+    };
+    // `Nominal_Range` (bits 4-5): 1 = 16-235, 2 = 0-255.
+    let nominal = if colour.range == ColourRange::Full {
+        2
+    } else {
+        1
+    };
+    Some(D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
+        // `YCbCr_Matrix` is bit 2; `Usage` 0 (playback), `RGB_Range` 0.
+        _bitfield: (u32::from(bt709) << 2) | (nominal << 4),
+    })
+}
+
+/// A `WGL_NV_DX_interop` handle (a device or a registered object).
+type Handle = *mut c_void;
+/// What `wglGetProcAddress` returns.
+type Proc = unsafe extern "system" fn() -> isize;
+/// `wglDXOpenDeviceNV`.
+type OpenDevice = unsafe extern "system" fn(dx_device: *mut c_void) -> Handle;
+/// `wglDXCloseDeviceNV`.
+type CloseDevice = unsafe extern "system" fn(device: Handle) -> i32;
+/// `wglDXRegisterObjectNV`.
+type RegisterObject = unsafe extern "system" fn(
+    device: Handle,
+    dx_object: *mut c_void,
+    name: u32,
+    target: u32,
+    access: u32,
+) -> Handle;
+/// `wglDXUnregisterObjectNV`.
+type UnregisterObject = unsafe extern "system" fn(device: Handle, object: Handle) -> i32;
+/// `wglDXLockObjectsNV` and `wglDXUnlockObjectsNV`.
+type LockObjects =
+    unsafe extern "system" fn(device: Handle, count: i32, objects: *mut Handle) -> i32;
+
+/// A Direct3D device opened for sharing with one OpenGL context, and
+/// that context's `WGL_NV_DX_interop` entry points.
+struct Interop {
+    context: HGLRC,
+    device: Handle,
+    close: CloseDevice,
+    register: RegisterObject,
+    unregister: UnregisterObject,
+    lock: LockObjects,
+    unlock: LockObjects,
+}
+
+impl Interop {
+    /// Opens `device` for sharing with the OpenGL context current on
+    /// this thread.
+    fn open(device: &ID3D11Device) -> CodecResult<Self> {
+        // SAFETY: plain query of the calling thread's state.
+        let context = unsafe { wglGetCurrentContext() };
+        if context.is_invalid() {
+            return Err(fail("no OpenGL context is current on this thread"));
+        }
+        let entry = |name: PCSTR| -> CodecResult<Proc> {
+            // SAFETY: a context is current (checked above) and `name` is
+            // a NUL-terminated literal; the call only looks the name up.
+            unsafe { wglGetProcAddress(name) }
+                .ok_or_else(|| fail("the OpenGL driver has no WGL_NV_DX_interop"))
+        };
+        // SAFETY: each entry point is cast to the signature the
+        // WGL_NV_DX_interop specification gives the name it was looked
+        // up by; function pointers all have one size.
+        let (open, close, register, unregister, lock, unlock) = unsafe {
+            (
+                std::mem::transmute::<Proc, OpenDevice>(entry(s!("wglDXOpenDeviceNV"))?),
+                std::mem::transmute::<Proc, CloseDevice>(entry(s!("wglDXCloseDeviceNV"))?),
+                std::mem::transmute::<Proc, RegisterObject>(entry(s!("wglDXRegisterObjectNV"))?),
+                std::mem::transmute::<Proc, UnregisterObject>(entry(s!(
+                    "wglDXUnregisterObjectNV"
+                ))?),
+                std::mem::transmute::<Proc, LockObjects>(entry(s!("wglDXLockObjectsNV"))?),
+                std::mem::transmute::<Proc, LockObjects>(entry(s!("wglDXUnlockObjectsNV"))?),
+            )
+        };
+        // SAFETY: the context the entry point belongs to is current and
+        // `device` is a live Direct3D 11 device, which the driver
+        // references for as long as the handle is open.
+        let handle = unsafe { open(device.as_raw()) };
+        if handle.is_null() {
+            // Direct3D 11 devices need the extension's second revision,
+            // and a device on the adapter the context renders on.
+            return Err(fail(
+                "wglDXOpenDeviceNV refused the decoder's Direct3D 11 device",
+            ));
+        }
+        Ok(Self {
+            context,
+            device: handle,
+            close,
+            register,
+            unregister,
+            lock,
+            unlock,
+        })
+    }
+
+    /// Whether the context the device was opened under is current.
+    fn is_current(&self) -> bool {
+        // SAFETY: plain query of the calling thread's state.
+        unsafe { wglGetCurrentContext() == self.context }
+    }
+}
+
+impl Drop for Interop {
+    fn drop(&mut self) {
+        if !self.is_current() {
+            // The handle goes with its context.
+            return;
+        }
+        // SAFETY: the handle's context is current and the handle is
+        // open; nothing is registered with it any more (the presenter
+        // releases its targets first).
+        if unsafe { (self.close)(self.device) } == 0 {
+            tracing::debug!("wglDXCloseDeviceNV failed");
+        }
+    }
+}
+
+/// An input view of one decoder texture slice (the texture is held, so
+/// the pointer the view is keyed by cannot be reused while cached).
+struct InputView {
+    texture: ID3D11Texture2D,
+    subresource: u32,
+    view: ID3D11VideoProcessorInputView,
+}
+
+/// One shared RGB texture.
+struct Target {
+    /// Kept alive for the registration.
+    _texture: ID3D11Texture2D,
+    view: ID3D11VideoProcessorOutputView,
+    /// The OpenGL texture name the Direct3D texture is registered as.
+    name: u32,
+    object: Handle,
+    /// Whether OpenGL holds it (`wglDXLockObjectsNV`).
+    locked: bool,
+}
+
+/// A picture as an OpenGL texture: `GL_TEXTURE_2D` name `texture`,
+/// `width`×`height` texels of 8-bit RGBA, the picture's first row at
+/// `t = 0`. OpenGL may sample it until its presenter has shown
+/// [`TARGETS`]` - 1` more pictures or is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlPicture {
+    /// The texture name, in the context the presenter was opened under.
+    pub texture: u32,
+    /// Width in texels.
+    pub width: u32,
+    /// Height in texels.
+    pub height: u32,
+}
+
+/// Shows the pictures of one Direct3D 11 device, all of one size, as
+/// textures of one OpenGL context. Lives on that context's thread.
+#[allow(
+    missing_debug_implementations,
+    reason = "holds COM interfaces, which have no useful Debug"
+)]
+pub struct GlPresenter {
+    targets: Vec<Target>,
+    next: usize,
+    views: Vec<InputView>,
+    /// Declared after `targets`, whose registrations `Drop` releases
+    /// before this closes the device.
+    interop: Interop,
+    device: ID3D11Device,
+    video: ID3D11VideoDevice,
+    enumerator: ID3D11VideoProcessorEnumerator,
+    processor: ID3D11VideoProcessor,
+    width: u32,
+    height: u32,
+}
+
+impl GlPresenter {
+    /// A presenter of pictures like `source` (its device, its visible
+    /// size) in the OpenGL context current on this thread.
+    ///
+    /// # Errors
+    /// No context is current, its driver lacks `WGL_NV_DX_interop2` or
+    /// refuses `source`'s device (another adapter's, typically), or the
+    /// device has no video processor that writes BGRA.
+    pub fn new(source: &D3d11Texture) -> CodecResult<Self> {
+        let op = Operation::Decode;
+        let device = source.device(op)?;
+        let visible = source.visible();
+        let video = device
+            .cast::<ID3D11VideoDevice>()
+            .mf(op, "QueryInterface(ID3D11VideoDevice)")?;
+        let rate = DXGI_RATIONAL {
+            Numerator: 60,
+            Denominator: 1,
+        };
+        let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+            InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            InputFrameRate: rate,
+            InputWidth: visible.width,
+            InputHeight: visible.height,
+            OutputFrameRate: rate,
+            OutputWidth: visible.width,
+            OutputHeight: visible.height,
+            Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+        };
+        // SAFETY: a valid content description; plain COM call.
+        let enumerator = unsafe { video.CreateVideoProcessorEnumerator(&raw const content) }
+            .mf(op, "ID3D11VideoDevice::CreateVideoProcessorEnumerator")?;
+        // SAFETY: plain COM call on the live enumerator.
+        let support = unsafe { enumerator.CheckVideoProcessorFormat(DXGI_FORMAT_B8G8R8A8_UNORM) }
+            .mf(
+            op,
+            "ID3D11VideoProcessorEnumerator::CheckVideoProcessorFormat",
+        )?;
+        if support & OUTPUT_SUPPORT == 0 {
+            return Err(fail(
+                "the Direct3D 11 video processor cannot write BGRA here",
+            ));
+        }
+        // SAFETY: plain COM call; rate conversion 0 is always valid.
+        let processor = unsafe { video.CreateVideoProcessor(&enumerator, 0) }
+            .mf(op, "ID3D11VideoDevice::CreateVideoProcessor")?;
+        let interop = Interop::open(&device)?;
+        Ok(Self {
+            targets: Vec::new(),
+            next: 0,
+            views: Vec::new(),
+            interop,
+            device,
+            video,
+            enumerator,
+            processor,
+            width: visible.width,
+            height: visible.height,
+        })
+    }
+
+    /// Whether this presenter shows `source`: its device, its visible
+    /// size, and the presenter's OpenGL context is the current one.
+    #[must_use]
+    pub fn fits(&self, source: &D3d11Texture) -> bool {
+        let visible = source.visible();
+        (visible.width, visible.height) == (self.width, self.height)
+            && self.interop.is_current()
+            && source
+                .device(Operation::Decode)
+                .is_ok_and(|device| device == self.device)
+    }
+
+    /// `source`'s visible picture, converted from YCbCr of `colour`, in
+    /// the next shared texture, which OpenGL may sample from then on.
+    ///
+    /// # Errors
+    /// A picture this presenter does not show (see [`Self::fits`]), one
+    /// that is not 8-bit BT.601 / BT.709 NV12, or a failed view, blit or
+    /// lock.
+    pub fn present(&mut self, source: &D3d11Texture, colour: YuvColour) -> CodecResult<GlPicture> {
+        let op = Operation::Decode;
+        if !self.fits(source) {
+            return Err(fail(
+                "the presenter was opened for another device, size or OpenGL context",
+            ));
+        }
+        let space = stream_space(colour)
+            .filter(|_| source.format() == PixelFormat::Nv12)
+            .ok_or_else(|| fail("only 8-bit BT.601 / BT.709 NV12 pictures are presented"))?;
+        let input = self.input_view(source)?;
+        let index = self.target()?;
+        self.release(index)?;
+        let output = &self.targets[index];
+
+        let visible = source.visible();
+        let edge = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
+        let source_rect = RECT {
+            left: edge(visible.x),
+            top: edge(visible.y),
+            right: edge(visible.x + visible.width),
+            bottom: edge(visible.y + visible.height),
+        };
+        let full = RECT {
+            left: 0,
+            top: 0,
+            right: edge(self.width),
+            bottom: edge(self.height),
+        };
+        let lock = ContextLock::enter(&self.device).mf(op, "ID3D11Multithread::Enter")?;
+        let video_context = lock
+            .context
+            .cast::<ID3D11VideoContext>()
+            .mf(op, "QueryInterface(ID3D11VideoContext)")?;
+        let stream = D3D11_VIDEO_PROCESSOR_STREAM {
+            Enable: true.into(),
+            pInputSurface: std::mem::ManuallyDrop::new(Some(input)),
+            ..D3D11_VIDEO_PROCESSOR_STREAM::default()
+        };
+        let streams = [stream];
+        // SAFETY: every object is of this device and alive; the immediate
+        // context is used under its multithread lock (`lock`); the rects
+        // and colour spaces outlive the calls; OpenGL does not hold the
+        // output texture (`release` above).
+        let blitted = unsafe {
+            video_context.VideoProcessorSetStreamFrameFormat(
+                &self.processor,
+                0,
+                D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            );
+            // The picture as decoded: no driver "enhancement".
+            video_context.VideoProcessorSetStreamAutoProcessingMode(&self.processor, 0, false);
+            video_context.VideoProcessorSetStreamColorSpace(&self.processor, 0, &raw const space);
+            video_context.VideoProcessorSetOutputColorSpace(&self.processor, &raw const RGB_FULL);
+            video_context.VideoProcessorSetStreamSourceRect(
+                &self.processor,
+                0,
+                true,
+                Some(&raw const source_rect),
+            );
+            video_context.VideoProcessorSetStreamDestRect(
+                &self.processor,
+                0,
+                true,
+                Some(&raw const full),
+            );
+            video_context.VideoProcessorSetOutputTargetRect(
+                &self.processor,
+                true,
+                Some(&raw const full),
+            );
+            video_context.VideoProcessorBlt(&self.processor, &output.view, 0, &streams)
+        };
+        // The stream holds a reference to the input view.
+        let [stream] = streams;
+        drop(std::mem::ManuallyDrop::into_inner(stream.pInputSurface));
+        drop(lock);
+        blitted.mf(op, "ID3D11VideoContext::VideoProcessorBlt")?;
+
+        let target = &mut self.targets[index];
+        let mut object = target.object;
+        // SAFETY: the interop context is current (`fits`); `object` is a
+        // live registration of its device, not locked; the driver orders
+        // OpenGL's sampling after the blit queued above.
+        if unsafe { (self.interop.lock)(self.interop.device, 1, &raw mut object) } == 0 {
+            return Err(fail("wglDXLockObjectsNV failed"));
+        }
+        target.locked = true;
+        Ok(GlPicture {
+            texture: target.name,
+            width: self.width,
+            height: self.height,
+        })
+    }
+
+    /// The input view of `source`'s texture slice, cached.
+    fn input_view(&mut self, source: &D3d11Texture) -> CodecResult<ID3D11VideoProcessorInputView> {
+        let texture = source.texture();
+        let subresource = source.subresource();
+        if let Some(index) = self
+            .views
+            .iter()
+            .position(|cached| cached.texture == *texture && cached.subresource == subresource)
+        {
+            let cached = self.views.remove(index);
+            let view = cached.view.clone();
+            self.views.push(cached);
+            return Ok(view);
+        }
+        let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            FourCC: 0,
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_VPIV {
+                    MipSlice: 0,
+                    ArraySlice: subresource,
+                },
+            },
+        };
+        let mut view = None;
+        // SAFETY: a live texture and enumerator of this device; valid
+        // description and out-pointer.
+        unsafe {
+            self.video.CreateVideoProcessorInputView(
+                texture,
+                &self.enumerator,
+                &raw const desc,
+                Some(&raw mut view),
+            )
+        }
+        .mf(
+            Operation::Decode,
+            "ID3D11VideoDevice::CreateVideoProcessorInputView",
+        )?;
+        let view = view.ok_or_else(|| fail("CreateVideoProcessorInputView returned no view"))?;
+        if self.views.len() >= INPUT_VIEWS {
+            self.views.remove(0);
+        }
+        self.views.push(InputView {
+            texture: texture.clone(),
+            subresource,
+            view: view.clone(),
+        });
+        Ok(view)
+    }
+
+    /// The index of the next shared texture, made on first need.
+    fn target(&mut self) -> CodecResult<usize> {
+        if self.targets.len() < TARGETS {
+            let target = self.new_target()?;
+            self.targets.push(target);
+            return Ok(self.targets.len() - 1);
+        }
+        let index = self.next % TARGETS;
+        self.next = self.next.wrapping_add(1);
+        Ok(index)
+    }
+
+    /// A BGRA texture of the picture's size, a render target for the
+    /// video processor, registered with OpenGL under a new texture name.
+    fn new_target(&self) -> CodecResult<Target> {
+        let op = Operation::Decode;
+        let bind = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: self.width,
+            Height: self.height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: u32::try_from(bind).unwrap_or(0),
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut texture = None;
+        // SAFETY: valid description and out-pointer.
+        unsafe {
+            self.device
+                .CreateTexture2D(&raw const desc, None, Some(&raw mut texture))
+        }
+        .mf(op, "ID3D11Device::CreateTexture2D")?;
+        let texture = texture.ok_or_else(|| fail("CreateTexture2D returned no texture"))?;
+        let view_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+            },
+        };
+        let mut view = None;
+        // SAFETY: a live texture and enumerator of this device; valid
+        // description and out-pointer.
+        unsafe {
+            self.video.CreateVideoProcessorOutputView(
+                &texture,
+                &self.enumerator,
+                &raw const view_desc,
+                Some(&raw mut view),
+            )
+        }
+        .mf(op, "ID3D11VideoDevice::CreateVideoProcessorOutputView")?;
+        let view = view.ok_or_else(|| fail("CreateVideoProcessorOutputView returned no view"))?;
+
+        let mut name = 0;
+        // SAFETY: the interop context is current (the caller checked
+        // `fits`); `name` is storage for the one name asked for.
+        unsafe { glGenTextures(1, &raw mut name) };
+        // SAFETY: as above; `texture` is a live texture of the device
+        // the handle was opened on and `name` a fresh texture name. The
+        // driver references the texture until it is unregistered.
+        let object = unsafe {
+            (self.interop.register)(
+                self.interop.device,
+                texture.as_raw(),
+                name,
+                TEXTURE_2D,
+                ACCESS_READ_ONLY,
+            )
+        };
+        if object.is_null() {
+            // SAFETY: as above; `name` was made just before.
+            unsafe { glDeleteTextures(1, &raw const name) };
+            return Err(fail("wglDXRegisterObjectNV refused the picture texture"));
+        }
+        Ok(Target {
+            _texture: texture,
+            view,
+            name,
+            object,
+            locked: false,
+        })
+    }
+
+    /// Takes target `index` back from OpenGL, for Direct3D to write.
+    fn release(&mut self, index: usize) -> CodecResult<()> {
+        let target = &mut self.targets[index];
+        if !target.locked {
+            return Ok(());
+        }
+        let mut object = target.object;
+        // SAFETY: the interop context is current (the caller checked
+        // `fits`); `object` is a live registration of its device, locked
+        // by `present`.
+        if unsafe { (self.interop.unlock)(self.interop.device, 1, &raw mut object) } == 0 {
+            return Err(fail("wglDXUnlockObjectsNV failed"));
+        }
+        target.locked = false;
+        Ok(())
+    }
+}
+
+impl Drop for GlPresenter {
+    fn drop(&mut self) {
+        if !self.interop.is_current() {
+            // Registrations and texture names go with their context.
+            return;
+        }
+        for index in 0..self.targets.len() {
+            if let Err(error) = self.release(index) {
+                tracing::debug!(%error, "a shared picture texture stayed locked");
+            }
+        }
+        for target in self.targets.drain(..) {
+            // SAFETY: the interop context is current; `object` is a live
+            // registration of its device and `name` the texture name it
+            // was registered under, made by `new_target`.
+            unsafe {
+                if (self.interop.unregister)(self.interop.device, target.object) == 0 {
+                    tracing::debug!("wglDXUnregisterObjectNV failed");
+                }
+                glDeleteTextures(1, &raw const target.name);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_colour_spaces_name_the_matrix_and_the_range() {
+        let space = |matrix, range| stream_space(YuvColour { matrix, range });
+        let limited709 = space(YuvMatrix::Bt709, ColourRange::Limited).unwrap();
+        assert_eq!(limited709._bitfield, 0b01_0100);
+        let full601 = space(YuvMatrix::Bt601, ColourRange::Full).unwrap();
+        assert_eq!(full601._bitfield, 0b10_0000);
+        assert!(space(YuvMatrix::Bt2020, ColourRange::Limited).is_none());
+    }
+}
