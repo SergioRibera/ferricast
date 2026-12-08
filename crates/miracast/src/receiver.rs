@@ -115,6 +115,8 @@ pub struct MiracastReceiver {
     pub pairing: crate::transport::p2p::PairingMode,
     #[cfg(target_os = "linux")]
     pub station: crate::transport::linux_p2p::StationLink,
+    /// The UDP ports, first and last, the stream may be received on.
+    pub media_ports: Option<(u16, u16)>,
     rendezvous: Rendezvous,
 }
 
@@ -129,6 +131,7 @@ impl MiracastReceiver {
             pairing: crate::transport::p2p::PairingMode::PushButton,
             #[cfg(target_os = "linux")]
             station: crate::transport::linux_p2p::StationLink::Keep,
+            media_ports: None,
             rendezvous: Rendezvous::default(),
         }
     }
@@ -139,6 +142,15 @@ impl MiracastReceiver {
     #[must_use]
     pub fn with_bind_port(mut self, port: u16) -> Self {
         self.bind_port = port;
+        self
+    }
+
+    /// Receives the stream on a UDP port from `first` to `last`, so a
+    /// firewall can let that range in. RTCP takes the port above the
+    /// stream's, so the range should hold two. Any free port otherwise.
+    #[must_use]
+    pub const fn with_media_ports(mut self, first: u16, last: u16) -> Self {
+        self.media_ports = Some((first, last));
         self
     }
 
@@ -207,6 +219,7 @@ impl ReceiverProtocol for MiracastReceiver {
     fn create_control(&self) -> Result<Self::Control> {
         Ok(MiracastReceiverControl::new(
             self.bind_port,
+            self.media_ports,
             self.rendezvous.clone(),
         ))
     }

@@ -35,17 +35,21 @@ pub struct Cli {
     pub background: bool,
 
     /// First port in the range that protocol servers (HLS, Cast
-    /// Streaming, `AirPlay` streams) may bind to. Must be paired with
-    /// --port-max. When omitted the OS assigns an ephemeral port. Use
-    /// with --port-max to open a fixed range in your firewall (NixOS:
-    /// `networking.firewall.allowedTCPPortRanges`, ufw, iptables, the
-    /// Windows firewall, …). Also accepted after `cast`.
-    #[arg(long, global = true, requires = "port_max")]
+    /// Streaming, `AirPlay` streams, the Miracast stream received) may
+    /// bind to. Must be paired with --port-max. When omitted the OS
+    /// assigns an ephemeral port. Use with --port-max to open a fixed
+    /// range, TCP and UDP, in your firewall (NixOS: the flake's module
+    /// does it, or `networking.firewall.allowedTCPPortRanges`; ufw,
+    /// iptables, the Windows firewall, …). The `FERRICAST_PORT_MIN`
+    /// environment variable sets the same when this is omitted. Also
+    /// accepted after `cast`.
+    #[arg(long, global = true, requires = "port_max", env = "FERRICAST_PORT_MIN")]
     pub port_min: Option<u16>,
 
     /// Last port (inclusive) in the range. Must be paired with
-    /// --port-min and must be ≥ --port-min.
-    #[arg(long, global = true, requires = "port_min")]
+    /// --port-min and must be ≥ --port-min. `FERRICAST_PORT_MAX` in the
+    /// environment sets the same when this is omitted.
+    #[arg(long, global = true, requires = "port_min", env = "FERRICAST_PORT_MAX")]
     pub port_max: Option<u16>,
 
     /// Name this machine shows in `AirPlay` menus.

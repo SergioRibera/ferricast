@@ -627,14 +627,29 @@ fn starts_decoding(access_unit: &[u8]) -> bool {
         .any(|window| window[..3] == [0, 0, 1] && matches!(window[3] & 0x1F, 5 | 7))
 }
 
-fn bind_rtp_socket() -> std::io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    if let Err(error) = socket.set_recv_buffer_size(RTP_RECEIVE_BUFFER) {
-        tracing::debug!(%error, "miracast sink: RTP receive buffer left at its default");
+/// Binds the socket the stream arrives on: the first free port of
+/// `ports`, or any free one without a range.
+fn bind_rtp_socket(ports: Option<(u16, u16)>) -> std::io::Result<UdpSocket> {
+    let bind = |port: u16| {
+        let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+        if let Err(error) = socket.set_recv_buffer_size(RTP_RECEIVE_BUFFER) {
+            tracing::debug!(%error, "miracast sink: RTP receive buffer left at its default");
+        }
+        socket.set_nonblocking(true)?;
+        socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
+        UdpSocket::from_std(socket.into())
+    };
+    let Some((first, last)) = ports else {
+        return bind(0);
+    };
+    let mut refusal = None;
+    for port in first..=last {
+        match bind(port) {
+            Ok(socket) => return Ok(socket),
+            Err(error) => refusal = Some(error),
+        }
     }
-    socket.set_nonblocking(true)?;
-    socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into())?;
-    UdpSocket::from_std(socket.into())
+    Err(refusal.unwrap_or_else(|| std::io::ErrorKind::AddrInUse.into()))
 }
 
 /// Forwards the source's `STOP_PROJECTION` from the signalling
@@ -808,6 +823,7 @@ impl Session {
     async fn start(
         arrival: Arrival,
         rendezvous: &Rendezvous,
+        media_ports: Option<(u16, u16)>,
     ) -> std::result::Result<Self, WfdError> {
         let stream = arrival.connect().await?;
         let mut rtsp = RtspFramed::new(stream).map_err(|source| WfdError::Rtsp {
@@ -819,7 +835,7 @@ impl Session {
             source,
         };
         // Bound before the setup: the source learns the port in M3.
-        let socket = bind_rtp_socket().map_err(io)?;
+        let socket = bind_rtp_socket(media_ports).map_err(io)?;
         let rtp_port = socket.local_addr().map_err(io)?.port();
         let mut feedback = Feedback::above(rtp_port).await;
         let mut params = Negotiation::new(rtp_port);
@@ -884,6 +900,7 @@ impl Session {
 /// session.
 pub struct MiracastReceiverControl {
     signalling_port: u16,
+    media_ports: Option<(u16, u16)>,
     rendezvous: Rendezvous,
     /// Where LAN sources signal. Held only while waiting for one, so
     /// the control session waiting for the next source can bind it.
@@ -892,9 +909,14 @@ pub struct MiracastReceiverControl {
 }
 
 impl MiracastReceiverControl {
-    pub(crate) const fn new(signalling_port: u16, rendezvous: Rendezvous) -> Self {
+    pub(crate) const fn new(
+        signalling_port: u16,
+        media_ports: Option<(u16, u16)>,
+        rendezvous: Rendezvous,
+    ) -> Self {
         Self {
             signalling_port,
+            media_ports,
             rendezvous,
             listener: None,
             session: None,
@@ -954,7 +976,7 @@ impl ControlSession for MiracastReceiverControl {
             name: arrival.name.clone(),
         };
         let rtsp = arrival.rtsp;
-        let session = Session::start(arrival, &self.rendezvous).await;
+        let session = Session::start(arrival, &self.rendezvous, self.media_ports).await;
         if session.is_err() {
             self.rendezvous.depart(rtsp);
         }
@@ -1017,5 +1039,21 @@ impl Drop for MiracastReceiverControl {
         if let Some(session) = &self.session {
             session.link.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bind_rtp_socket;
+
+    #[tokio::test]
+    async fn the_stream_socket_stays_inside_its_port_range() {
+        let free = bind_rtp_socket(None).unwrap();
+        let port = free.local_addr().unwrap().port();
+        assert!(bind_rtp_socket(Some((port, port))).is_err());
+
+        drop(free);
+        let ranged = bind_rtp_socket(Some((port, port))).unwrap();
+        assert_eq!(ranged.local_addr().unwrap().port(), port);
     }
 }

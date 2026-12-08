@@ -166,6 +166,10 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
         } else {
             miracast_sink
         };
+        let miracast_sink = match args.port_range()? {
+            Some((min, max)) => miracast_sink.with_media_ports(min, max),
+            None => miracast_sink,
+        };
         manager_builder.with_miracast_receiver(miracast_sink)
     };
     #[cfg(feature = "airplay")]
