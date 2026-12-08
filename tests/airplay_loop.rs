@@ -397,7 +397,16 @@ impl Loop {
     }
 }
 
+/// The loops run one at a time: each encodes, decodes and paces a stream
+/// in real time, and three at once starve one another on a machine with
+/// few cores, where frames then arrive too late to count.
+async fn one_at_a_time() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOOP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    LOOP.lock().await
+}
+
 async fn mirror_loop(pin: bool) {
+    let _alone = one_at_a_time().await;
     init_tracing();
     let log = Arc::new(Mutex::new(SinkLog::default()));
     let log_factory = log.clone();
@@ -575,6 +584,7 @@ fn median(mut values: Vec<Duration>) -> Duration {
 /// does).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mirroring_stays_at_the_live_edge() {
+    let _alone = one_at_a_time().await;
     init_tracing();
     let log = Arc::new(Mutex::new(LatencyLog::default()));
     let log_factory = log.clone();
