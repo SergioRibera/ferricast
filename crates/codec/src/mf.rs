@@ -64,7 +64,9 @@ use windows::core::{GUID, Interface, PWSTR};
 
 mod d3d11;
 
-pub use d3d11::{ConvertError, Converter, D3d11Texture, Device, GlPicture, GlPresenter, Rect};
+pub use d3d11::{
+    ConvertError, Converter, D3d11Texture, Device, GlPicture, GlPresenter, Rect, RendererAdapter,
+};
 
 /// How long an asynchronous MFT may go without sending an event the
 /// session waits for before the call fails.

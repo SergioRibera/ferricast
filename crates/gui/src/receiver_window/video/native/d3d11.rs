@@ -13,7 +13,7 @@
 //! is tagged with the same colour space and brought to sRGB the same way
 //! ([`managed_colour_space`]).
 
-use ferricast::codec::mf::{D3d11Texture, GlPicture, GlPresenter};
+use ferricast::codec::mf::{D3d11Texture, GlPicture, GlPresenter, RendererAdapter};
 use ferricast::codec::video_processor::{Conversion, RgbTarget};
 use ferricast::{NativeFrame, SurfaceKind};
 use skia_safe::gpu::{
@@ -47,6 +47,15 @@ struct Shared {
 }
 
 impl D3d11Importer {
+    /// Tells the decoders which adapter the OpenGL context current on
+    /// this thread renders on, so that those opened from now on decode
+    /// where their pictures can be shared with it.
+    pub(super) fn note_renderer() {
+        if let Some(adapter) = RendererAdapter::learn() {
+            tracing::debug!(%adapter, "receiver window: the OpenGL renderer's adapter");
+        }
+    }
+
     /// `frame`'s picture as an image of `context`, converted on the GPU.
     pub(super) fn import(
         &mut self,

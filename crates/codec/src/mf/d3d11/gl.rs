@@ -24,12 +24,18 @@
 //! - Every call on the immediate (video) context runs under the device's
 //!   multithread lock, as everywhere in this module.
 //! - The WGL entry points belong to the context the presenter was opened
-//!   under; every method checks that it is the current one.
+//!   under; every method checks that it is the current one. A presenter
+//!   dropped while another context is current leaves its registrations
+//!   to die with their context: they cannot be released from elsewhere.
+//! - A device is only shared with a context that renders on the same
+//!   adapter. The decoders cannot ask a window which adapter that is,
+//!   so the window's thread says ([`RendererAdapter`]).
 
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
+use std::sync::{Mutex, PoisonError};
 
 use ferricast_core::{
-    CodecError, CodecResult, ColourRange, NativeSurface, Operation, PixelFormat, YuvColour,
+    CodecError, CodecResult, ColourRange, Luid, NativeSurface, Operation, PixelFormat, YuvColour,
     YuvMatrix,
 };
 use windows::Win32::Foundation::RECT;
@@ -57,12 +63,13 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::OpenGL::{
-    HGLRC, glDeleteTextures, glGenTextures, wglGetCurrentContext, wglGetProcAddress,
+    HGLRC, glDeleteTextures, glGenTextures, glGetIntegerv, glGetString, wglGetCurrentContext,
+    wglGetProcAddress,
 };
 use windows::core::{BOOL, Interface, PCSTR, s};
 
 use super::super::{BACKEND, MfResult};
-use super::{ContextLock, D3d11Texture};
+use super::{ContextLock, D3d11Texture, adapter_of};
 use crate::video_processor::{ColourSpace, Conversion, RgbTarget, SpacePair, Spaces};
 
 // `ColourSpace`'s discriminants are handed to Direct3D as they are.
@@ -98,6 +105,14 @@ const OUTPUT_SUPPORT: u32 = 0x2;
 const TEXTURE_2D: u32 = 0x0DE1;
 /// `WGL_ACCESS_READ_ONLY_NV`: OpenGL only samples the shared textures.
 const ACCESS_READ_ONLY: u32 = 0;
+/// `GL_EXTENSIONS`.
+const EXTENSIONS: u32 = 0x1F03;
+/// `GL_NUM_EXTENSIONS`.
+const NUM_EXTENSIONS: u32 = 0x821D;
+/// `GL_DEVICE_LUID_EXT`.
+const DEVICE_LUID: u32 = 0x9599;
+/// The extensions either of which defines [`DEVICE_LUID`].
+const LUID_EXTENSIONS: [&[u8]; 2] = [b"GL_EXT_memory_object_win32", b"GL_EXT_semaphore_win32"];
 /// The colour space of the shared textures: full-range RGB.
 static RGB_FULL: D3D11_VIDEO_PROCESSOR_COLOR_SPACE =
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
@@ -170,6 +185,97 @@ type UnregisterObject = unsafe extern "system" fn(device: Handle, object: Handle
 type LockObjects =
     unsafe extern "system" fn(device: Handle, count: i32, objects: *mut Handle) -> i32;
 
+/// `glGetStringi`.
+type GetStringI = unsafe extern "system" fn(name: u32, index: u32) -> *const u8;
+/// `glGetUnsignedBytevEXT`.
+type GetUnsignedByteV = unsafe extern "system" fn(pname: u32, data: *mut u8);
+
+/// The adapter the last OpenGL context asked renders on.
+static RENDERER: Mutex<Option<Luid>> = Mutex::new(None);
+
+/// The adapter the windows' OpenGL renderer draws on, for the decoders.
+///
+/// A decoder's pictures reach an OpenGL context without a copy only
+/// when both are on one adapter, and a decoder opens knowing nothing of
+/// the window that will show its pictures. The window's thread therefore
+/// says which adapter its context is on ([`Self::learn`]), and a decoder
+/// whose configuration leaves the GPU open decodes there
+/// ([`Self::known`]). A decoder opened before any window drew does not
+/// know yet: its pictures are read back when the adapters differ.
+#[derive(Debug, Clone, Copy)]
+pub struct RendererAdapter;
+
+impl RendererAdapter {
+    /// Asks the OpenGL context current on this thread which adapter it
+    /// renders on, and remembers the answer for [`Self::known`]. `None`,
+    /// and nothing remembered, without a context or when its driver does
+    /// not say (`GL_EXT_memory_object_win32`).
+    pub fn learn() -> Option<Luid> {
+        let adapter = Self::of_current_context()?;
+        *RENDERER.lock().unwrap_or_else(PoisonError::into_inner) = Some(adapter);
+        Some(adapter)
+    }
+
+    /// The adapter last learnt.
+    #[must_use]
+    pub fn known() -> Option<Luid> {
+        *RENDERER.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn of_current_context() -> Option<Luid> {
+        // SAFETY: plain query of the calling thread's state.
+        if unsafe { wglGetCurrentContext() }.is_invalid() || !Self::context_names_adapters() {
+            return None;
+        }
+        // SAFETY: a context is current (checked above) and the name is a
+        // NUL-terminated literal; the call only looks the name up.
+        let query = unsafe { wglGetProcAddress(s!("glGetUnsignedBytevEXT")) }?;
+        // SAFETY: the entry point is cast to the signature
+        // EXT_external_objects gives the name it was looked up by;
+        // function pointers all have one size.
+        let query = unsafe { std::mem::transmute::<Proc, GetUnsignedByteV>(query) };
+        let mut bytes = [0_u8; 8];
+        // SAFETY: the context advertises an extension that defines the
+        // name asked for, which fills `LUID_SIZE_EXT` (8) bytes.
+        unsafe { query(DEVICE_LUID, bytes.as_mut_ptr()) };
+        // A driver that left the bytes alone gave no answer.
+        (bytes != [0; 8]).then(|| Luid::from_le_bytes(bytes))
+    }
+
+    /// Whether the current context advertises an extension that defines
+    /// [`DEVICE_LUID`].
+    fn context_names_adapters() -> bool {
+        let wanted = |name: &[u8]| LUID_EXTENSIONS.contains(&name);
+        // SAFETY: a context is current (the caller checked) and the name
+        // is a NUL-terminated literal; the call only looks the name up.
+        if let Some(indexed) = unsafe { wglGetProcAddress(s!("glGetStringi")) } {
+            // SAFETY: the entry point is cast to the signature OpenGL 3.0
+            // gives the name; function pointers all have one size.
+            let indexed = unsafe { std::mem::transmute::<Proc, GetStringI>(indexed) };
+            let mut count = 0;
+            // SAFETY: `count` is storage for the one integer asked for.
+            unsafe { glGetIntegerv(NUM_EXTENSIONS, &raw mut count) };
+            (0..u32::try_from(count).unwrap_or(0)).any(|index| {
+                // SAFETY: `index` is below the count the context gave.
+                let name = unsafe { indexed(EXTENSIONS, index) };
+                // SAFETY: a non-null result is a NUL-terminated string
+                // the context owns and never frees while it lives.
+                !name.is_null() && wanted(unsafe { CStr::from_ptr(name.cast()) }.to_bytes())
+            })
+        } else {
+            // A context older than OpenGL 3.0 lists them in one string.
+            // SAFETY: plain query of the current context.
+            let names = unsafe { glGetString(EXTENSIONS) };
+            // SAFETY: as for the indexed names above.
+            !names.is_null()
+                && unsafe { CStr::from_ptr(names.cast_const().cast()) }
+                    .to_bytes()
+                    .split(|byte| *byte == b' ')
+                    .any(wanted)
+        }
+    }
+}
+
 /// A Direct3D device opened for sharing with one OpenGL context, and
 /// that context's `WGL_NV_DX_interop` entry points.
 struct Interop {
@@ -219,9 +325,13 @@ impl Interop {
         if handle.is_null() {
             // Direct3D 11 devices need the extension's second revision,
             // and a device on the adapter the context renders on.
-            return Err(fail(
-                "wglDXOpenDeviceNV refused the decoder's Direct3D 11 device",
-            ));
+            return Err(match (adapter_of(device), RendererAdapter::learn()) {
+                (Some(decoder), Some(renderer)) if decoder != renderer => fail(format!(
+                    "the decoder's Direct3D 11 device is on adapter {decoder} and the OpenGL \
+                     context on {renderer}: wglDXOpenDeviceNV shares nothing across adapters"
+                )),
+                _ => fail("wglDXOpenDeviceNV refused the decoder's Direct3D 11 device"),
+            });
         }
         Ok(Self {
             context,

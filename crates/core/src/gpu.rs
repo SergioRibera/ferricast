@@ -162,6 +162,14 @@ impl Luid {
         Self(((high.cast_unsigned() as u64) << 32) | low as u64)
     }
 
+    /// From the eight bytes of a Win32 `LUID` as it lies in memory
+    /// (`LowPart` first, each half little-endian): what OpenGL's
+    /// `GL_DEVICE_LUID_EXT` query fills in.
+    #[must_use]
+    pub const fn from_le_bytes(bytes: [u8; 8]) -> Self {
+        Self(u64::from_le_bytes(bytes))
+    }
+
     /// The `LowPart` of the Win32 `LUID`.
     #[must_use]
     pub const fn low(self) -> u32 {
@@ -1342,6 +1350,7 @@ mod tests {
     fn luids_parse_print_and_name_adapters() {
         let luid = Luid::from_parts(0xd2f1, 1);
         assert_eq!((luid.low(), luid.high()), (0xd2f1, 1));
+        assert_eq!(Luid::from_le_bytes([0xf1, 0xd2, 0, 0, 1, 0, 0, 0]), luid);
         assert_eq!(luid.to_string(), "luid:000000010000d2f1");
         assert_eq!("LUID:10000D2F1".parse::<Luid>().unwrap(), luid);
         assert!("luid:".parse::<Luid>().is_err());

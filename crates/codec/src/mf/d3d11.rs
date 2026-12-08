@@ -58,7 +58,7 @@ mod convert;
 mod gl;
 
 pub use self::convert::{ConvertError, Converter};
-pub use self::gl::{GlPicture, GlPresenter};
+pub use self::gl::{GlPicture, GlPresenter, RendererAdapter};
 
 /// Keeps the process's multithreaded apartment alive once a D3D11
 /// object may outlive the worker thread that made it: without it, the

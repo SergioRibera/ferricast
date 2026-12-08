@@ -118,6 +118,19 @@ impl Importer {
         (nvidia || vaapi).then_some(RendererPreference::OpenGl)
     }
 
+    /// Tells the decoders what they can use of the `backend` renderer
+    /// whose context is current on this thread: on Windows, the adapter
+    /// an OpenGL one draws on, the only one whose Direct3D pictures it
+    /// samples.
+    pub(super) fn note_renderer(backend: BackendAPI) {
+        #[cfg(all(feature = "media-foundation", target_os = "windows"))]
+        if backend == BackendAPI::OpenGL {
+            d3d11::D3d11Importer::note_renderer();
+        }
+        #[cfg(not(all(feature = "media-foundation", target_os = "windows")))]
+        let _ = backend;
+    }
+
     /// `frame` as an image of `context`, sampling the decoder's surface.
     ///
     /// # Errors
