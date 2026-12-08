@@ -137,14 +137,50 @@ struct MfVideoDecoder {
 impl MfVideoDecoder {
     /// A session for `config`; a hardware search is narrowed to the
     /// adapter the GPU preference ranks first, and decodes on a D3D11
-    /// device of that adapter.
+    /// device of that adapter. The adapter the window's renderer draws
+    /// on is tried before it when the pictures are wanted as textures
+    /// and the preference names no GPU: only there do they reach the
+    /// window without a copy.
     fn open(search: Search, config: &DecoderConfig) -> CodecResult<Self> {
-        let adapter = match search.kind {
+        let ranked = match search.kind {
             Kind::Hardware => config
                 .gpu_for(BACKEND, GpuAffinity::Any)?
                 .and_then(|gpu| gpu.luid),
             Kind::Software => None,
         };
+        if let Some(renderer) = Self::renderer_adapter(search.kind, config, ranked)? {
+            match Self::open_on(search, config, Some(renderer)) {
+                Ok(decoder) => return Ok(decoder),
+                // That GPU may not decode this codec at all.
+                Err(error) => tracing::debug!(
+                    %error,
+                    adapter = %renderer,
+                    "Media Foundation does not decode on the renderer's adapter; the preferred one is used"
+                ),
+            }
+        }
+        Self::open_on(search, config, ranked)
+    }
+
+    /// The renderer's adapter when decoding there is worth a try: a
+    /// hardware search for texture output, a preference that leaves the
+    /// GPU open, and an adapter other than the `ranked` one.
+    fn renderer_adapter(
+        kind: Kind,
+        config: &DecoderConfig,
+        ranked: Option<Luid>,
+    ) -> CodecResult<Option<Luid>> {
+        if kind != Kind::Hardware
+            || config.memory != FrameMemory::Native
+            || !config.gpu_placement()?.defers_to_frames()
+        {
+            return Ok(None);
+        }
+        Ok(mf::RendererAdapter::known().filter(|renderer| Some(*renderer) != ranked))
+    }
+
+    /// A session for `config` on `adapter` (the default one for `None`).
+    fn open_on(search: Search, config: &DecoderConfig, adapter: Option<Luid>) -> CodecResult<Self> {
         let search = Search { adapter, ..search };
         let config = config.clone();
         let worker = Worker::spawn("ferricast-mf-video-decoder", move || {

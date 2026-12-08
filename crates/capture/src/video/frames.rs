@@ -209,12 +209,22 @@ impl FrameMapper {
                 pending: (!turn.is_identity()).then_some(turn),
             }),
             #[cfg(target_os = "windows")]
-            BufferMemory::D3d11Texture => Ok(Converted {
-                frame: CapturedFrame::Native(super::native::d3d11(meta, buffer)?),
-                // DXGI hands rotated outputs over in scan-out orientation:
-                // read back and turned, as no encoder here turns a texture.
-                pending: (!turn.is_identity()).then_some(turn),
-            }),
+            BufferMemory::D3d11Texture => {
+                // DXGI hands rotated outputs over in scan-out orientation.
+                // The texture carries a plain turn, which the encoders
+                // make on the GPU; a mirrored picture (none of the
+                // Windows backends makes one) is read back and turned
+                // here.
+                let carried = if turn.mirrored {
+                    Orientation::IDENTITY
+                } else {
+                    turn
+                };
+                Ok(Converted {
+                    frame: CapturedFrame::Native(super::native::d3d11(meta, buffer, carried)?),
+                    pending: turn.mirrored.then_some(turn),
+                })
+            }
             #[cfg(target_os = "macos")]
             BufferMemory::IoSurface | BufferMemory::CvPixelBuffer => Ok(Converted {
                 frame: CapturedFrame::Native(super::native::io_surface(meta, buffer)?),

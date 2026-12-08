@@ -545,6 +545,7 @@ impl VideoRenderer {
     /// Closes the gate ahead of the first frame when the renderer's
     /// backend takes no decoder surface at all, so the sink reads back
     /// from the start instead of the render thread doing it once.
+    /// Otherwise tells the decoders what they can use of the renderer.
     fn probe(&mut self, context: Option<&RecordingContext>) {
         if self.probed || !native::Importer::COMPILED {
             return;
@@ -555,7 +556,7 @@ impl VideoRenderer {
             Some(backend) if !native::Importer::accepts(backend) => {
                 self.gate.refuse(&native::ImportError::Backend(backend));
             }
-            Some(_) => {}
+            Some(backend) => native::Importer::note_renderer(backend),
         }
     }
 

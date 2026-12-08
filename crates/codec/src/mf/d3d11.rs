@@ -24,8 +24,8 @@ use std::sync::Once;
 
 use bytes::Bytes;
 use ferricast_core::{
-    BufferLease, CodecError, CodecResult, FrameError, GpuId, Luid, NativeSurface, Operation,
-    PixelFormat, SurfaceKind, SurfacePixels,
+    BufferLease, CodecError, CodecResult, Damage, FrameError, GpuId, Luid, NativeSurface,
+    Operation, Orientation, PixelFormat, RawFrame, SurfaceKind, SurfacePixels,
 };
 use windows::Win32::Foundation::{HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::{
@@ -57,8 +57,8 @@ use super::{BACKEND, MfResult, Transform};
 mod convert;
 mod gl;
 
-pub use self::convert::Converter;
-pub use self::gl::{GlPicture, GlPresenter};
+pub use self::convert::{ConvertError, Converter};
+pub use self::gl::{GlPicture, GlPresenter, RendererAdapter};
 
 /// Keeps the process's multithreaded apartment alive once a D3D11
 /// object may outlive the worker thread that made it: without it, the
@@ -271,7 +271,7 @@ impl Device {
         width: u32,
         height: u32,
         colour: ferricast_core::ColourDescription,
-    ) -> CodecResult<Converter> {
+    ) -> Result<Converter, ConvertError> {
         Converter::new(&self.device, input, width, height, colour)
     }
 
@@ -365,13 +365,15 @@ unsafe impl Send for SampleLease {}
 unsafe impl Sync for SampleLease {}
 
 /// A picture in one array slice of an `ID3D11Texture2D` (NV12, P010,
-/// BGRA or RGBA), with its visible rectangle.
+/// BGRA or RGBA), with its visible rectangle and the turn it still needs
+/// to stand upright.
 #[derive(Clone)]
 pub struct D3d11Texture {
     texture: ID3D11Texture2D,
     subresource: u32,
     format: PixelFormat,
     visible: Rect,
+    orientation: Orientation,
     lease: Option<BufferLease>,
 }
 
@@ -381,6 +383,7 @@ impl fmt::Debug for D3d11Texture {
             .field("subresource", &self.subresource)
             .field("format", &self.format)
             .field("visible", &self.visible)
+            .field("orientation", &self.orientation)
             .field("pooled", &self.lease.is_some())
             .finish_non_exhaustive()
     }
@@ -502,10 +505,34 @@ impl D3d11Texture {
             subresource,
             format,
             visible,
+            orientation: Orientation::IDENTITY,
             lease,
         };
         protect(&surface.device(operation)?, operation)?;
         Ok(surface)
+    }
+
+    /// The surface as one whose visible picture stands upright only once
+    /// turned by `orientation` (a rotated output, duplicated the way it
+    /// is scanned out). Consumers that take the texture turn it on the
+    /// GPU; [`NativeSurface::readback`] hands the picture over upright.
+    #[must_use]
+    pub const fn with_orientation(mut self, orientation: Orientation) -> Self {
+        self.orientation = orientation;
+        self
+    }
+
+    /// The turn the visible picture still needs.
+    #[must_use]
+    pub const fn orientation(&self) -> Orientation {
+        self.orientation
+    }
+
+    /// The size of the visible picture once it stands upright.
+    #[must_use]
+    pub const fn upright_size(&self) -> (u32, u32) {
+        self.orientation
+            .oriented_size(self.visible.width, self.visible.height)
     }
 
     /// The texture.
@@ -726,8 +753,30 @@ impl NativeSurface for D3d11Texture {
     }
 
     fn readback(&self) -> Result<SurfacePixels, FrameError> {
-        self.copy_out()
-            .map_err(|reason| FrameError::Readback { reason })
+        let pixels = self
+            .copy_out()
+            .map_err(|reason| FrameError::Readback { reason })?;
+        if self.orientation.is_identity() {
+            return Ok(pixels);
+        }
+        // The frame around a turned texture is sized upright, so the
+        // pixels are handed over that way.
+        let upright = RawFrame {
+            width: self.visible.width,
+            height: self.visible.height,
+            stride: pixels.stride,
+            format: self.format,
+            data: pixels.data,
+            timestamp_us: 0,
+            colour: None,
+            hdr: None,
+            damage: Damage::Full,
+        }
+        .oriented(self.orientation)?;
+        Ok(SurfacePixels {
+            stride: upright.stride,
+            data: upright.data,
+        })
     }
 
     fn as_any(&self) -> &dyn Any {

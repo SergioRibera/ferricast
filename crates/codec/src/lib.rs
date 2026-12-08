@@ -25,6 +25,7 @@ pub mod registry;
 pub mod session;
 pub mod video_decoder;
 pub mod video_encoder;
+pub mod video_processor;
 
 #[cfg(feature = "istmo")]
 pub mod plugin;
