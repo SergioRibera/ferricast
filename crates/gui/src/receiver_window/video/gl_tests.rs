@@ -390,6 +390,10 @@ fn vaapi(width: u32, height: u32) -> Option<ferricast::decoder::h264::VaapiH264D
         }
     };
     decoder.configure(&config).unwrap();
+    // NVIDIA's VA-API driver is not lent from by default: its pictures
+    // reach the exported buffers unfenced. The test waits for each one
+    // (it reads it back before drawing it), so it covers that driver too.
+    decoder.lend_unfenced().unwrap();
     Some(decoder)
 }
 
@@ -416,8 +420,10 @@ fn vaapi_pictures_are_drawn_from_their_dmabuf_planes_like_their_readback() {
             eprintln!("VA-API surfaces do not export here (picture {index}); skipping");
             return false;
         };
-        let gpu_pixels =
-            gl.draw_and_read(&mut renderer, &mut slot, VideoFrame::Native(native.clone()));
+        // Read back first: that is also what waits for the picture on a
+        // driver that does not fence its buffers.
+        let cpu = CpuFrame::try_from(native.clone().into_cpu().unwrap()).unwrap();
+        let gpu_pixels = gl.draw_and_read(&mut renderer, &mut slot, VideoFrame::Native(native));
         if !renderer.gate.is_open() {
             eprintln!("the OpenGL context does not import VA-API's DMA-BUFs; skipping");
             return false;
@@ -426,7 +432,6 @@ fn vaapi_pictures_are_drawn_from_their_dmabuf_planes_like_their_readback() {
         assert!(shown.surface.is_some(), "imported, not read back");
         assert!(shown.image.is_texture_backed());
 
-        let cpu = CpuFrame::try_from(native.into_cpu().unwrap()).unwrap();
         let cpu_pixels = gl.draw_and_read(
             &mut VideoRenderer::default(),
             &mut FrameSlot::default(),

@@ -103,6 +103,8 @@ pub struct VaapiH264Decoder {
 
 enum Cmd {
     Configure(DecoderConfig),
+    /// See [`VaapiH264Decoder::lend_unfenced`].
+    LendUnfenced,
     Decode(EncodedFrame),
     Flush,
     /// Copies the picture a consumer holds in `surface` of the pool
@@ -162,6 +164,28 @@ impl VaapiH264Decoder {
         }
     }
 
+    /// Lends pictures in their surfaces even on a driver whose exported
+    /// buffers carry no fence, from the next surface pool on. The
+    /// consumer then has to wait for each picture itself before sampling
+    /// it; reading it back
+    /// ([`NativeFrame::into_cpu`](ferricast_core::NativeFrame::into_cpu))
+    /// does.
+    ///
+    /// # Errors
+    /// [`FerricastError::Decode`] when the worker thread is gone.
+    pub fn lend_unfenced(&mut self) -> Result<()> {
+        self.configured(Cmd::LendUnfenced)
+    }
+
+    fn configured(&self, cmd: Cmd) -> Result<()> {
+        match self.send(cmd)? {
+            Reply::Configured => Ok(()),
+            Reply::Frames { .. } => Err(FerricastError::Decode(
+                "VA-API worker returned an unexpected reply".into(),
+            )),
+        }
+    }
+
     fn send(&self, cmd: Cmd) -> Result<Reply> {
         let gone = || FerricastError::Decode("VA-API worker thread is gone".into());
         self.cmd_tx.send(cmd).map_err(|_| gone())?;
@@ -204,12 +228,7 @@ impl Drop for VaapiH264Decoder {
 
 impl VaapiH264Decoder {
     fn try_configure(&mut self, config: &DecoderConfig) -> Result<()> {
-        match self.send(Cmd::Configure(config.clone()))? {
-            Reply::Configured => Ok(()),
-            Reply::Frames { .. } => Err(FerricastError::Decode(
-                "VA-API worker returned an unexpected reply".into(),
-            )),
-        }
+        self.configured(Cmd::Configure(config.clone()))
     }
 
     fn try_decode(&mut self, frame: EncodedFrame) -> Result<Option<CapturedFrame>> {
@@ -294,8 +313,10 @@ fn run_worker(
     };
     tracing::info!("VA-API H.264 worker thread up; awaiting bitstream");
     let _ = probe_tx.send(Ok(()));
+    let fencing = Fencing::of(&display);
     let mut worker = Worker {
         display,
+        fencing,
         config,
         format: PixelFormat::Nv12,
         memory: FrameMemory::Cpu,
@@ -315,6 +336,10 @@ fn run_worker(
                 // for it.
                 worker.memory = config.memory;
                 worker.low_latency = config.low_latency;
+                Reply::Configured
+            }
+            Cmd::LendUnfenced => {
+                worker.fencing = Fencing::Consumer;
                 Reply::Configured
             }
             Cmd::Read {
@@ -362,8 +387,36 @@ impl Reply {
     }
 }
 
+/// Who makes sure a picture is in its surface's exported buffer before a
+/// consumer samples it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fencing {
+    /// The driver: `vaSyncSurface` returns once the picture is there, or
+    /// the buffer carries a fence the importing GPU API waits on.
+    Driver,
+    /// Nobody. nvidia-vaapi-driver decodes with NVDEC and copies each
+    /// picture into the exported buffer through CUDA; that copy is still
+    /// under way when `vaSyncSurface` returns and no fence tells OpenGL
+    /// about it, so a consumer drawing right away samples the surface's
+    /// previous picture about every other time. Its pictures are copied
+    /// out instead; NVIDIA GPUs are served in place by the NVDEC backend.
+    Unfenced,
+    /// The consumer, which asked for unfenced surfaces all the same.
+    Consumer,
+}
+
+impl Fencing {
+    fn of(display: &Display) -> Self {
+        match display.query_vendor_string() {
+            Ok(vendor) if vendor.contains("NVDEC") => Self::Unfenced,
+            _ => Self::Driver,
+        }
+    }
+}
+
 struct Worker {
     display: Rc<Display>,
+    fencing: Fencing,
     config: Config,
     format: PixelFormat,
     memory: FrameMemory,
@@ -462,7 +515,8 @@ impl Worker {
         if self.active.as_ref().is_none_or(|active| active.sps != sps) {
             self.flush(out)?;
             self.pools += 1;
-            let lending = (self.memory == FrameMemory::Native).then(|| Lending {
+            let lends = self.memory == FrameMemory::Native && self.fencing != Fencing::Unfenced;
+            let lending = lends.then(|| Lending {
                 leases: Leases::new(LENT_SURFACES),
                 exported: HashMap::new(),
                 reads: self.reads.clone(),
