@@ -10,6 +10,22 @@ use crate::autostart;
 use crate::config::General;
 use crate::theme::{Palette, ThemeMode};
 
+/// Freya component so this tab owns its own hook scope — sibling tabs
+/// can declare different numbers of `use_state`/`use_hook` calls without
+/// corrupting each other when the sidebar switches sections.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Tab {
+    pub state: State<WindowState>,
+    pub palette: Palette,
+    pub loaded: Loaded,
+}
+
+impl Component for Tab {
+    fn render(&self) -> impl IntoElement {
+        render(&self.palette, self.state, &self.loaded)
+    }
+}
+
 pub(crate) fn render(p: &Palette, state: State<WindowState>, loaded: &Loaded) -> Rect {
     let general = loaded.settings.general.clone();
     rect()

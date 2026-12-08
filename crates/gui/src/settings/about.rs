@@ -10,6 +10,19 @@ use freya::prelude::*;
 use super::{Loaded, NoticeLevel, WindowState, notify, palette_rgb};
 use crate::theme::Palette;
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct Tab {
+    pub state: State<WindowState>,
+    pub palette: Palette,
+    pub loaded: Loaded,
+}
+
+impl Component for Tab {
+    fn render(&self) -> impl IntoElement {
+        render(&self.palette, self.state, &self.loaded)
+    }
+}
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES_URL: &str = "https://github.com/SergioRibera/ferricast/releases";
 const ISSUES_URL: &str = "https://github.com/SergioRibera/ferricast/issues/new/choose";

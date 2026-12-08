@@ -7,6 +7,19 @@ use freya::prelude::*;
 use super::{Loaded, WindowState, palette_rgb};
 use crate::theme::Palette;
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct Tab {
+    pub state: State<WindowState>,
+    pub palette: Palette,
+    pub loaded: Loaded,
+}
+
+impl Component for Tab {
+    fn render(&self) -> impl IntoElement {
+        render(&self.palette, self.state, &self.loaded)
+    }
+}
+
 /// TCP ports with a fixed number ferricast binds for receivers.
 const TCP_PORTS: &[(u16, &str)] = &[
     (7000, "AirPlay control"),

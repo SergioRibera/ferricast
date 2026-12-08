@@ -25,7 +25,7 @@ use tokio::sync::oneshot;
 
 use crate::config::{Settings, SettingsStore};
 use crate::runtime;
-use crate::theme::{Palette, ResolvedTheme, palette};
+use crate::theme::{Palette, palette};
 
 mod about;
 mod capture;
@@ -49,7 +49,7 @@ pub fn open_settings(platform: Platform) -> oneshot::Receiver<()> {
         let config = WindowConfig::new_app(app)
             .with_title("ferricast — Settings")
             .with_size(1024., 720.)
-            .with_background(palette_rgb(palette(ResolvedTheme::Light).bg_canvas))
+            .with_background(palette_rgb(palette(crate::theme::ResolvedTheme::Dark).bg_canvas))
             .with_app_id("rs.sergioribera.ferricast.Settings");
         let wid = platform.launch_window(config).await;
         platform.focus_window(wid);
@@ -136,6 +136,14 @@ pub(crate) struct Loaded {
     pub runtime: Arc<Runtime>,
 }
 
+impl PartialEq for Loaded {
+    fn eq(&self, other: &Self) -> bool {
+        self.settings == other.settings
+            && Arc::ptr_eq(&self.store, &other.store)
+            && Arc::ptr_eq(&self.runtime, &other.runtime)
+    }
+}
+
 /// Window-wide state. `None` until the data-store has answered.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WindowState {
@@ -172,7 +180,12 @@ impl PartialEq for SettingsRoot {
 impl Component for SettingsRoot {
     fn render(&self) -> impl IntoElement {
         let state = use_state::<WindowState>(WindowState::default);
-        let p = palette(ResolvedTheme::Light);
+        let theme_mode = state
+            .read()
+            .loaded
+            .as_ref()
+            .map_or(crate::theme::ThemeMode::default(), |l| l.settings.general.theme);
+        let p = palette(crate::theme::resolve(theme_mode, true));
 
         // One-shot: open the store + load the snapshot once per window.
         use_side_effect_with_deps(&(), move |(): &()| {
@@ -318,15 +331,49 @@ fn section_content(
     section: Section,
     loaded: &Loaded,
 ) -> Rect {
+    let palette = *p;
+    let loaded = loaded.clone();
     match section {
-        Section::General => general::render(p, state, loaded),
-        Section::Receiver => receiver::render(p, state, loaded),
-        Section::Protocols => protocols::render(p, state, loaded),
-        Section::Codecs => codecs::render(p, state, loaded),
-        Section::Capture => capture::render(p, state, loaded),
-        Section::Gpu => gpu::render(p, state, loaded),
-        Section::Permissions => permissions::render(p, state, loaded),
-        Section::About => about::render(p, state, loaded),
+        Section::General => rect().child(general::Tab {
+            state,
+            palette,
+            loaded,
+        }),
+        Section::Receiver => rect().child(receiver::Tab {
+            state,
+            palette,
+            loaded,
+        }),
+        Section::Protocols => rect().child(protocols::Tab {
+            state,
+            palette,
+            loaded,
+        }),
+        Section::Codecs => rect().child(codecs::Tab {
+            state,
+            palette,
+            loaded,
+        }),
+        Section::Capture => rect().child(capture::Tab {
+            state,
+            palette,
+            loaded,
+        }),
+        Section::Gpu => rect().child(gpu::Tab {
+            state,
+            palette,
+            loaded,
+        }),
+        Section::Permissions => rect().child(permissions::Tab {
+            state,
+            palette,
+            loaded,
+        }),
+        Section::About => rect().child(about::Tab {
+            state,
+            palette,
+            loaded,
+        }),
     }
 }
 

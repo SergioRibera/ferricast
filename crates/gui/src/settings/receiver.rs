@@ -10,6 +10,19 @@ use crate::config::Receiver;
 use crate::device_name;
 use crate::theme::Palette;
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct Tab {
+    pub state: State<WindowState>,
+    pub palette: Palette,
+    pub loaded: Loaded,
+}
+
+impl Component for Tab {
+    fn render(&self) -> impl IntoElement {
+        render(&self.palette, self.state, &self.loaded)
+    }
+}
+
 pub(crate) fn render(p: &Palette, state: State<WindowState>, loaded: &Loaded) -> Rect {
     rect()
         .vertical()
