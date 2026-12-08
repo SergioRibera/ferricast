@@ -180,6 +180,28 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
             args.receiver_name = effective;
         }
     }
+    // Persisted GPU preference applies only when neither `--gpu` nor
+    // `FERRICAST_GPU` is set (clap already folds the env var into
+    // `args.gpu`). The grammar matches the CLI, so a straight parse.
+    if args.gpu.is_none()
+        && let Some(raw) = persisted.gpu.preference.as_deref()
+    {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            match trimmed.parse::<ferricast::GpuPreference>() {
+                Ok(pref) => {
+                    tracing::debug!(gpu = %pref, "applying persisted GPU preference");
+                    args.gpu = Some(pref);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        value = %trimmed,
+                        "ignoring persisted GPU preference: {err}"
+                    );
+                }
+            }
+        }
+    }
 
     rustls::crypto::ring::default_provider()
         .install_default()
