@@ -5,6 +5,14 @@
 //! there — keeping them in sync is a build-time concern; a runtime
 //! generator would hide drift.
 
+// `palette` is consumed by the Settings surface that lands in a later
+// change in this series; keep the module compiling until the window
+// wires it in.
+#![allow(
+    dead_code,
+    reason = "surface is wired into Settings · General by the Freya window pass; keeping the module compilable in the meantime"
+)]
+
 /// The theme the window is set to. `System` resolves to [`ResolvedTheme::Light`]
 /// or [`ResolvedTheme::Dark`] at render time against the OS preference.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -1,0 +1,19 @@
+# App-side istmo.toml — single source of truth for the ferricast GUI's
+# identity. `build.rs` (`istmo_build::emit()`) reads it on every build.
+
+[app]
+id = "rs.sergioribera.ferricast"
+name = "Ferricast"
+single_instance = true
+
+# Open-at-login hands this argument to the binary so `main` can tell a
+# login start from a user-invoked start and open hidden to the tray.
+[app.autostart]
+marker = "--autostart"
+
+# Launcher icons for the desktop packagers (nix-bundle-app on Linux +
+# macOS, the Windows .ico is embedded via crates/gui/windows/ferricast.rc).
+# Paths are relative to this crate's directory.
+[app.icon]
+image   = "../../assets/brand/png/ferricast-symbol-1024.png"
+desktop = "../../assets/brand/png/ferricast-symbol-1024.png"

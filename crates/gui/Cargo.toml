@@ -98,6 +98,16 @@ rodio = { version = "0.20", default-features = false, features = ["symphonia-aac
 skia-safe = { version = "0.105.0-beta.5", package = "freya-skia-safe", default-features = false }
 thiserror.workspace = true
 
+# istmo runtime + plugins for persisted settings and open-at-login.
+# Pinned to the version ferricast-capture / ferricast-codec already use,
+# so the workspace resolves a single istmo-core copy.
+istmo = { version = "=0.1.1-alpha.8", default-features = false }
+istmo-core = "=0.1.1-alpha.8"
+istmo-autostart = "=0.1.1-alpha.8"
+istmo-data-store = "=0.1.1-alpha.8"
+# istmo's outbound channel; version matches istmo-core.
+flume = "0.11"
+
 # The D-Bus service and its client subcommands: there is no session bus
 # off Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -126,3 +136,6 @@ workspace = true
 
 [build-dependencies]
 embed-resource = "3.0"
+# Reads crates/gui/istmo.toml to generate the app-side metadata every
+# istmo-* plugin needs (autostart id, bundle id, launcher label).
+istmo-build = "=0.1.1-alpha.8"

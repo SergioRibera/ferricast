@@ -29,6 +29,9 @@ mod log_file;
 mod pairing;
 mod picker;
 mod receiver_window;
+mod autostart;
+mod config;
+mod runtime;
 mod theme;
 
 use crate::app::{AppChannel, AppState, FerricastApp, SharedManager, UiCommand};
