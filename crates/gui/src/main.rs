@@ -93,6 +93,9 @@ struct Daemon {
     /// Owns the bus name for as long as the window runs.
     #[cfg(target_os = "linux")]
     _bus: zbus::Connection,
+    /// istmo runtime, kept alive for the lifetime of the GUI. Settings
+    /// + autostart surfaces reach it with `crate::runtime::current()`.
+    _istmo: std::sync::Arc<istmo_core::Runtime>,
 }
 
 /// Sets up the manager, the D-Bus service, discovery and receivers, or
@@ -140,6 +143,19 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
 
     init_tracing_for_daemon();
     tracing::info!("Ferricast starting");
+
+    // Bring up the istmo runtime first so the autostart publisher can
+    // read the login state and the data-store plugin is available to
+    // every code path below (Settings surfaces, device-name resolver).
+    let istmo = runtime::start()?;
+    if istmo.at_login {
+        tracing::info!("launched at login → opening to the tray");
+    }
+    // `--autostart` is the hint-of-last-resort when the OS has no
+    // login signal; either source hides the window.
+    if args.autostart || istmo.at_login {
+        args.background = true;
+    }
 
     rustls::crypto::ring::default_provider()
         .install_default()
@@ -374,6 +390,7 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
         hidden: args.background,
         #[cfg(target_os = "linux")]
         _bus: bus,
+        _istmo: istmo.runtime.clone(),
     }))
 }
 

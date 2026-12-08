@@ -34,6 +34,13 @@ pub struct Cli {
     #[arg(long)]
     pub background: bool,
 
+    /// Marker appended by the istmo autostart manifest when the OS
+    /// launches the app at login. Starts the window hidden to the tray
+    /// instead of taking focus. Hidden from `--help` because it is not
+    /// meant to be typed by hand.
+    #[arg(long, hide = true)]
+    pub autostart: bool,
+
     /// First port in the range that protocol servers (HLS, Cast
     /// Streaming, `AirPlay` streams, the Miracast stream received) may
     /// bind to. Must be paired with --port-max. When omitted the OS
