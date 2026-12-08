@@ -12,10 +12,14 @@
 //!
 //! A native frame holding a [`PixelBuffer`] of the configured size and
 //! bit depth (a `VideoToolbox` decoder's output, say) is encoded as is,
-//! with no copy. [`BitDepth::Ten`] encodes HEVC Main10 from P010 buffers
-//! (P010 input is copied, NV12 and RGB input widened); the stream's HDR
-//! metadata goes into the mastering display and content light level
-//! properties, which `VideoToolbox` writes as SEI.
+//! with no copy; one of another size or depth (a Retina display cast at
+//! 1080p) is fitted on the GPU first ([`transfer`]). [`BitDepth::Ten`]
+//! encodes HEVC Main10 from P010 buffers (P010 input is copied, NV12 and
+//! RGB input widened); the stream's HDR metadata goes into the mastering
+//! display and content light level properties, which `VideoToolbox`
+//! writes as SEI.
+
+mod transfer;
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -67,6 +71,7 @@ use objc2_video_toolbox::{
 };
 use tracing::{debug, warn};
 
+use self::transfer::GpuFit;
 use super::os_status;
 use crate::frame_view::FrameView;
 use crate::nv12::{self, Nv12Layout};
@@ -158,11 +163,14 @@ struct Session {
     outbox: Box<Outbox>,
     config: EncoderConfig,
     nv12: Vec<u8>,
+    /// Scales and converts native frames `takes` refuses.
+    gpu_fit: GpuFit,
 }
 
-// SAFETY: a VideoToolbox session may be driven from any thread as long as
-// calls do not overlap; `Session` is only reached through `&mut
-// VtEncoder`, and the output callback only touches the `Mutex` outbox.
+// SAFETY: a VideoToolbox session (compression or pixel transfer) and a
+// pixel buffer pool may be driven from any thread as long as calls do
+// not overlap; `Session` is only reached through `&mut VtEncoder`, and
+// the output callback only touches the `Mutex` outbox.
 unsafe impl Send for Session {}
 
 impl Drop for Session {
@@ -454,6 +462,7 @@ impl Session {
             outbox,
             config: config.clone(),
             nv12: Vec::new(),
+            gpu_fit: GpuFit::default(),
         };
         session.apply(config)?;
         // SAFETY: the session is live.
@@ -873,14 +882,26 @@ impl VtEncoder {
         );
         if let CapturedFrame::Native(native) = &frame
             && let Some(pixels) = native.surface::<PixelBuffer>()
-            && session.takes(pixels)
         {
-            let pts_us = i64::try_from(native.timestamp_us)
-                .map_err(|_| fail(Operation::Encode, "timestamp exceeds i64"))?;
-            let outputs = self.submit(pixels.buffer(), pts_us, self.pending_keyframe)?;
-            self.pending_keyframe = false;
-            self.queued.extend(outputs);
-            return self.next_frame(codec, fps, native.timestamp_us);
+            // A buffer of another size or depth is fitted on the GPU; one
+            // that cannot be falls through to the CPU path below.
+            let fitted = if session.takes(pixels) {
+                None
+            } else {
+                session.gpu_fit.fit(&session.config, pixels, native.hdr)
+            };
+            let buffer = match &fitted {
+                Some(fitted) => Some(&**fitted),
+                None => session.takes(pixels).then(|| pixels.buffer()),
+            };
+            if let Some(buffer) = buffer {
+                let pts_us = i64::try_from(native.timestamp_us)
+                    .map_err(|_| fail(Operation::Encode, "timestamp exceeds i64"))?;
+                let outputs = self.submit(buffer, pts_us, self.pending_keyframe)?;
+                self.pending_keyframe = false;
+                self.queued.extend(outputs);
+                return self.next_frame(codec, fps, native.timestamp_us);
+            }
         }
         let raw: RawFrame = frame
             .into_cpu()
