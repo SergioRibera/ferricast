@@ -385,10 +385,12 @@ impl App for FerricastApp {
             .collect();
         cards.sort_by(|a, b| a.1.name.cmp(&b.1.name));
 
+        let settings_platform = platform.clone();
         rect()
             .expanded()
             .background((18, 18, 24))
             .vertical()
+            .child(top_bar(settings_platform))
             .child(
                 rect()
                     .expanded()
@@ -679,6 +681,45 @@ impl Component for DeviceCard {
                     ),
             )
     }
+}
+
+/// Thin header strip on top of the device list; today it only hosts the
+/// Settings launcher, future surfaces (notifications, cast status) go
+/// here as siblings.
+fn top_bar(platform: Platform) -> Rect {
+    rect()
+        .width(Size::fill())
+        .height(Size::px(44.))
+        .background((24, 24, 32))
+        .horizontal()
+        .cross_align(Alignment::center())
+        .padding(Gaps::new(0., 16., 0., 16.))
+        .content(Content::Flex)
+        .child(
+            label()
+                .text("ferricast")
+                .font_size(13.)
+                .color((230, 230, 240)),
+        )
+        .child(rect().width(Size::flex(1.)))
+        .child(
+            rect()
+                .padding(Gaps::new(6., 12., 6., 12.))
+                .corner_radius(6.)
+                .background((50, 50, 65))
+                .on_press(move |_| {
+                    // The receiver would fire when the Settings window
+                    // closes; today no caller needs that signal, so we
+                    // drop it and let the window live on its own.
+                    drop(crate::settings::open_settings(platform.clone()));
+                })
+                .child(
+                    label()
+                        .text("Settings")
+                        .font_size(12.)
+                        .color((230, 230, 240)),
+                ),
+        )
 }
 
 #[cfg(test)]

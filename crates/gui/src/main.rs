@@ -32,6 +32,7 @@ mod receiver_window;
 mod autostart;
 mod config;
 mod runtime;
+mod settings;
 mod theme;
 
 use crate::app::{AppChannel, AppState, FerricastApp, SharedManager, UiCommand};
