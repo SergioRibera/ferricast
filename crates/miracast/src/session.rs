@@ -32,7 +32,7 @@ use tokio::task::JoinHandle;
 
 use ferricast_core::{
     AudioCodec, AudioFrame, CastSession, ConnectOutcome, Device, DeviceAddresses, EncodedFrame,
-    FerricastError, Ipv4Subnet, Result, StreamConfig,
+    FerricastError, Result, StreamConfig,
 };
 
 use crate::error::WfdError;
@@ -47,6 +47,7 @@ use crate::rtsp::{
     RtspWriter, Transport, WFD_REQUIRE_TAG, options_response,
 };
 use crate::transport::mice::{MiceSignalling, WFD_RTSP_PORT};
+use crate::transport::p2p::PEER_ID_KEY;
 use crate::ts::{AudioStreamKind, LPCM_CHANNELS, LPCM_SAMPLE_RATE, MpegTsMuxer, TS_PACKET_SIZE};
 
 const USER_AGENT: &str = concat!("FerriCast/", env!("CARGO_PKG_VERSION"));
@@ -239,7 +240,7 @@ pub struct MiracastSession {
     negotiated: Option<Negotiated>,
     shared: Arc<Shared>,
     connected: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     p2p: Option<WifiDirect>,
 }
 
@@ -256,13 +257,33 @@ impl MiracastSession {
         self.negotiated.map(|negotiated| negotiated.video)
     }
 
-    /// The Wi-Fi Direct group's network, when the session runs over one.
-    fn group_subnet(&self) -> Option<Ipv4Subnet> {
+    /// What tells the sink's connection apart when the session runs
+    /// over Wi-Fi Direct.
+    fn group_gate(&self) -> Option<SinkGate> {
         #[cfg(target_os = "linux")]
-        let subnet = self.p2p.as_ref().map(|p2p| p2p.link.subnet());
-        #[cfg(not(target_os = "linux"))]
-        let subnet = None;
-        subnet
+        let gate = self
+            .p2p
+            .as_ref()
+            .map(|p2p| SinkGate::WithinGroup(p2p.link.subnet()));
+        #[cfg(target_os = "windows")]
+        let gate = self
+            .p2p
+            .as_ref()
+            .map(|p2p| SinkGate::Between(p2p.link.addresses()));
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        let gate = None;
+        gate
+    }
+
+    /// Whether the Wi-Fi Direct connection under the session went away.
+    /// Only Windows reports it; on Linux the control connection dying
+    /// is what ends the session.
+    fn link_lost(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        let lost = self.p2p.as_ref().is_some_and(|p2p| !p2p.link.is_up());
+        #[cfg(not(target_os = "windows"))]
+        let lost = false;
+        lost
     }
 
     /// Runs M1 to M7 on `rtsp` and returns the media path, ready to
@@ -500,21 +521,41 @@ enum SinkGate {
     /// connection arrives on this end's group address and comes from
     /// the group's network. The first alone is not enough, a host on
     /// another network can address a packet to it.
-    WithinGroup(Ipv4Subnet),
+    #[cfg(any(target_os = "linux", test))]
+    WithinGroup(ferricast_core::Ipv4Subnet),
+    /// The sink is the other end of the Wi-Fi Direct connection, and
+    /// Windows names both ends' addresses the moment it forms. The
+    /// connection has to be between exactly those two: nothing else on
+    /// the sink's network gets in.
+    #[cfg(any(target_os = "windows", test))]
+    Between(crate::transport::p2p::LinkAddresses),
     /// The sink was found on the network: its connection comes from one
     /// of the addresses it was found at.
     ComesFrom(DeviceAddresses),
 }
 
 impl SinkGate {
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "windows", test)),
+        expect(
+            unused_variables,
+            reason = "only a Wi-Fi Direct gate looks at this end's address"
+        )
+    )]
     fn admits(&self, local: IpAddr, peer: IpAddr) -> bool {
         match self {
+            #[cfg(any(target_os = "linux", test))]
             Self::WithinGroup(group) => match (local.to_canonical(), peer.to_canonical()) {
                 (IpAddr::V4(local), IpAddr::V4(peer)) => {
                     local == group.addr && peer != local && group.contains(peer)
                 }
                 (IpAddr::V4(_) | IpAddr::V6(_), IpAddr::V4(_) | IpAddr::V6(_)) => false,
             },
+            #[cfg(any(target_os = "windows", test))]
+            Self::Between(link) => {
+                local.to_canonical() == IpAddr::V4(link.local)
+                    && peer.to_canonical() == IpAddr::V4(link.peer)
+            }
             Self::ComesFrom(sink) => sink.contains_ip(peer),
         }
     }
@@ -635,7 +676,7 @@ async fn teardown(
 impl CastSession for MiracastSession {
     async fn connect(&mut self, device: &Device) -> Result<ConnectOutcome> {
         let sink = device.addresses.primary();
-        let over_p2p = device.metadata.contains_key("p2p_peer_path");
+        let over_p2p = device.metadata.contains_key(PEER_ID_KEY);
 
         // Listening comes first: a sink dials as soon as it can.
         let listener = bind_rtsp_listener(over_p2p)
@@ -646,9 +687,9 @@ impl CastSession for MiracastSession {
             })?;
         let rtsp_port = listener.local_addr()?.port();
 
-        #[cfg(target_os = "linux")]
-        if let Some(peer_path) = device.metadata.get("p2p_peer_path") {
-            self.join_p2p_group(peer_path).await?;
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        if let Some(peer) = device.metadata.get(PEER_ID_KEY) {
+            self.join_p2p_group(peer).await?;
         }
         if !over_p2p {
             let signalling =
@@ -659,10 +700,9 @@ impl CastSession for MiracastSession {
         }
 
         tracing::info!(%sink, rtsp_port, "miracast: waiting for the sink to connect");
-        let gate = self.group_subnet().map_or_else(
-            || SinkGate::ComesFrom(device.addresses.clone()),
-            SinkGate::WithinGroup,
-        );
+        let gate = self
+            .group_gate()
+            .unwrap_or_else(|| SinkGate::ComesFrom(device.addresses.clone()));
         let (stream, peer) = tokio::time::timeout(SINK_CONNECT_TIMEOUT, gate.accept(&listener))
             .await
             .map_err(|_| WfdError::Timeout {
@@ -781,18 +821,33 @@ impl CastSession for MiracastSession {
         {
             tracing::debug!(%error, "miracast: Wi-Fi Direct group not left");
         }
+        #[cfg(target_os = "windows")]
+        if let Some(WifiDirect { client, link }) = self.p2p.take() {
+            // Dropping the link disconnects from the sink; only then
+            // does the host stop advertising as a source.
+            drop(link);
+            drop(client);
+        }
         Ok(())
     }
 
     fn is_alive(&self) -> bool {
-        self.connected && self.shared.end.get().is_none()
+        self.connected && self.shared.end.get().is_none() && !self.link_lost()
     }
 
     fn end_reason(&self) -> Option<FerricastError> {
-        self.shared.end.get().map(|end| match end {
-            End::SinkStopped(reason) => FerricastError::RemoteStopped((*reason).to_owned()),
-            End::Lost(reason) => FerricastError::Connection(reason.clone()),
-        })
+        self.shared
+            .end
+            .get()
+            .map(|end| match end {
+                End::SinkStopped(reason) => FerricastError::RemoteStopped((*reason).to_owned()),
+                End::Lost(reason) => FerricastError::Connection(reason.clone()),
+            })
+            .or_else(|| {
+                self.link_lost().then(|| {
+                    FerricastError::Connection("the Wi-Fi Direct connection went down".to_owned())
+                })
+            })
     }
 
     fn poll_keyframe_request(&mut self) -> bool {
@@ -877,9 +932,39 @@ impl MiracastSession {
     }
 }
 
+/// The Wi-Fi Direct connection a session runs over.
+#[cfg(target_os = "windows")]
+struct WifiDirect {
+    client: crate::transport::windows_p2p::WindowsP2pClient,
+    link: crate::transport::windows_p2p::P2pLink,
+}
+
+#[cfg(target_os = "windows")]
+impl MiracastSession {
+    /// Connects to the sink over Wi-Fi Direct, pairing with it first
+    /// when the two never met. Windows hands both ends an address, so
+    /// the sink can reach the RTSP listener once this returns.
+    async fn join_p2p_group(&mut self, peer: &str) -> Result<()> {
+        use crate::transport::p2p::{LocalRole, PairingMode};
+        use crate::transport::windows_p2p::WindowsP2pClient;
+
+        let client = WindowsP2pClient::connect(LocalRole::Source)
+            .map_err(|e| FerricastError::Connection(e.to_string()))?;
+        let link = client
+            .connect_peer(peer, &PairingMode::PushButton)
+            .await
+            .map_err(|e| FerricastError::Connection(e.to_string()))?;
+        let addresses = link.addresses();
+        tracing::info!(local = %addresses.local, sink = %addresses.peer, "miracast: Wi-Fi Direct link up");
+        self.p2p = Some(WifiDirect { client, link });
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferricast_core::Ipv4Subnet;
 
     const SINK: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 0, 142));
     const STRANGER: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 0, 77));
@@ -911,6 +996,25 @@ mod tests {
         // A LAN host that addresses the group's address directly.
         assert!(!gate.admits(GROUP, STRANGER));
         assert!(!gate.admits(GROUP, GROUP));
+    }
+
+    #[test]
+    fn a_connection_admits_only_its_other_end() {
+        let sink = Ipv4Addr::new(192, 168, 137, 23);
+        let gate = SinkGate::Between(crate::transport::p2p::LinkAddresses {
+            local: Ipv4Addr::new(192, 168, 137, 1),
+            peer: sink,
+        });
+        let local = IpAddr::V4(Ipv4Addr::new(192, 168, 137, 1));
+        assert!(gate.admits(local, IpAddr::V4(sink)));
+        // A dual-stack listener reports IPv4 peers as mapped addresses.
+        assert!(gate.admits(local, IpAddr::V6(sink.to_ipv6_mapped())));
+        // Another device on the sink's network.
+        assert!(!gate.admits(local, IpAddr::V4(Ipv4Addr::new(192, 168, 137, 24))));
+        // The sink's address, arriving over another network.
+        assert!(!gate.admits(LAN, IpAddr::V4(sink)));
+        assert!(!gate.admits(LAN, STRANGER));
+        assert!(!gate.admits(local, local));
     }
 
     #[tokio::test]

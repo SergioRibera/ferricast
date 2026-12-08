@@ -1,9 +1,10 @@
 //! Miracast sink discovery.
 //!
 //! Sinks reachable over the network announce `_display._tcp.local.`
-//! (Miracast over Infrastructure). On Linux the Wi-Fi Direct peers
-//! the supplicant sees are added to the same [`DiscoveryEvent`]
-//! channel, so the device picker does not care how a sink is reached.
+//! (Miracast over Infrastructure). On Linux and Windows the Wi-Fi
+//! Direct peers the radio sees are added to the same
+//! [`DiscoveryEvent`] channel, so the device picker does not care how
+//! a sink is reached.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,13 +19,13 @@ use ferricast_core::{
 
 use crate::transport::mice::MICE_SERVICE_TYPE;
 
-#[cfg(target_os = "linux")]
-use crate::transport::linux_p2p::{DiscoveredPeer, LinuxP2pClient, LocalRole, PeerEvent};
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use crate::transport::p2p::{DiscoveredPeer, LocalRole, PEER_ID_KEY, PeerEvent};
 
 #[derive(Default)]
 pub struct MiracastDiscovery {
     running: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     p2p_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
@@ -133,13 +134,13 @@ impl Discovery for MiracastDiscovery {
         *slot = Some(handle);
         drop(slot);
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
-            if let Err(e) = self.start_linux_p2p(tx.clone()).await {
+            if let Err(e) = self.start_p2p(tx.clone()).await {
                 tracing::warn!(error = %e, "miracast p2p: Wi-Fi Direct discovery disabled");
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         drop(tx);
         Ok(())
     }
@@ -149,7 +150,7 @@ impl Discovery for MiracastDiscovery {
         if let Some(handle) = slot.take() {
             handle.abort();
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             let mut p2p = self.p2p_task.lock().await;
             if let Some(h) = p2p.take() {
@@ -169,14 +170,45 @@ impl Discovery for MiracastDiscovery {
 
 #[cfg(target_os = "linux")]
 impl MiracastDiscovery {
-    async fn start_linux_p2p(&self, tx: mpsc::Sender<DiscoveryEvent>) -> Result<()> {
-        let client = LinuxP2pClient::connect(LocalRole::Source)
+    async fn search_p2p() -> Result<(
+        crate::transport::linux_p2p::LinuxP2pClient,
+        mpsc::Receiver<PeerEvent>,
+    )> {
+        let client = crate::transport::linux_p2p::LinuxP2pClient::connect(LocalRole::Source)
             .await
             .map_err(|e| FerricastError::Discovery(format!("wpa_supplicant: {e}")))?;
-        let mut peers = client
+        let peers = client
             .start_discovery()
             .await
             .map_err(|e| FerricastError::Discovery(format!("wpa_supplicant Find: {e}")))?;
+        Ok((client, peers))
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl MiracastDiscovery {
+    #[expect(
+        clippy::unused_async,
+        reason = "the Linux backend it stands next to has a supplicant to wait for"
+    )]
+    async fn search_p2p() -> Result<(
+        crate::transport::windows_p2p::WindowsP2pClient,
+        mpsc::Receiver<PeerEvent>,
+    )> {
+        let client = crate::transport::windows_p2p::WindowsP2pClient::connect(LocalRole::Source)
+            .map_err(|e| FerricastError::Discovery(e.to_string()))?;
+        let peers = client
+            .start_discovery()
+            .map_err(|e| FerricastError::Discovery(e.to_string()))?;
+        Ok((client, peers))
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+impl MiracastDiscovery {
+    /// Lists the Wi-Fi Direct peers in range that are sinks.
+    async fn start_p2p(&self, tx: mpsc::Sender<DiscoveryEvent>) -> Result<()> {
+        let (client, mut peers) = Self::search_p2p().await?;
         let handle = tokio::spawn(async move {
             // The host advertises as a source for as long as the
             // client lives.
@@ -185,16 +217,16 @@ impl MiracastDiscovery {
             while let Some(event) = peers.recv().await {
                 let event = match event {
                     PeerEvent::Found(peer) => {
-                        if !peer.is_sink() || listed.contains_key(&peer.path) {
+                        if !peer.is_sink() || listed.contains_key(&peer.id) {
                             continue;
                         }
                         let Some(device) = Self::p2p_sink(&peer) else {
                             continue;
                         };
-                        listed.insert(peer.path, device.id);
+                        listed.insert(peer.id, device.id);
                         DiscoveryEvent::DeviceFound(device)
                     }
-                    PeerEvent::Lost(path) => match listed.remove(&path) {
+                    PeerEvent::Lost(peer) => match listed.remove(&peer) {
                         Some(id) => DiscoveryEvent::DeviceLost(id),
                         None => continue,
                     },
@@ -208,9 +240,8 @@ impl MiracastDiscovery {
         Ok(())
     }
 
-    /// A Wi-Fi Direct peer has no address until a group forms; the
-    /// session finds it again through the supplicant path in the
-    /// metadata.
+    /// A Wi-Fi Direct peer has no address until the two connect; the
+    /// session finds it again through the id in the metadata.
     fn p2p_sink(peer: &DiscoveredPeer) -> Option<Device> {
         let unreachable = std::net::SocketAddr::from((
             std::net::Ipv4Addr::UNSPECIFIED,
@@ -221,15 +252,17 @@ impl MiracastDiscovery {
             &ferricast_core::net::local_ipv4_subnets(),
         )?;
         let mut metadata = HashMap::new();
-        metadata.insert("p2p_peer_path".to_string(), peer.path.clone());
-        metadata.insert(
-            "mac".to_string(),
-            peer.address
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<Vec<_>>()
-                .join(":"),
-        );
+        metadata.insert(PEER_ID_KEY.to_string(), peer.id.clone());
+        if let Some(address) = peer.address {
+            metadata.insert(
+                "mac".to_string(),
+                address
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<Vec<_>>()
+                    .join(":"),
+            );
+        }
         Some(Self::sink(peer.name.clone(), addresses, metadata))
     }
 }

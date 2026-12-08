@@ -7,6 +7,7 @@ use ferricast_core::{
     Codec, Device, DeviceCompatibility, ProtocolAvailability, ProtocolHandler, Result,
 };
 
+use crate::transport::p2p::PEER_ID_KEY;
 use crate::{MiracastDiscovery, MiracastSession};
 
 #[derive(Clone, Default)]
@@ -31,25 +32,25 @@ impl ProtocolHandler for MiracastHandler {
 
     fn availability(&self) -> ProtocolAvailability {
         // MS-MICE over mDNS + LAN works on every platform the crate
-        // compiles on, so the base path is always available. The fast
-        // path (Wi-Fi Direct on Linux, native WinRT on Windows) is a
-        // per-OS feature we surface as Degraded when the host lacks it.
+        // compiles on, so the base path is always available. Wi-Fi
+        // Direct, which reaches TVs and dongles, is a per-OS feature
+        // surfaced as Degraded where the OS offers no way to drive it.
         availability_impl()
     }
 
     fn device_compatibility(&self, device: &Device) -> DeviceCompatibility {
-        // A device metadata-marked as "p2p_peer_path" only exists on
-        // Linux P2P discovery. Reject it on hosts without Wi-Fi Direct.
-        if device.metadata.contains_key("p2p_peer_path") {
-            #[cfg(target_os = "linux")]
+        // Only a Wi-Fi Direct discovery lists such a device, and only
+        // Linux and Windows have one. Reject it anywhere else.
+        if device.metadata.contains_key(PEER_ID_KEY) {
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             {
                 return DeviceCompatibility::Compatible;
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
             {
                 return DeviceCompatibility::Incompatible {
                     reason: std::borrow::Cow::Borrowed(
-                        "this peer requires Wi-Fi Direct, which only Linux hosts drive",
+                        "this peer requires Wi-Fi Direct, which only Linux and Windows hosts drive",
                     ),
                 };
             }
@@ -73,9 +74,10 @@ fn availability_impl() -> ProtocolAvailability {
 
 #[cfg(target_os = "windows")]
 fn availability_impl() -> ProtocolAvailability {
-    // Native WinRT Casting is best-effort; MICE always covers us.
-    // The GUI probes `netsh wlan show driver` separately for the
-    // native-path badge.
+    // Wi-Fi Direct goes through WinRT (`Windows.Devices.WiFiDirect`)
+    // and MICE covers the LAN. Whether the adapter can do Wi-Fi Direct
+    // is only known once the advertisement starts, which reports
+    // through the log; discovery then lists the LAN sinks alone.
     ProtocolAvailability::Available
 }
 

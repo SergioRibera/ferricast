@@ -23,6 +23,7 @@ use zbus::{Connection, Proxy};
 
 use super::TransportError;
 use super::mice::WFD_RTSP_PORT;
+pub use super::p2p::{DiscoveredPeer, LocalRole, PairingMode, PeerEvent};
 use crate::ie::{DeviceInformation, DeviceRole, WfdIe};
 
 const SUPPLICANT_BUS: &str = "fi.w1.wpa_supplicant1";
@@ -72,13 +73,6 @@ const PIN_SETTLE: Duration = Duration::from_millis(800);
 /// How long the `GroupStarted` signal gets to follow a new group
 /// interface before the interface alone is taken as the group.
 const GROUP_SIGNAL_GRACE: Duration = Duration::from_secs(2);
-
-/// Which end of a Miracast session a client is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LocalRole {
-    Source,
-    Sink,
-}
 
 /// What this process is doing on the radio. The supplicant holds one
 /// WFD IE and one P2P state machine for all of it, so the IE has to
@@ -132,12 +126,7 @@ impl Radio {
 
     /// The role to advertise: everything a client here is.
     const fn role(&self) -> Option<DeviceRole> {
-        match (self.sources, self.sinks) {
-            (0, 0) => None,
-            (_, 0) => Some(DeviceRole::Source),
-            (0, _) => Some(DeviceRole::PrimarySink),
-            _ => Some(DeviceRole::DualRole),
-        }
+        LocalRole::advertised(self.sources, self.sinks)
     }
 
     const fn busy(&self) -> bool {
@@ -299,56 +288,6 @@ impl Drop for Outgoing {
     }
 }
 
-/// A peer discovered on the Wi-Fi Direct bus.
-#[derive(Debug, Clone)]
-pub struct DiscoveredPeer {
-    /// supplicant `Peer` object path, unique per session.
-    pub path: String,
-    /// Human-readable device name (what the user sees in the picker).
-    pub name: String,
-    /// Peer's MAC — stable across sessions, so used as a durable id.
-    pub address: [u8; 6],
-    /// Parsed WFD Information Element; `None` for a plain P2P peer
-    /// that happens to be in range (not a Miracast device).
-    pub wfd: Option<WfdIe>,
-}
-
-impl DiscoveredPeer {
-    fn device_information(&self) -> Option<DeviceInformation> {
-        self.wfd.as_ref().and_then(|wfd| wfd.device_information)
-    }
-
-    /// Whether the peer advertises itself as a Miracast sink, source,
-    /// or dual-role device.
-    #[must_use]
-    pub fn is_miracast(&self) -> bool {
-        self.device_information().is_some()
-    }
-
-    /// Whether we (a source) should offer to cast to it.
-    #[must_use]
-    pub fn is_sink(&self) -> bool {
-        self.device_information()
-            .is_some_and(|info| info.role.receives())
-    }
-
-    /// Where the peer, as a source, takes the RTSP connection.
-    fn control_port(&self) -> u16 {
-        self.device_information()
-            .map(|info| info.session_mgmt_port)
-            .filter(|port| *port != 0)
-            .unwrap_or(WFD_RTSP_PORT)
-    }
-}
-
-/// What a running discovery reports.
-#[derive(Debug, Clone)]
-pub enum PeerEvent {
-    Found(DiscoveredPeer),
-    /// The peer with this supplicant object path is out of range.
-    Lost(String),
-}
-
 /// What a listening sink reports.
 #[derive(Debug, Clone)]
 pub enum GroupEvent {
@@ -412,23 +351,6 @@ impl GroupRole {
 pub struct JoinedGroup {
     pub group: GroupStarted,
     _outgoing: Outgoing,
-}
-
-/// How the peer authenticates with the sink during WPS provisioning.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum PairingMode {
-    /// Push-Button Config. Peer sees the sink in its picker and
-    /// taps "Connect"; sink auto-accepts, no PIN. Default — matches
-    /// how most phones/TVs ship out of the box.
-    #[default]
-    PushButton,
-    /// Sink *displays* a fixed 4- or 8-digit PIN; the peer types it.
-    /// Classic "TV Miracast" flow.
-    DisplayPin(String),
-    /// Sink *prompts the user* for a PIN the peer displays. Rare in
-    /// consumer flows; useful when the sink is a device without a
-    /// screen but has a keypad.
-    EnterPin(String),
 }
 
 /// What a listening sink does with the Wi-Fi network the radio is on.
@@ -1658,9 +1580,9 @@ async fn read_peer(
         .filter(|ie| ie.device_information.is_some());
 
     Ok(DiscoveredPeer {
-        path: path.to_string(),
+        id: path.to_string(),
         name,
-        address: address_arr,
+        address: Some(address_arr),
         wfd,
     })
 }

@@ -37,17 +37,14 @@ rtnetlink = "0.14"
 # version `rtnetlink` already brings in, so only one gets built.
 nix = { version = "0.27", default-features = false, features = ["net", "socket"] }
 
-# Windows-native Miracast enumerator via WinRT. `CastingConnection`
-# itself has to live in a COM-STA window the GUI owns; this crate
-# only surfaces the device list + capability probe.
+# Windows Wi-Fi Direct via WinRT (`Windows.Devices.WiFiDirect`), which
+# works from an unpackaged desktop process. `windows-collections` and
+# `windows-future` are the versions `windows` already brings in, named
+# here because their types appear in the calls.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.58", features = [
-    "Foundation",
-    "Foundation_Collections",
-    "Media_Casting",
-    "Devices_Enumeration",
-    "UI_ViewManagement",
-] }
+windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Devices_Enumeration", "Devices_WiFiDirect", "Networking", "Storage_Streams"] }
+windows-collections = "0.3"
+windows-future = "0.3"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "full"] }

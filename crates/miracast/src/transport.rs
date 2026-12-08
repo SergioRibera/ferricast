@@ -12,11 +12,15 @@
 //!   Direct, and the addresses on the group it forms. Only on
 //!   Linux, only when the Wi-Fi adapter supports P2P-Device iftype and
 //!   NetworkManager hasn't exclusively claimed the radio.
-//! - [`windows_native`]: WinRT `Windows.Media.Casting` sender shim.
+//! - [`windows_p2p`]: Wi-Fi Direct through WinRT
+//!   (`Windows.Devices.WiFiDirect`), which also hands out the
+//!   addresses. Only on Windows.
+//! - [`p2p`]: what those two describe a peer and a pairing with.
 //!
 //! [MS-MICE]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-mice/
 
 pub mod mice;
+pub mod p2p;
 
 #[cfg(target_os = "linux")]
 pub mod dhcp;
@@ -24,7 +28,7 @@ pub mod dhcp;
 pub mod linux_p2p;
 
 #[cfg(target_os = "windows")]
-pub mod windows_native;
+pub mod windows_p2p;
 
 use thiserror::Error;
 
@@ -36,8 +40,8 @@ pub enum TransportError {
     #[error("wpa_supplicant D-Bus: {0}")]
     LinuxP2p(String),
     #[cfg(target_os = "windows")]
-    #[error("Windows Media Casting: {0}")]
-    WindowsNative(String),
+    #[error("Wi-Fi Direct: {0}")]
+    WindowsP2p(#[from] windows_p2p::WindowsP2pError),
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
     #[error("no transport available for this platform")]

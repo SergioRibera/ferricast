@@ -8,8 +8,8 @@
 //! - [`transport`] — platform-specific bring-up for the control and
 //!   media sockets. [`transport::mice`] (MS-MICE over mDNS + TCP:7250)
 //!   is portable; [`transport::linux_p2p`] drives wpa_supplicant via
-//!   D-Bus; [`transport::windows_native`] bridges to WinRT's
-//!   `Windows.Media.Casting` stack.
+//!   D-Bus; [`transport::windows_p2p`] drives Wi-Fi Direct through
+//!   WinRT's `Windows.Devices.WiFiDirect`.
 //! - [`handler`] (sender) and [`receiver`] (sink) — the ferricast-core
 //!   trait impls that wire everything into [`StreamManager`].
 //!
@@ -40,7 +40,9 @@ pub use receiver::{MiracastReceiver, MiracastReceiverAdvertiser, MiracastReceive
 pub use session::MiracastSession;
 
 #[cfg(target_os = "linux")]
-pub use transport::linux_p2p::{PairingMode, StationLink};
+pub use transport::linux_p2p::StationLink;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub use transport::p2p::PairingMode;
 
 /// This machine's name, as shown to the user of the device at the
 /// other end.

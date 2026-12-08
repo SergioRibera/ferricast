@@ -57,11 +57,8 @@ impl Default for Rendezvous {
 impl Rendezvous {
     /// Announces a source listening for RTSP at `rtsp`.
     #[cfg_attr(
-        not(target_os = "linux"),
-        expect(
-            dead_code,
-            reason = "only the Linux Wi-Fi Direct path announces sources"
-        )
+        not(any(target_os = "linux", target_os = "windows")),
+        expect(dead_code, reason = "only a Wi-Fi Direct path announces sources")
     )]
     fn announce(&self, rtsp: SocketAddr) {
         // The receiver lives as long as this handle does.
@@ -70,8 +67,8 @@ impl Rendezvous {
 
     /// Shows the user the PIN to type on the source, or withdraws it.
     #[cfg_attr(
-        not(target_os = "linux"),
-        expect(dead_code, reason = "only the Linux Wi-Fi Direct path pairs")
+        not(any(target_os = "linux", target_os = "windows")),
+        expect(dead_code, reason = "only a Wi-Fi Direct path pairs")
     )]
     fn offer(&self, pin: Option<String>) {
         self.pins.send_replace(pin);
@@ -91,8 +88,8 @@ impl Rendezvous {
 
     /// The sessions reported over from now on.
     #[cfg_attr(
-        not(target_os = "linux"),
-        expect(dead_code, reason = "only the Linux Wi-Fi Direct path forms groups")
+        not(any(target_os = "linux", target_os = "windows")),
+        expect(dead_code, reason = "only a Wi-Fi Direct path forms groups")
     )]
     fn departures(&self) -> watch::Receiver<Option<SocketAddr>> {
         self.departures.subscribe()
@@ -114,8 +111,8 @@ pub struct MiracastReceiver {
     pub device_id: String,
     /// TCP port sources signal on over the LAN.
     pub bind_port: u16,
-    #[cfg(target_os = "linux")]
-    pub pairing: crate::transport::linux_p2p::PairingMode,
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    pub pairing: crate::transport::p2p::PairingMode,
     #[cfg(target_os = "linux")]
     pub station: crate::transport::linux_p2p::StationLink,
     rendezvous: Rendezvous,
@@ -128,8 +125,8 @@ impl MiracastReceiver {
             friendly_name: friendly_name.into(),
             device_id: device_id.into(),
             bind_port: MICE_CONTROL_PORT,
-            #[cfg(target_os = "linux")]
-            pairing: crate::transport::linux_p2p::PairingMode::PushButton,
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            pairing: crate::transport::p2p::PairingMode::PushButton,
             #[cfg(target_os = "linux")]
             station: crate::transport::linux_p2p::StationLink::Keep,
             rendezvous: Rendezvous::default(),
@@ -145,15 +142,16 @@ impl MiracastReceiver {
         self
     }
 
-    /// Override the Wi-Fi Direct WPS pairing mode (Linux only).
+    /// Override the Wi-Fi Direct WPS pairing mode (Linux and Windows).
     /// Default is Push-Button (no PIN). Set to
     /// [`PairingMode::DisplayPin`] when you want the GUI to display a
-    /// fixed PIN the sender types.
+    /// PIN the sender types: the fixed one given on Linux, one Windows
+    /// makes up for every pairing there.
     ///
-    /// [`PairingMode::DisplayPin`]: crate::transport::linux_p2p::PairingMode::DisplayPin
-    #[cfg(target_os = "linux")]
+    /// [`PairingMode::DisplayPin`]: crate::transport::p2p::PairingMode::DisplayPin
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[must_use]
-    pub fn with_pairing(mut self, mode: crate::transport::linux_p2p::PairingMode) -> Self {
+    pub fn with_pairing(mut self, mode: crate::transport::p2p::PairingMode) -> Self {
         self.pairing = mode;
         self
     }
@@ -195,13 +193,13 @@ impl ReceiverProtocol for MiracastReceiver {
             daemon: None,
             fullname: None,
             device_id: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             p2p_task: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             pairing: self.pairing.clone(),
             #[cfg(target_os = "linux")]
             station: self.station,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             rendezvous: self.rendezvous.clone(),
         }
     }
@@ -243,13 +241,13 @@ pub struct MiracastReceiverAdvertiser {
     daemon: Option<mdns_sd::ServiceDaemon>,
     fullname: Option<String>,
     device_id: Option<String>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     p2p_task: Option<tokio::task::JoinHandle<()>>,
-    #[cfg(target_os = "linux")]
-    pairing: crate::transport::linux_p2p::PairingMode,
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    pairing: crate::transport::p2p::PairingMode,
     #[cfg(target_os = "linux")]
     station: crate::transport::linux_p2p::StationLink,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     rendezvous: Rendezvous,
 }
 
@@ -291,9 +289,13 @@ impl Advertiser for MiracastReceiverAdvertiser {
         self.fullname = Some(fullname);
         self.device_id = Some(info.device_id.clone());
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
-            match self.listen_on_wifi_direct(info.friendly_name.clone()).await {
+            #[cfg(target_os = "linux")]
+            let listening = self.listen_on_wifi_direct(info.friendly_name.clone()).await;
+            #[cfg(target_os = "windows")]
+            let listening = self.listen_on_wifi_direct(&info.friendly_name);
+            match listening {
                 Ok(handle) => self.p2p_task = Some(handle),
                 Err(e) => tracing::warn!(
                     error = %e,
@@ -311,7 +313,7 @@ impl Advertiser for MiracastReceiverAdvertiser {
         if let Some(id) = self.device_id.take() {
             crate::self_filter::unregister(&id);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         if let Some(task) = self.p2p_task.take() {
             task.abort();
             self.rendezvous.offer(None);
@@ -421,6 +423,62 @@ impl MiracastReceiverAdvertiser {
                 }
             }
             drop(link);
+        }))
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl MiracastReceiverAdvertiser {
+    /// Makes the sink visible to Wi-Fi Direct sources and announces
+    /// every source that connects to the control session. Windows
+    /// brings the link up itself, addresses included.
+    fn listen_on_wifi_direct(&self, device_name: &str) -> Result<tokio::task::JoinHandle<()>> {
+        use crate::transport::p2p::LocalRole;
+        use crate::transport::windows_p2p::{GroupEvent, WindowsP2pClient};
+
+        let client = WindowsP2pClient::connect(LocalRole::Sink)
+            .map_err(|e| FerricastError::Receiver(e.to_string()))?;
+        let mut links = client
+            .listen_as_sink(device_name, &self.pairing)
+            .map_err(|e| FerricastError::Receiver(e.to_string()))?;
+        let rendezvous = self.rendezvous.clone();
+
+        Ok(tokio::spawn(async move {
+            // `client` lives in this task: the host advertises as a
+            // sink for as long as it does.
+            let mut playing: Option<SocketAddr> = None;
+            let mut departures = rendezvous.departures();
+            loop {
+                let event = tokio::select! {
+                    event = links.recv() => match event {
+                        Some(event) => event,
+                        None => break,
+                    },
+                    Ok(()) = departures.changed() => {
+                        let gone = *departures.borrow_and_update();
+                        // A source may end the session and keep the
+                        // connection. The sink takes no other source
+                        // until it is closed.
+                        if playing.take_if(|source| Some(*source) == gone).is_some() {
+                            client.hang_up();
+                        }
+                        continue;
+                    }
+                };
+                match event {
+                    GroupEvent::Started {
+                        addresses,
+                        source_port,
+                    } => {
+                        let rtsp = SocketAddr::new(addresses.peer.into(), source_port);
+                        tracing::info!(local = %addresses.local, source = %rtsp, "miracast sink: Wi-Fi Direct link up");
+                        playing = Some(rtsp);
+                        rendezvous.announce(rtsp);
+                    }
+                    GroupEvent::Finished => playing = None,
+                    GroupEvent::Pin(pin) => rendezvous.offer(pin),
+                }
+            }
         }))
     }
 }
