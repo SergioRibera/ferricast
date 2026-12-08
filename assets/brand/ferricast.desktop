@@ -13,14 +13,3 @@ StartupNotify=true
 StartupWMClass=ferricast
 MimeType=x-scheme-handler/ferricast;
 Keywords=cast;airplay;miracast;chromecast;screen;mirror;broadcast;
-Actions=receive;window;
-
-[Desktop Action receive]
-Name=Start as receiver
-Name[es]=Iniciar como receptor
-Exec=ferricast --receive
-
-[Desktop Action window]
-Name=Open ferricast window
-Name[es]=Abrir ventana de ferricast
-Exec=ferricast --window
