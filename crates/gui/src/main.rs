@@ -31,6 +31,7 @@ mod picker;
 mod receiver_window;
 mod autostart;
 mod config;
+mod device_name;
 mod runtime;
 mod settings;
 mod theme;

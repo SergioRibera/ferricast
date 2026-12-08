@@ -224,6 +224,10 @@ fn update_general(state: State<WindowState>, loaded: &Loaded, mutate: impl FnOnc
 
 // ── Reusable widgets ──────────────────────────────────────────────
 
+pub(super) fn card(p: &Palette, title: &str, blurb: &str, body: impl IntoElement) -> Rect {
+    section_card(p, title, blurb, body)
+}
+
 fn section_card(p: &Palette, title: &str, blurb: &str, body: impl IntoElement) -> Rect {
     rect()
         .width(Size::fill())
@@ -247,7 +251,7 @@ fn section_card(p: &Palette, title: &str, blurb: &str, body: impl IntoElement) -
         .child(body)
 }
 
-fn toggle_row(
+pub(super) fn toggle_row(
     p: &Palette,
     title: &str,
     blurb: &str,

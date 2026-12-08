@@ -27,7 +27,8 @@ use crate::config::{Settings, SettingsStore};
 use crate::runtime;
 use crate::theme::{Palette, ResolvedTheme, palette};
 
-mod general;
+pub(crate) mod general;
+mod receiver;
 
 // ── Public entry point ────────────────────────────────────────────
 
@@ -313,8 +314,8 @@ fn section_content(
 ) -> Rect {
     match section {
         Section::General => general::render(p, state, loaded),
-        Section::Receiver
-        | Section::Protocols
+        Section::Receiver => receiver::render(p, state, loaded),
+        Section::Protocols
         | Section::Codecs
         | Section::Capture
         | Section::Gpu
