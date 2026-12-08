@@ -27,6 +27,7 @@ use crate::config::{Settings, SettingsStore};
 use crate::runtime;
 use crate::theme::{Palette, ResolvedTheme, palette};
 
+mod capture;
 mod codecs;
 pub(crate) mod general;
 mod protocols;
@@ -319,10 +320,8 @@ fn section_content(
         Section::Receiver => receiver::render(p, state, loaded),
         Section::Protocols => protocols::render(p, state, loaded),
         Section::Codecs => codecs::render(p, state, loaded),
-        Section::Capture
-        | Section::Gpu
-        | Section::Permissions
-        | Section::About => placeholder(p, section),
+        Section::Capture => capture::render(p, state, loaded),
+        Section::Gpu | Section::Permissions | Section::About => placeholder(p, section),
     }
 }
 
