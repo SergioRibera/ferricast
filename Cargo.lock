@@ -2251,10 +2251,18 @@ dependencies = [
  "embed-resource",
  "ferricast",
  "ferricast-dbus",
+ "flume 0.11.1",
  "freya",
  "freya-skia-safe",
  "futures-util",
+ "gethostname 0.5.0",
  "glutin",
+ "istmo",
+ "istmo-autostart",
+ "istmo-build",
+ "istmo-core",
+ "istmo-data-store",
+ "istmo-plugins",
  "khronos-egl",
  "rodio",
  "rustls",
@@ -2401,6 +2409,7 @@ checksum = "da0e4dd2a88388a1f4ccc7c9ce104604dab68d9f408dc34cd45823d5a9069095"
 dependencies = [
  "futures-core",
  "futures-sink",
+ "nanorand",
  "spin",
 ]
 
@@ -2930,6 +2939,16 @@ checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
 dependencies = [
  "typenum",
  "version_check",
+]
+
+[[package]]
+name = "gethostname"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc3655aa6818d65bc620d6911f05aa7b6aeb596291e1e9f79e52df85583d1e30"
+dependencies = [
+ "rustix 0.38.44",
+ "windows-targets 0.52.6",
 ]
 
 [[package]]
@@ -3594,6 +3613,54 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
+name = "istmo"
+version = "0.1.1-alpha.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d02dc67bcfbbc18e4f740135ea4dd64d8567d563ea0b50094a793c760040e7c"
+dependencies = [
+ "istmo-android",
+ "istmo-core",
+ "istmo-ios",
+ "istmo-macros",
+ "istmo-plugins",
+]
+
+[[package]]
+name = "istmo-android"
+version = "0.1.1-alpha.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "046e0e0f2d9c1fd512edea6f5749362ed180f6f08f787a19d8818856a6e06a93"
+dependencies = [
+ "android-activity",
+ "flume 0.11.1",
+ "istmo-core",
+ "jni 0.21.1",
+ "ndk 0.9.0",
+ "ndk-sys 0.6.0+11769913",
+ "tracing",
+]
+
+[[package]]
+name = "istmo-autostart"
+version = "0.1.1-alpha.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed0a1d61f8a09b7a6080db8c2c768c30686dbcba838b33633c034e325b16197d"
+dependencies = [
+ "ashpd 0.14.3",
+ "flume 0.11.1",
+ "istmo-build",
+ "istmo-core",
+ "istmo-macros",
+ "objc2 0.6.4",
+ "objc2-foundation 0.3.2",
+ "objc2-service-management",
+ "pollster",
+ "tracing",
+ "windows 0.62.2",
+ "windows-registry",
+]
+
+[[package]]
 name = "istmo-build"
 version = "0.1.1-alpha.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3629,6 +3696,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "istmo-data-store"
+version = "0.1.1-alpha.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a8b9e6345ee7dee9532e1167e1b8f85afb97884359c648ffd08c86d2331dfb0"
+dependencies = [
+ "istmo-build",
+ "istmo-core",
+ "istmo-macros",
+ "pollster",
+ "tracing",
+ "wincode",
+]
+
+[[package]]
+name = "istmo-ios"
+version = "0.1.1-alpha.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f236cd609be9395b4d16ea4f7e7e8e7a1c871e51e9dde5c8c28d3d60818b531a"
+dependencies = [
+ "flume 0.11.1",
+ "istmo-core",
+ "objc2 0.6.4",
+ "objc2-foundation 0.3.2",
+ "tracing",
+]
+
+[[package]]
 name = "istmo-macros"
 version = "0.1.1-alpha.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3648,6 +3742,37 @@ dependencies = [
  "istmo-build",
  "istmo-core",
  "istmo-macros",
+]
+
+[[package]]
+name = "istmo-plugins"
+version = "0.1.1-alpha.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d61ac36af8b67be8dff85e546bc1d7121b2771116811cd9c22eff423f3f0e26c"
+dependencies = [
+ "block2 0.6.2",
+ "flume 0.11.1",
+ "istmo-build",
+ "istmo-core",
+ "istmo-macros",
+ "istmo-plugins-schema",
+ "js-sys",
+ "libc",
+ "objc2 0.6.4",
+ "pollster",
+ "tracing",
+ "wincode",
+ "windows-sys 0.60.2",
+ "zbus 5.19.0",
+]
+
+[[package]]
+name = "istmo-plugins-schema"
+version = "0.1.1-alpha.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86114f024e99e116e5e6c6e509c0dbb9d765a80ea4459f0bbbf772434580002c"
+dependencies = [
+ "istmo-build",
 ]
 
 [[package]]
@@ -4202,6 +4327,15 @@ dependencies = [
  "web-sys",
  "windows 0.62.2",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "nanorand"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a51313c5820b0b02bd422f4b44776fbf47961755c74ce64afc73bfad10226c3"
+dependencies = [
+ "getrandom 0.2.17",
 ]
 
 [[package]]
@@ -4871,6 +5005,29 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-core-media",
  "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-security"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "709fe137109bd1e8b5a99390f77a7d8b2961dafc1a1c5db8f2e60329ad6d895a"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.4",
+ "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-service-management"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b213642d6959cc6023ceb1217aa595eaaf09b8094ce95127c103cab611fe65e8"
+dependencies = [
+ "objc2 0.6.4",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-security",
 ]
 
 [[package]]
@@ -7912,6 +8069,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-registry"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02752bf7fbdcce7f2a27a742f798510f3e5ad88dbe84871e5168e2120c3d5720"
+dependencies = [
+ "windows-link",
+ "windows-result 0.4.1",
+ "windows-strings",
+]
+
+[[package]]
 name = "windows-result"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8547,7 +8715,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414"
 dependencies = [
  "as-raw-xcb-connection",
- "gethostname",
+ "gethostname 1.1.0",
  "libc",
  "libloading 0.8.9",
  "once_cell",
@@ -8562,7 +8730,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a8885a854a8bfdf87a301e53e41b17c5f8f33639903131338b997b1eb614f44"
 dependencies = [
  "as-raw-xcb-connection",
- "gethostname",
+ "gethostname 1.1.0",
  "libc",
  "libloading 0.9.1",
  "once_cell",

@@ -56,12 +56,14 @@ fn theme_row(p: &Palette, state: State<WindowState>, loaded: Loaded, mode: Theme
     let state_for_click = state;
     rect()
         .width(Size::fill())
+        .height(Size::px(48.))
         .background(palette_rgb(p.bg_surface))
         .corner_radius(8.)
         .border(Border::new().fill(border_color).width(2.))
-        .padding(Gaps::new(12., 16., 12., 16.))
+        .padding(Gaps::new(0., 16., 0., 16.))
         .horizontal()
         .cross_align(Alignment::center())
+        .content(Content::Flex)
         .spacing(16.)
         .on_press(move |_| {
             let mut settings = loaded.settings.clone();
@@ -70,17 +72,23 @@ fn theme_row(p: &Palette, state: State<WindowState>, loaded: Loaded, mode: Theme
             save_in_background(&loaded, settings, state_for_click);
         })
         .child(
-            label()
-                .text(label_text)
-                .font_size(14.)
-                .color(palette_rgb(p.fg_default)),
+            rect()
+                .width(Size::flex(1.))
+                .cross_align(Alignment::center())
+                .child(
+                    label()
+                        .text(label_text)
+                        .font_size(14.)
+                        .color(palette_rgb(p.fg_default)),
+                ),
         )
-        .child(rect().width(Size::flex(1.)))
         .child(
             label()
                 .text(hint)
                 .font_size(11.)
-                .color(palette_rgb(p.fg_muted)),
+                .color(palette_rgb(p.fg_muted))
+                .max_lines(1)
+                .text_overflow(TextOverflow::Ellipsis),
         )
 }
 

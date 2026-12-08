@@ -474,6 +474,33 @@ fn palette_rgb(c: crate::theme::Rgb) -> (u8, u8, u8) {
     c.into()
 }
 
+/// Monochrome protocol chip — `design/DESIGN.md` §Icons says never
+/// reproduce vendor logos in the UI (trademark risk + visual noise);
+/// each supported protocol gets a single-letter token-form chip
+/// instead. 32×32, rounded, drawn with `fg_default` on `bg_surface_alt`.
+fn protocol_chip(p: &crate::theme::Palette, protocol: &'static str) -> Rect {
+    let glyph = match protocol {
+        "chromecast" => "C",
+        "airplay" => "A",
+        "miracast" => "M",
+        "ferricast" => "F",
+        _ => "·",
+    };
+    rect()
+        .width(Size::px(32.))
+        .height(Size::px(32.))
+        .corner_radius(16.)
+        .background(palette_rgb(p.bg_surface_alt))
+        .border(Border::new().fill(palette_rgb(p.border_strong)).width(1.))
+        .center()
+        .child(
+            label()
+                .text(glyph)
+                .font_size(14.)
+                .color(palette_rgb(p.fg_default)),
+        )
+}
+
 /// First-paint hint shown when discovery has not surfaced anything yet.
 /// Copy mirrors `design/DESIGN.md` → voice samples.
 fn empty_state(p: &crate::theme::Palette) -> Rect {
@@ -669,18 +696,7 @@ impl Component for DeviceCard {
             _ if active => p.signal_warn,
             _ => p.border,
         };
-        let icon_fg = p.fg_default;
-
-        let icon = SvgViewer::new(self.device.protocol_icon.clone())
-            .show_loader(false)
-            .error_renderer(|_| rect().width(Size::px(32.)).height(Size::px(32.)).into())
-            .width(Size::px(32.))
-            .height(Size::px(32.));
-        let icon = if self.device.protocol == "chromecast" {
-            icon.fill(Color::from(palette_rgb(icon_fg)))
-        } else {
-            icon.stroke(Color::from(palette_rgb(icon_fg)))
-        };
+        let chip = protocol_chip(p, self.device.protocol);
 
         rect()
             .width(Size::fill())
@@ -699,7 +715,7 @@ impl Component for DeviceCard {
                     (on_request_picker)();
                 }
             })
-            .child(rect().center().child(icon))
+            .child(chip)
             .child(
                 rect()
                     .width(Size::fill())
@@ -717,13 +733,6 @@ impl Component for DeviceCard {
                             .font_size(12.)
                             .max_lines(1)
                             .color(status_color),
-                    )
-                    .child(
-                        label()
-                            .text(self.device.addresses.to_string())
-                            .font_size(11.)
-                            .max_lines(1)
-                            .color(palette_rgb(p.fg_subtle)),
                     ),
             )
     }
