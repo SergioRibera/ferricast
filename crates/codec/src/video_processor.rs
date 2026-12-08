@@ -232,7 +232,8 @@ impl Conversion {
                 let top_left = colour
                     .and_then(|colour| colour.chroma_location)
                     .is_some_and(|location| location == ChromaLocation::TopLeft);
-                let pq = colour.is_some_and(|colour| colour.transfer == TransferCharacteristics::Pq);
+                let pq =
+                    colour.is_some_and(|colour| colour.transfer == TransferCharacteristics::Pq);
                 // The gamma-named pair converts any transfer untouched
                 // (both sides name the same one); the PQ-named pair says
                 // the same of PQ pictures in the words HDR drivers expect.

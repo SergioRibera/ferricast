@@ -28,9 +28,13 @@
 //! transform that is not Direct3D 11 aware is read back to system memory
 //! instead. BGRA / RGBA textures of any size (screen capture) are turned
 //! into NV12 textures of the session on that device by the Direct3D 11
-//! video processor ([`Converter`]: colour conversion, scaling and
-//! letterbox in one blit), so they never leave the GPU either; other
-//! textures, and every one after a failed conversion, are read back.
+//! video processor ([`Converter`]: colour conversion, scaling, letterbox
+//! and the turn of a rotated output in one blit), so they never leave
+//! the GPU either. Other textures are read back, and so are those the
+//! processor cannot convert ([`Degradation`]): a kind of texture it does
+//! not take is not offered again, while a call that failed for the
+//! moment (a device being reset) is tried again a few times, further
+//! and further apart.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -38,11 +42,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use ferricast_codec::bitstream::{self, NalSyntax, ParameterSets};
 use ferricast_codec::gpu::GpuInput as _;
+use ferricast_codec::video_processor::Degradation;
 use ferricast_codec::{OpenFn, ProbeFn, VideoEncoderSession};
 use ferricast_core::{
     BitDepth, CapturedFrame, Codec, CodecError, CodecResult, CodecTarget, ColourDescription,
     ColourRange, EncodedFrame, EncoderConfig, GpuAffinity, GpuId, H264Profile, Luid, NativeFrame,
-    NativeSurface, Operation, PixelFormat,
+    NativeSurface, Operation, Orientation, PixelFormat,
 };
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
@@ -60,8 +65,8 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::core::GUID;
 
 use super::mf::{
-    self, BACKEND, Converter, D3d11Texture, Device, Kind, MfResult, Output, Search, Transform,
-    Worker, colour_attributes, hns, media_type, micros, pack, set_codec_u32, set_hdr,
+    self, BACKEND, ConvertError, Converter, D3d11Texture, Device, Kind, MfResult, Output, Search,
+    Transform, Worker, colour_attributes, hns, media_type, micros, pack, set_codec_u32, set_hdr,
 };
 use crate::frame_view::FrameView;
 use crate::nv12::{self, Nv12Layout, fill_u16};
@@ -263,6 +268,29 @@ enum Gpu {
     Refused(Device),
 }
 
+/// What makes two textures the same to the converter: one that fails
+/// on a texture fails on every other like it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Source {
+    adapter: Option<Luid>,
+    format: PixelFormat,
+    /// The visible picture, before the turn.
+    size: (u32, u32),
+    orientation: Orientation,
+}
+
+impl Source {
+    fn of(texture: &D3d11Texture) -> Self {
+        let visible = texture.visible();
+        Self {
+            adapter: texture.adapter(),
+            format: NativeSurface::format(texture),
+            size: (visible.width, visible.height),
+            orientation: texture.orientation(),
+        }
+    }
+}
+
 /// The encoder state on its worker thread.
 struct Session {
     search: Search,
@@ -281,8 +309,8 @@ struct Session {
     /// Turns RGB textures (screen capture) into NV12 ones of the session's
     /// size on the bound device; `None` until the first one comes.
     converter: Option<Converter>,
-    /// The converter failed once: RGB textures are read back from then on.
-    convert_refused: bool,
+    /// Which textures the converter is still offered.
+    conversion: Degradation<Source>,
     scaler: FrameScaler,
     keyframe_requested: bool,
     parameter_sets: ParameterSets,
@@ -501,7 +529,7 @@ impl Session {
             alignment,
             gpu,
             converter: None,
-            convert_refused: false,
+            conversion: Degradation::default(),
             scaler: FrameScaler::default(),
             keyframe_requested: false,
             parameter_sets,
@@ -601,30 +629,31 @@ impl Session {
     }
 
     /// Whether `texture` can go in as it is: the encoder's input format
-    /// and size, the whole texture visible.
+    /// and size, the whole texture visible and upright.
     fn takes_texture(&self, texture: &D3d11Texture) -> bool {
         let visible = texture.visible();
         NativeSurface::format(texture) == self.input
+            && texture.orientation().is_identity()
             && texture.size() == (self.size.width, self.size.height)
             && (visible.x, visible.y, visible.width, visible.height)
                 == (0, 0, self.size.width, self.size.height)
     }
 
-    /// Whether `texture` can be converted into the input on the GPU: an RGB
-    /// texture (any size) for an NV12 session whose converter has not
-    /// failed.
-    fn converts(&self, texture: &D3d11Texture) -> bool {
+    /// Whether the conversion of `texture` into the input is tried on the
+    /// GPU: an RGB texture (any size) for an NV12 session, of a kind the
+    /// converter has not given up on. Asked once per picture.
+    fn converts(&mut self, texture: &D3d11Texture) -> bool {
         self.input == PixelFormat::Nv12
-            && !self.convert_refused
             && matches!(
                 NativeSurface::format(texture),
                 PixelFormat::Bgra | PixelFormat::Rgba
             )
+            && self.conversion.allows(Source::of(texture))
     }
 
     /// `texture` as an NV12 texture of the session, through the bound
     /// device's converter (made on first use).
-    fn convert(&mut self, texture: &D3d11Texture) -> CodecResult<D3d11Texture> {
+    fn convert(&mut self, texture: &D3d11Texture) -> Result<D3d11Texture, ConvertError> {
         let visible = texture.visible();
         if self
             .converter
@@ -636,7 +665,8 @@ impl Session {
                     BACKEND,
                     Operation::Encode,
                     "no Direct3D 11 device bound to convert on",
-                ));
+                )
+                .into());
             };
             self.converter = Some(device.converter(
                 (visible.width, visible.height),
@@ -698,12 +728,12 @@ impl Session {
         } else {
             match self.convert(texture) {
                 Ok(nv12) => {
+                    self.conversion.succeeded();
                     converted = nv12;
                     &converted
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "converting textures to NV12 on the GPU failed; they are read back");
-                    self.convert_refused = true;
+                    self.conversion_failed(&error);
                     return Ok(None);
                 }
             }
@@ -716,6 +746,27 @@ impl Session {
             sample
         };
         Ok(Some(sample))
+    }
+
+    /// Notes a conversion that failed: the texture is read back, and so
+    /// are the next ones like it for as long as the failure calls for.
+    fn conversion_failed(&mut self, error: &ConvertError) {
+        // A removed device takes the converter's textures with it; the
+        // capture's next ones come from a new device.
+        if self.converter.as_ref().is_some_and(Converter::device_lost) {
+            self.converter = None;
+        }
+        if self.conversion.failed(error.failure()) {
+            tracing::warn!(
+                %error,
+                "converting these textures to NV12 on the GPU is given up; they are read back"
+            );
+        } else {
+            tracing::warn!(
+                %error,
+                "converting a texture to NV12 on the GPU failed; it is read back and the conversion tried again later"
+            );
+        }
     }
 
     /// Rebuilds the session on `texture`'s device, keeping the packets

@@ -3,9 +3,15 @@
 //! Hardware encoder MFTs take NV12; screen capture (Windows.Graphics.Capture,
 //! DXGI) hands over BGRA. [`Converter`] blits each captured texture into an
 //! NV12 texture of the encoder's size on the capture's own device
-//! (`ID3D11VideoContext::VideoProcessorBlt`: colour conversion, scaling and
-//! letterboxing in one pass), so the picture never leaves the GPU.
+//! (`ID3D11VideoContext::VideoProcessorBlt`: colour conversion, scaling,
+//! letterboxing and the turn of a rotated output in one pass), so the
+//! picture never leaves the GPU.
 //!
+//! - A texture that still has to be turned upright
+//!   ([`D3d11Texture::orientation`]: DXGI duplicates a rotated output the
+//!   way it is scanned out) is turned by the processor's stream rotation
+//!   where the driver offers it; a mirrored one, which no rotation
+//!   makes, is refused ([`ConvertError::Unsupported`]).
 //! - Input views are cached per source texture (a capture pool recycles a
 //!   handful), the least recently used one dropped past
 //!   [`INPUT_VIEWS`]. A texture the video processor cannot view (bind
@@ -25,12 +31,16 @@ use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_VIDEO_ENCODER, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-    D3D11_VIDEO_PROCESSOR_COLOR_SPACE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
+    D3D11_VIDEO_PROCESSOR_CAPS, D3D11_VIDEO_PROCESSOR_COLOR_SPACE,
+    D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION,
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
-    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
-    D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device, ID3D11Texture2D,
-    ID3D11VideoContext, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
+    D3D11_VIDEO_PROCESSOR_ROTATION, D3D11_VIDEO_PROCESSOR_ROTATION_90,
+    D3D11_VIDEO_PROCESSOR_ROTATION_180, D3D11_VIDEO_PROCESSOR_ROTATION_270,
+    D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY, D3D11_VIDEO_PROCESSOR_STREAM,
+    D3D11_VIDEO_USAGE_PLAYBACK_NORMAL, D3D11_VPIV_DIMENSION_TEXTURE2D,
+    D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device, ID3D11Texture2D, ID3D11VideoContext,
+    ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
     ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC};
@@ -38,6 +48,39 @@ use windows::core::Interface;
 
 use super::super::{BACKEND, MfResult};
 use super::{ContextLock, D3d11Texture, Rect, describe};
+use crate::video_processor::{Failure, Placement, Turn};
+
+// `Turn`'s discriminants are handed to Direct3D as they are.
+const _: () = assert!(
+    D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY.0 == Turn::Identity.code()
+        && D3D11_VIDEO_PROCESSOR_ROTATION_90.0 == Turn::Quarter.code()
+        && D3D11_VIDEO_PROCESSOR_ROTATION_180.0 == Turn::Half.code()
+        && D3D11_VIDEO_PROCESSOR_ROTATION_270.0 == Turn::ThreeQuarters.code()
+);
+
+/// Why a texture was not converted.
+#[derive(Debug, thiserror::Error)]
+pub enum ConvertError {
+    /// The converter cannot take textures like this one, whatever the
+    /// moment: not worth asking again.
+    #[error("the Direct3D 11 video processor does not convert this texture: {0}")]
+    Unsupported(&'static str),
+    /// A Direct3D call failed, which may pass (a device being reset,
+    /// memory that ran out).
+    #[error(transparent)]
+    Failed(#[from] CodecError),
+}
+
+impl ConvertError {
+    /// Whether the conversion is worth another try later.
+    #[must_use]
+    pub const fn failure(&self) -> Failure {
+        match self {
+            Self::Unsupported(_) => Failure::Unsupported,
+            Self::Failed(_) => Failure::Transient,
+        }
+    }
+}
 
 /// Source textures whose input views are kept.
 const INPUT_VIEWS: usize = 8;
@@ -70,6 +113,8 @@ pub struct Converter {
     video: ID3D11VideoDevice,
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
+    /// Whether the processor turns its input stream.
+    rotates: bool,
     /// The input size the enumerator was created for.
     input: (u32, u32),
     width: u32,
@@ -110,52 +155,31 @@ fn output_space(colour: ColourDescription) -> D3D11_VIDEO_PROCESSOR_COLOR_SPACE 
 const INPUT_SPACE: D3D11_VIDEO_PROCESSOR_COLOR_SPACE =
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
 
-/// Where a `source` picture goes in a `target` frame: as large as fits,
-/// aspect kept, centred, on even pixels (4:2:0 chroma).
-fn letterbox(source: (u32, u32), target: (u32, u32)) -> RECT {
-    let (sw, sh) = (u64::from(source.0.max(1)), u64::from(source.1.max(1)));
-    let (tw, th) = (u64::from(target.0), u64::from(target.1));
-    let (w, h) = if sw * th > sh * tw {
-        (tw, (sh * tw / sw).min(th))
-    } else {
-        ((sw * th / sh).min(tw), th)
-    };
-    let even = |v: u64| i32::try_from(v & !1).unwrap_or(i32::MAX);
-    let (w, h) = (even(w.max(2)), even(h.max(2)));
-    let left = even((tw - u64::try_from(w).unwrap_or(0)) / 2);
-    let top = even((th - u64::try_from(h).unwrap_or(0)) / 2);
-    RECT {
-        left,
-        top,
-        right: left + w,
-        bottom: top + h,
-    }
-}
-
 impl Converter {
     /// A converter on `device` into `width`×`height` NV12 pictures of
     /// `colour`, for `input`-sized sources (the processor scales any
     /// size; the hint lets the driver pick its mode).
     ///
     /// # Errors
-    /// The device has no video processor, or it cannot write NV12.
+    /// [`ConvertError::Unsupported`] when the device has no video
+    /// processor or it cannot write NV12; a failed call otherwise.
     pub fn new(
         device: &ID3D11Device,
         input: (u32, u32),
         width: u32,
         height: u32,
         colour: ColourDescription,
-    ) -> CodecResult<Self> {
-        let op = Operation::Encode;
+    ) -> Result<Self, ConvertError> {
         let video = device
             .cast::<ID3D11VideoDevice>()
-            .mf(op, "QueryInterface(ID3D11VideoDevice)")?;
-        let (enumerator, processor) = Self::processor(&video, input, (width, height))?;
+            .map_err(|_| ConvertError::Unsupported("the device has no video interface"))?;
+        let (enumerator, processor, rotates) = Self::processor(&video, input, (width, height))?;
         Ok(Self {
             device: device.clone(),
             video,
             enumerator,
             processor,
+            rotates,
             input,
             width,
             height,
@@ -171,7 +195,7 @@ impl Converter {
         video: &ID3D11VideoDevice,
         input: (u32, u32),
         output: (u32, u32),
-    ) -> CodecResult<(ID3D11VideoProcessorEnumerator, ID3D11VideoProcessor)> {
+    ) -> Result<(ID3D11VideoProcessorEnumerator, ID3D11VideoProcessor, bool), ConvertError> {
         let op = Operation::Encode;
         let rate = DXGI_RATIONAL {
             Numerator: 60,
@@ -196,14 +220,26 @@ impl Converter {
             "ID3D11VideoProcessorEnumerator::CheckVideoProcessorFormat",
         )?;
         if support & OUTPUT_SUPPORT == 0 {
-            return Err(fail(
-                "the Direct3D 11 video processor cannot write NV12 here".into(),
-            ));
+            return Err(ConvertError::Unsupported("it cannot write NV12 here"));
         }
+        let mut caps = D3D11_VIDEO_PROCESSOR_CAPS::default();
+        // SAFETY: valid out-pointer; plain COM call on the live enumerator.
+        unsafe { enumerator.GetVideoProcessorCaps(&raw mut caps) }
+            .mf(op, "ID3D11VideoProcessorEnumerator::GetVideoProcessorCaps")?;
+        let rotation = u32::try_from(D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION.0).unwrap_or(0);
+        let rotates = caps.FeatureCaps & rotation != 0;
         // SAFETY: plain COM call; rate conversion 0 is always valid.
         let processor = unsafe { video.CreateVideoProcessor(&enumerator, 0) }
             .mf(op, "ID3D11VideoDevice::CreateVideoProcessor")?;
-        Ok((enumerator, processor))
+        Ok((enumerator, processor, rotates))
+    }
+
+    /// Whether the converter's device was removed or reset: its textures
+    /// are gone with it, and the next ones come from a new device.
+    #[must_use]
+    pub fn device_lost(&self) -> bool {
+        // SAFETY: plain COM call on a live device.
+        unsafe { self.device.GetDeviceRemovedReason() }.is_err()
     }
 
     /// Whether `texture` lives on this converter's device.
@@ -214,41 +250,19 @@ impl Converter {
             .is_ok_and(|device| device == self.device)
     }
 
-    /// `source`'s visible picture as a new NV12 texture of the
-    /// converter's size, letterboxed. The texture is written by the GPU
-    /// in order with every later use of the device, so it may be handed
-    /// to the encoder at once.
+    /// `source`'s visible picture, turned upright, as a new NV12 texture
+    /// of the converter's size, letterboxed. The texture is written by
+    /// the GPU in order with every later use of the device, so it may be
+    /// handed to the encoder at once.
     ///
     /// # Errors
-    /// A source of another device or not RGB, or a failed view, copy or
-    /// blit.
-    pub fn convert(&mut self, source: &D3d11Texture) -> CodecResult<D3d11Texture> {
+    /// [`ConvertError::Unsupported`] for a source of another device, not
+    /// RGB, mirrored, or turned where the processor has no rotation;
+    /// [`ConvertError::Failed`] for a failed view, copy or blit.
+    pub fn convert(&mut self, source: &D3d11Texture) -> Result<D3d11Texture, ConvertError> {
         let op = Operation::Encode;
-        if !matches!(
-            ferricast_core::NativeSurface::format(source),
-            PixelFormat::Bgra | PixelFormat::Rgba
-        ) || !self.on_device_of(source)
-        {
-            return Err(fail(
-                "the converter takes BGRA / RGBA textures of its own device".into(),
-            ));
-        }
+        let turn = self.prepare(source)?;
         let visible = source.visible();
-        if (visible.width, visible.height) != self.input {
-            // The enumerator was made for another input size: some drivers
-            // only scale within the sizes it names.
-            let (enumerator, processor) = Self::processor(
-                &self.video,
-                (visible.width, visible.height),
-                (self.width, self.height),
-            )?;
-            self.enumerator = enumerator;
-            self.processor = processor;
-            self.input = (visible.width, visible.height);
-            self.views.clear();
-            self.outputs.clear();
-            self.staging = None;
-        }
         let lock = ContextLock::enter(&self.device).mf(op, "ID3D11Multithread::Enter")?;
         let video_context = lock
             .context
@@ -256,7 +270,19 @@ impl Converter {
             .mf(op, "QueryInterface(ID3D11VideoContext)")?;
         let (input, source_rect) = self.input_view(&lock, source)?;
         let output = self.output()?;
-        let dest = letterbox((visible.width, visible.height), (self.width, self.height));
+        // The source rectangle is in the texture as it is, the
+        // destination in the frame after the turn.
+        let placed = Placement::of_turned(
+            (visible.width, visible.height),
+            turn,
+            (self.width, self.height),
+        );
+        let dest = RECT {
+            left: placed.left,
+            top: placed.top,
+            right: placed.right,
+            bottom: placed.bottom,
+        };
         let full = RECT {
             left: 0,
             top: 0,
@@ -298,6 +324,15 @@ impl Converter {
                 true,
                 Some(&raw const dest),
             );
+            if self.rotates {
+                // Set every time: the state stays on the processor.
+                video_context.VideoProcessorSetStreamRotation(
+                    &self.processor,
+                    0,
+                    !turn.is_identity(),
+                    D3D11_VIDEO_PROCESSOR_ROTATION(turn.code()),
+                );
+            }
             video_context.VideoProcessorSetOutputTargetRect(
                 &self.processor,
                 true,
@@ -310,7 +345,7 @@ impl Converter {
         drop(std::mem::ManuallyDrop::into_inner(stream.pInputSurface));
         drop(lock);
         blitted.mf(op, "ID3D11VideoContext::VideoProcessorBlt")?;
-        D3d11Texture::new(
+        Ok(D3d11Texture::new(
             output.texture,
             0,
             Rect {
@@ -319,7 +354,46 @@ impl Converter {
                 width: self.width,
                 height: self.height,
             },
-        )
+        )?)
+    }
+
+    /// Checks that `source` is one the converter takes and makes the
+    /// processor fit its size; the turn that sets it upright.
+    fn prepare(&mut self, source: &D3d11Texture) -> Result<Turn, ConvertError> {
+        if !matches!(
+            ferricast_core::NativeSurface::format(source),
+            PixelFormat::Bgra | PixelFormat::Rgba
+        ) || !self.on_device_of(source)
+        {
+            return Err(ConvertError::Unsupported(
+                "it takes BGRA / RGBA textures of its own device",
+            ));
+        }
+        let turn = Turn::of(source.orientation())
+            .ok_or(ConvertError::Unsupported("a mirrored picture"))?;
+        let visible = source.visible();
+        if (visible.width, visible.height) != self.input {
+            // The enumerator was made for another input size: some drivers
+            // only scale within the sizes it names.
+            let (enumerator, processor, rotates) = Self::processor(
+                &self.video,
+                (visible.width, visible.height),
+                (self.width, self.height),
+            )?;
+            self.enumerator = enumerator;
+            self.processor = processor;
+            self.rotates = rotates;
+            self.input = (visible.width, visible.height);
+            self.views.clear();
+            self.outputs.clear();
+            self.staging = None;
+        }
+        if !turn.is_identity() && !self.rotates {
+            return Err(ConvertError::Unsupported(
+                "a turned picture, on a driver without stream rotation",
+            ));
+        }
+        Ok(turn)
     }
 
     /// The input view of `source` (cached), or of the staging copy of it,
@@ -551,32 +625,6 @@ struct OutputRef {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_wider_picture_is_letterboxed_top_and_bottom() {
-        let rect = letterbox((3840, 1600), (1920, 1080));
-        assert_eq!((rect.left, rect.right), (0, 1920));
-        assert_eq!(rect.bottom - rect.top, 800);
-        assert_eq!(rect.top, 140);
-    }
-
-    #[test]
-    fn a_taller_picture_is_pillarboxed_on_even_pixels() {
-        let rect = letterbox((1080, 1920), (1920, 1080));
-        assert_eq!((rect.top, rect.bottom), (0, 1080));
-        assert_eq!(rect.left % 2, 0);
-        assert_eq!((rect.right - rect.left) % 2, 0);
-        assert_eq!(rect.right - rect.left, 606);
-    }
-
-    #[test]
-    fn the_same_size_fills_the_frame() {
-        let rect = letterbox((1280, 720), (1280, 720));
-        assert_eq!(
-            (rect.left, rect.top, rect.right, rect.bottom),
-            (0, 0, 1280, 720)
-        );
-    }
 
     #[test]
     fn colour_spaces_follow_the_session() {
