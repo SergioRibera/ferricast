@@ -561,7 +561,7 @@ impl<C: NvencCodec> NvencEncoder<C> {
                 // there (the kernels read it in place).
                 #[cfg(all(target_os = "windows", feature = "media-foundation"))]
                 if let Some(texture) = native.surface::<ferricast_codec::mf::D3d11Texture>()
-                    && !self.d3d11.refused()
+                    && self.d3d11.allows(texture)
                     && self.fit_d3d11(texture, options).is_ok()
                 {
                     return Ok(Some(CapturedFrame::Native(native)));
@@ -809,6 +809,12 @@ impl<C: NvencCodec> VideoEncoder for NvencEncoder<C> {
 /// Direct3D 11 capture textures mapped into CUDA (Windows): each texture
 /// of the capture pool is registered once and kept, so a frame costs a
 /// map, the fit kernels and an unmap.
+///
+/// CUDA maps the textures of its own adapter only, and Direct3D 11
+/// shares none across adapters, so those of another adapter (a screen
+/// on the integrated GPU, NVENC on the discrete one) are read back.
+/// That is decided per adapter: a capture that moves to the encoder's
+/// GPU is mapped again.
 #[cfg(all(target_os = "windows", feature = "media-foundation"))]
 pub(crate) mod d3d11_input {
     use std::sync::Arc;
@@ -816,6 +822,7 @@ pub(crate) mod d3d11_input {
     use ferricast_codec::cuda::nvcodec::cuda::Context;
     use ferricast_codec::cuda::nvcodec::d3d11::D3d11Resource;
     use ferricast_codec::mf::D3d11Texture;
+    use ferricast_codec::video_processor::{Degradation, Failure};
     use ferricast_core::Luid;
     use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
     use windows::core::Interface as _;
@@ -838,15 +845,17 @@ pub(crate) mod d3d11_input {
     pub(crate) struct State {
         /// Least recently used first.
         entries: Vec<Entry>,
-        /// CUDA refused a texture (another adapter's, no interop): every
-        /// later one is read back without retrying.
-        refused: bool,
+        /// Which adapter's textures CUDA is still offered: another
+        /// adapter's are never mapped, and a registration that failed is
+        /// tried again a few times, further and further apart.
+        mapping: Degradation<Option<Luid>>,
     }
 
     impl State {
-        /// Whether D3D11 textures are read back instead.
-        pub(crate) const fn refused(&self) -> bool {
-            self.refused
+        /// Whether mapping `texture` is tried rather than reading it
+        /// back. Asked once per picture.
+        pub(crate) fn allows(&mut self, texture: &D3d11Texture) -> bool {
+            self.mapping.allows(texture.adapter())
         }
 
         /// `texture`'s registration with `context`, made on first use.
@@ -861,6 +870,7 @@ pub(crate) mod d3d11_input {
             }) {
                 let entry = self.entries.remove(index);
                 self.entries.push(entry);
+                self.mapping.succeeded();
             } else {
                 // A texture of another adapter (capture on the integrated
                 // GPU, NVENC on the discrete one) cannot be mapped: read
@@ -875,7 +885,7 @@ pub(crate) mod d3d11_input {
                         nvenc = %encoder_adapter,
                         "NVENC: the capture's D3D11 textures are on another adapter; they are read back"
                     );
-                    self.refused = true;
+                    self.mapping.failed(Failure::Unsupported);
                     return Err(Error::Unsupported(
                         "a D3D11 texture of another adapter".into(),
                     ));
@@ -887,11 +897,15 @@ pub(crate) mod d3d11_input {
                 let resource = match registered {
                     Ok(resource) => resource,
                     Err(error) => {
-                        tracing::warn!(%error, "NVENC: CUDA cannot map the capture's D3D11 textures; they are read back");
-                        self.refused = true;
+                        if self.mapping.failed(Failure::Transient) {
+                            tracing::warn!(%error, "NVENC: CUDA cannot map the capture's D3D11 textures; they are read back");
+                        } else {
+                            tracing::warn!(%error, "NVENC: CUDA did not map a D3D11 texture of the capture; it is read back and the mapping tried again later");
+                        }
                         return Err(error.into());
                     }
                 };
+                self.mapping.succeeded();
                 if self.entries.len() >= MAX_TEXTURES {
                     self.entries.remove(0);
                 }

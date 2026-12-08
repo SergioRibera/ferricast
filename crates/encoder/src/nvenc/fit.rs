@@ -237,7 +237,10 @@ fn rgb_matrix(colour: ColourDescription) -> Option<Matrix> {
 
 /// A capture's orientation as the kernels take it (the same mirror, then
 /// clockwise rotation).
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(target_os = "windows", feature = "media-foundation")
+))]
 fn kernel_orientation(orientation: ferricast_core::Orientation) -> Orientation {
     use ferricast_codec::cuda::nvcodec::kernels::Rotation;
     use ferricast_core::Rotation as Turn;
@@ -430,7 +433,8 @@ impl<C: NvencCodec> NvencEncoder<C> {
     }
 
     /// Fits a Direct3D 11 capture texture (BGRA / RGBA, mapped into CUDA)
-    /// into the session and encodes it: the picture never leaves the GPU.
+    /// into the session and encodes it, turned upright by the kernels
+    /// when it is of a rotated output: the picture never leaves the GPU.
     #[cfg(all(target_os = "windows", feature = "media-foundation"))]
     pub(super) fn fit_d3d11(
         &mut self,
@@ -461,7 +465,8 @@ impl<C: NvencCodec> NvencEncoder<C> {
         let visible = texture.visible();
         let source = Source {
             size: FrameSize::new(width, height),
-            orientation: Orientation::IDENTITY,
+            // The crop is taken first, then turned.
+            orientation: kernel_orientation(texture.orientation()),
             crop: Some(Rect::new(
                 visible.x,
                 visible.y,
