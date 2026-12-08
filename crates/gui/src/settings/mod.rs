@@ -28,6 +28,7 @@ use crate::runtime;
 use crate::theme::{Palette, ResolvedTheme, palette};
 
 pub(crate) mod general;
+mod protocols;
 mod receiver;
 
 // ── Public entry point ────────────────────────────────────────────
@@ -315,8 +316,8 @@ fn section_content(
     match section {
         Section::General => general::render(p, state, loaded),
         Section::Receiver => receiver::render(p, state, loaded),
-        Section::Protocols
-        | Section::Codecs
+        Section::Protocols => protocols::render(p, state, loaded),
+        Section::Codecs
         | Section::Capture
         | Section::Gpu
         | Section::Permissions
