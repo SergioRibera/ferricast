@@ -28,7 +28,7 @@ pub struct ReceiverWindowReq {
     pub remote: ferricast::RemoteSender,
     pub info: ferricast::MediaInfo,
     pub counters: Arc<receiver_window::ReceiverCounters>,
-    pub video_rx: tokio::sync::mpsc::Receiver<receiver_window::VideoFrame>,
+    pub video_rx: receiver_window::VideoReceiver,
     pub audio_rx: tokio::sync::mpsc::Receiver<receiver_window::AudioBuf>,
 }
 

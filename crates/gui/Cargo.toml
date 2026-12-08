@@ -96,11 +96,16 @@ rodio = { version = "0.20", default-features = false, features = ["symphonia-aac
 # GPU backends per platform (GL and Vulkan on Linux and Windows, Metal on
 # macOS), and only those combinations have a prebuilt Skia.
 skia-safe = { version = "0.105.0-beta.5", package = "freya-skia-safe", default-features = false }
+thiserror.workspace = true
 
 # The D-Bus service and its client subcommands: there is no session bus
 # off Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
 ferricast-dbus.workspace = true
+# Imports VA-API's DMA-BUF planes as textures of the receiver window's
+# OpenGL context; `dynamic` loads the libEGL the renderer already uses
+# instead of linking one.
+khronos-egl = { version = "6.0.0", features = ["dynamic"] }
 zbus.workspace = true
 
 [target."cfg(windows)".dependencies]
@@ -109,6 +114,8 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 [dev-dependencies]
 # Headless Vulkan device for the receiver window's GPU video tests.
 ash = "0.38"
+# Headless EGL context for the receiver window's OpenGL video tests.
+glutin = { version = "0.32.3", default-features = false, features = ["egl"] }
 # Scratch directories for the log rotation tests.
 tempfile = "3.27"
 # Paused-clock tests for the picker's listing timeouts.

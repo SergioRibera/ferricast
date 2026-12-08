@@ -63,8 +63,8 @@ pub use frame::{
 };
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use frame::{
-    DmaBufFd, DmaBufId, DmaBufImporter, DmaBufPlane, DrmDevice, FrameSync, GpuFrame, SyncWait,
-    Syncobj, SyncobjDevice,
+    DmaBufFd, DmaBufId, DmaBufImage, DmaBufImporter, DmaBufPlane, DmaBufSurface, DrmDevice,
+    FrameSync, GpuFrame, SyncWait, Syncobj, SyncobjDevice,
 };
 pub use gpu::{
     DevNumber, GPU_ENV_VAR, Gpu, GpuAffinity, GpuError, GpuId, GpuKey, GpuKind, GpuPlacement,

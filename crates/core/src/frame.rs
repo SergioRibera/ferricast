@@ -13,8 +13,8 @@ mod orientation;
 pub use damage::{Damage, DamageRect};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use dmabuf::{
-    DmaBufFd, DmaBufId, DmaBufImporter, DmaBufPlane, DrmDevice, FrameSync, GpuFrame, SyncWait,
-    Syncobj, SyncobjDevice,
+    DmaBufFd, DmaBufId, DmaBufImage, DmaBufImporter, DmaBufPlane, DmaBufSurface, DrmDevice,
+    FrameSync, GpuFrame, SyncWait, Syncobj, SyncobjDevice,
 };
 pub use native::{NativeFrame, NativeSurface, SurfaceKind, SurfacePixels};
 pub use orientation::{Orientation, Rotation};

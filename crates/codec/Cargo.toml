@@ -25,9 +25,15 @@ media-foundation = ["dep:windows"]
 # Android-only dependencies; inert elsewhere.
 mediacodec = ["dep:ndk", "dep:ndk-sys", "dep:libc"]
 # The CoreVideo pixel buffers (`apple`) the VideoToolbox encoders and
-# decoders hand each other as native frames. Apple-only dependency;
+# decoders hand each other as native frames, and their planes as Metal
+# textures (`apple::metal`) for a renderer. Apple-only dependencies;
 # inert elsewhere.
-videotoolbox = ["dep:objc2-core-foundation", "dep:objc2-core-video"]
+videotoolbox = [
+    "dep:objc2",
+    "dep:objc2-core-foundation",
+    "dep:objc2-core-video",
+    "dep:objc2-metal",
+]
 # CUDA device memory as native frames (`cuda`: NVDEC pictures NVENC
 # encodes without a copy) and the NVIDIA error mapping the NVDEC and NVENC
 # backends share. The binding is a Linux / Windows dependency; inert
@@ -53,6 +59,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_OpenGL",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
@@ -70,8 +77,19 @@ ndk = { version = "0.9", default-features = false, features = ["media", "api-lev
 ndk-sys = { version = "0.6", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+# `Retained` and `ProtocolObject`, which the Metal bindings speak.
+objc2 = { version = "0.6", default-features = false, features = ["std"], optional = true }
 objc2-core-foundation = { version = "0.3", optional = true }
 objc2-core-video = { version = "0.3", optional = true }
+# The default device and the texture type of the Core Video texture cache.
+objc2-metal = { version = "0.3", default-features = false, features = [
+    "std",
+    "MTLAllocation",
+    "MTLDevice",
+    "MTLPixelFormat",
+    "MTLResource",
+    "MTLTexture",
+], optional = true }
 
 [lints.rust]
 # `deny`, not `forbid`: the Windows `mf` and Apple `apple` modules opt

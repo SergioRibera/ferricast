@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,8 +11,9 @@ use bytes::Bytes;
 
 use ferricast_core::{BackendId, CodecError, CodecResult, Operation};
 use ferricast_core::{
-    CapturedFrame, ChromaLocation, Codec, ColourDescription, ColourRange, DecoderConfig,
-    EncodedFrame, FerricastError, MatrixCoefficients, PixelFormat, Result, VideoDecoder,
+    BufferLease, CapturedFrame, ChromaLocation, Codec, ColourDescription, ColourRange,
+    DecoderConfig, DmaBufImage, DmaBufSurface, EncodedFrame, FerricastError, FrameError,
+    FrameMemory, MatrixCoefficients, NativeFrame, PixelFormat, Result, SurfacePixels, VideoDecoder,
 };
 use h264_reader::{
     Context as H264Context,
@@ -35,6 +37,8 @@ use libva::{
 use super::dpb::{Dpb, Frame as DpbFrame, Released};
 use super::slice::{self, PocKind, Pps, SliceHeader, SliceType, Sps, Unsupported};
 use crate::nv12::{self, Nv12Planes};
+use crate::vaapi::export;
+use crate::vaapi::lease::Leases;
 use ferricast_codec::bitstream::split_annex_b;
 
 /// Why a VA-API decode call failed, split so the facade can tell a
@@ -85,6 +89,12 @@ impl From<VaapiH264Error> for FerricastError {
 
 type WorkerResult<T> = std::result::Result<T, VaapiH264Error>;
 
+/// How many pictures a consumer may hold in their surfaces at once (the
+/// one on screen, the one being imported and the few queued between the
+/// decoder and the window); the pool grows by as many, and a picture past
+/// the limit is copied out instead.
+const LENT_SURFACES: usize = 6;
+
 pub struct VaapiH264Decoder {
     cmd_tx: SyncSender<Cmd>,
     reply_rx: Receiver<Reply>,
@@ -93,8 +103,18 @@ pub struct VaapiH264Decoder {
 
 enum Cmd {
     Configure(DecoderConfig),
+    /// See [`VaapiH264Decoder::lend_unfenced`].
+    LendUnfenced,
     Decode(EncodedFrame),
     Flush,
+    /// Copies the picture a consumer holds in `surface` of the pool
+    /// `pool`, for whoever cannot import it. Answered on `reply`, never
+    /// on the decoder's own channel: it comes from other threads.
+    Read {
+        surface: usize,
+        pool: u64,
+        reply: SyncSender<std::result::Result<SurfacePixels, String>>,
+    },
     Shutdown,
 }
 
@@ -124,9 +144,10 @@ impl VaapiH264Decoder {
         let (probe_tx, probe_rx) = mpsc::sync_channel::<std::result::Result<(), String>>(1);
         let (cmd_tx, cmd_rx) = mpsc::sync_channel::<Cmd>(2);
         let (reply_tx, reply_rx) = mpsc::sync_channel::<Reply>(2);
+        let reads = cmd_tx.clone();
         thread::Builder::new()
             .name("ferricast-vaapi-h264".into())
-            .spawn(move || run_worker(probe_tx, cmd_rx, reply_tx, node.as_deref()))
+            .spawn(move || run_worker(probe_tx, cmd_rx, reply_tx, reads, node.as_deref()))
             .map_err(|e| {
                 FerricastError::Decode(format!("VA-API: failed to spawn worker thread: {e}"))
             })?;
@@ -139,6 +160,28 @@ impl VaapiH264Decoder {
             Ok(Err(e)) => Err(FerricastError::Decode(e)),
             Err(_) => Err(FerricastError::Decode(
                 "VA-API worker thread died during probe".into(),
+            )),
+        }
+    }
+
+    /// Lends pictures in their surfaces even on a driver whose exported
+    /// buffers carry no fence, from the next surface pool on. The
+    /// consumer then has to wait for each picture itself before sampling
+    /// it; reading it back
+    /// ([`NativeFrame::into_cpu`](ferricast_core::NativeFrame::into_cpu))
+    /// does.
+    ///
+    /// # Errors
+    /// [`FerricastError::Decode`] when the worker thread is gone.
+    pub fn lend_unfenced(&mut self) -> Result<()> {
+        self.configured(Cmd::LendUnfenced)
+    }
+
+    fn configured(&self, cmd: Cmd) -> Result<()> {
+        match self.send(cmd)? {
+            Reply::Configured => Ok(()),
+            Reply::Frames { .. } => Err(FerricastError::Decode(
+                "VA-API worker returned an unexpected reply".into(),
             )),
         }
     }
@@ -185,12 +228,7 @@ impl Drop for VaapiH264Decoder {
 
 impl VaapiH264Decoder {
     fn try_configure(&mut self, config: &DecoderConfig) -> Result<()> {
-        match self.send(Cmd::Configure(config.clone()))? {
-            Reply::Configured => Ok(()),
-            Reply::Frames { .. } => Err(FerricastError::Decode(
-                "VA-API worker returned an unexpected reply".into(),
-            )),
-        }
+        self.configured(Cmd::Configure(config.clone()))
     }
 
     fn try_decode(&mut self, frame: EncodedFrame) -> Result<Option<CapturedFrame>> {
@@ -242,6 +280,7 @@ fn run_worker(
     probe_tx: SyncSender<std::result::Result<(), String>>,
     cmd_rx: Receiver<Cmd>,
     reply_tx: SyncSender<Reply>,
+    reads: SyncSender<Cmd>,
     node: Option<&str>,
 ) {
     let Some(display) = crate::vaapi::open_display(node) else {
@@ -274,22 +313,43 @@ fn run_worker(
     };
     tracing::info!("VA-API H.264 worker thread up; awaiting bitstream");
     let _ = probe_tx.send(Ok(()));
+    let fencing = Fencing::of(&display);
     let mut worker = Worker {
         display,
+        fencing,
         config,
         format: PixelFormat::Nv12,
+        memory: FrameMemory::Cpu,
         low_latency: false,
         parser: H264Context::default(),
         sps: HashMap::new(),
         pps: HashMap::new(),
         active: None,
+        reads,
+        pools: 0,
     };
     while let Ok(cmd) = cmd_rx.recv() {
         let reply = match cmd {
             Cmd::Configure(config) => {
                 worker.format = config.pixel_format;
+                // Takes effect with the next surface pool, which is sized
+                // for it.
+                worker.memory = config.memory;
                 worker.low_latency = config.low_latency;
                 Reply::Configured
+            }
+            Cmd::LendUnfenced => {
+                worker.fencing = Fencing::Consumer;
+                Reply::Configured
+            }
+            Cmd::Read {
+                surface,
+                pool,
+                reply,
+            } => {
+                // The consumer may have given up waiting.
+                let _ = reply.send(worker.read(surface, pool));
+                continue;
             }
             Cmd::Decode(frame) => {
                 let mut frames = Vec::new();
@@ -327,15 +387,49 @@ impl Reply {
     }
 }
 
+/// Who makes sure a picture is in its surface's exported buffer before a
+/// consumer samples it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fencing {
+    /// The driver: `vaSyncSurface` returns once the picture is there, or
+    /// the buffer carries a fence the importing GPU API waits on.
+    Driver,
+    /// Nobody. nvidia-vaapi-driver decodes with NVDEC and copies each
+    /// picture into the exported buffer through CUDA; that copy is still
+    /// under way when `vaSyncSurface` returns and no fence tells OpenGL
+    /// about it, so a consumer drawing right away samples the surface's
+    /// previous picture about every other time. Its pictures are copied
+    /// out instead; NVIDIA GPUs are served in place by the NVDEC backend.
+    Unfenced,
+    /// The consumer, which asked for unfenced surfaces all the same.
+    Consumer,
+}
+
+impl Fencing {
+    fn of(display: &Display) -> Self {
+        match display.query_vendor_string() {
+            Ok(vendor) if vendor.contains("NVDEC") => Self::Unfenced,
+            _ => Self::Driver,
+        }
+    }
+}
+
 struct Worker {
     display: Rc<Display>,
+    fencing: Fencing,
     config: Config,
     format: PixelFormat,
+    memory: FrameMemory,
     low_latency: bool,
     parser: H264Context,
     sps: HashMap<u32, Sps>,
     pps: HashMap<u32, Pps>,
     active: Option<Active>,
+    /// The worker's own command queue, for the pictures it lends to ask
+    /// for a copy.
+    reads: SyncSender<Cmd>,
+    /// Surface pools created so far; names the current one.
+    pools: u64,
 }
 
 impl Worker {
@@ -420,11 +514,20 @@ impl Worker {
         let header = slice::parse(&rbsp, first[0], &sps, &pps)?;
         if self.active.as_ref().is_none_or(|active| active.sps != sps) {
             self.flush(out)?;
+            self.pools += 1;
+            let lends = self.memory == FrameMemory::Native && self.fencing != Fencing::Unfenced;
+            let lending = lends.then(|| Lending {
+                leases: Leases::new(LENT_SURFACES),
+                exported: HashMap::new(),
+                reads: self.reads.clone(),
+                pool: self.pools,
+            });
             self.active = Some(Active::new(
                 &self.display,
                 &self.config,
                 &sps,
                 self.low_latency,
+                lending,
             )?);
         }
         let Some(active) = self.active.as_mut() else {
@@ -446,6 +549,36 @@ impl Worker {
             None => Ok(()),
         }
     }
+
+    /// The picture in `surface` of pool `pool`, copied for a consumer.
+    fn read(&self, surface: usize, pool: u64) -> std::result::Result<SurfacePixels, String> {
+        let active = self
+            .active
+            .as_ref()
+            .filter(|active| {
+                active
+                    .lending
+                    .as_ref()
+                    .is_some_and(|lending| lending.pool == pool)
+            })
+            .ok_or("the stream changed and the decoder dropped the picture's surface")?;
+        let (data, stride) = active.pixels(surface).map_err(|error| error.to_string())?;
+        Ok(SurfacePixels {
+            stride: u32::try_from(stride).map_err(|_| "the picture's stride overflows")?,
+            data,
+        })
+    }
+}
+
+/// What handing pictures out in their surfaces takes.
+struct Lending {
+    leases: Leases,
+    /// The DMA-BUFs of each surface exported so far: a surface keeps its
+    /// memory, so one export serves every picture decoded into it and the
+    /// consumer can keep what it imported.
+    exported: HashMap<usize, Vec<DmaBufImage>>,
+    reads: SyncSender<Cmd>,
+    pool: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -463,13 +596,25 @@ struct Active {
     surfaces: Vec<Rc<Surface<()>>>,
     free: Vec<usize>,
     dpb: Dpb,
+    /// `None` when pictures are copied out (CPU memory asked for, or the
+    /// driver exports no DMA-BUF).
+    lending: Option<Lending>,
 }
 
 impl Active {
-    fn new(display: &Rc<Display>, config: &Config, sps: &Sps, low_latency: bool) -> Result<Self> {
+    fn new(
+        display: &Rc<Display>,
+        config: &Config,
+        sps: &Sps,
+        low_latency: bool,
+        lending: Option<Lending>,
+    ) -> Result<Self> {
         let dpb = Dpb::new(sps, low_latency);
         let (width, height) = sps.coded_size();
-        let count = dpb.capacity() + 1;
+        // Lent surfaces come on top of the decoder's own, so a consumer
+        // holding pictures never leaves it without one to decode into.
+        let lent = lending.as_ref().map_or(0, |lending| lending.leases.limit());
+        let count = dpb.capacity() + 1 + lent;
         let surfaces = display
             .create_surfaces::<()>(
                 VA_RT_FORMAT_YUV420,
@@ -497,6 +642,7 @@ impl Active {
             surfaces: surfaces.into_iter().map(Rc::new).collect(),
             free: (0..count).rev().collect(),
             dpb,
+            lending,
         })
     }
 
@@ -505,19 +651,23 @@ impl Active {
         self.release(released, out, format)
     }
 
-    /// Returns surfaces to the pool before reading anything back, and
-    /// keeps reading past a failed picture, so one bad readback neither
-    /// leaks handles nor drops the pictures after it. The first error is
-    /// reported once everything has been released.
+    /// Keeps going past a failed picture and returns every surface to the
+    /// pool whatever happened, so one bad readback neither leaks handles
+    /// nor drops the pictures after it. The first error is reported once
+    /// everything has been released. Pictures go out before their
+    /// surfaces are freed: one lent to the consumer must not be free too.
     fn release(
         &mut self,
         released: Released,
         out: &mut Vec<CapturedFrame>,
         format: PixelFormat,
     ) -> Result<()> {
-        self.free.extend(released.free);
         let mut first_error = None;
         for output in released.output {
+            if let Some(frame) = self.lend(output.handle, output.timestamp_us) {
+                out.push(frame);
+                continue;
+            }
             match self.read(output.handle, output.timestamp_us, format) {
                 Ok(frame) => out.push(frame),
                 Err(error) => {
@@ -526,10 +676,81 @@ impl Active {
                 }
             }
         }
+        match self.lending.as_mut() {
+            Some(lending) => {
+                for handle in released.free {
+                    if lending.leases.release(handle) {
+                        self.free.push(handle);
+                    }
+                }
+            }
+            None => self.free.extend(released.free),
+        }
         first_error.map_or(Ok(()), Err)
     }
 
+    /// The picture in surface `handle`, left there for the consumer to
+    /// import; `None` when it has to be copied out: nothing is lent, the
+    /// consumer holds too many already, the picture does not start at the
+    /// surface's corner, or the driver exports no DMA-BUF (which ends
+    /// lending for this pool).
+    fn lend(&mut self, handle: usize, timestamp_us: u64) -> Option<CapturedFrame> {
+        let (x, y, width, height) = self.sps.visible_rect();
+        if x != 0 || y != 0 {
+            return None;
+        }
+        let surface = Rc::clone(self.surfaces.get(handle)?);
+        let lending = self.lending.as_mut()?;
+        let images = match lending.exported.get(&handle) {
+            Some(images) => images.clone(),
+            None => match export::nv12_images(&self.display, &surface, (width, height)) {
+                Ok(images) => {
+                    lending.exported.insert(handle, images.clone());
+                    images
+                }
+                Err(error) => {
+                    tracing::info!(%error, "VA-API surfaces do not export; copying pictures out");
+                    // Surfaces already lent stay parked until returned.
+                    self.lending = None;
+                    return None;
+                }
+            },
+        };
+        let lease = lending.leases.lend(handle)?;
+        let (reads, pool) = (lending.reads.clone(), lending.pool);
+        let gone = || FrameError::Readback {
+            reason: "the VA-API decoder that owns the picture is gone".into(),
+        };
+        let surface = DmaBufSurface::new(PixelFormat::Nv12, images, move || {
+            let (reply, pixels) = mpsc::sync_channel(1);
+            reads
+                .send(Cmd::Read {
+                    surface: handle,
+                    pool,
+                    reply,
+                })
+                .map_err(|_| gone())?;
+            pixels
+                .recv()
+                .map_err(|_| gone())?
+                .map_err(|reason| FrameError::Readback { reason })
+        })
+        .with_lease(BufferLease::new(lease));
+        Some(CapturedFrame::Native(NativeFrame {
+            width,
+            height,
+            timestamp_us,
+            colour: Some(self.sps.colour),
+            hdr: None,
+            surface: Arc::new(surface),
+            damage: ferricast_core::Damage::Full,
+        }))
+    }
+
     fn take_surface(&mut self, out: &mut Vec<CapturedFrame>, format: PixelFormat) -> Result<usize> {
+        if let Some(lending) = self.lending.as_mut() {
+            lending.leases.collect_into(&mut self.free);
+        }
         if self.free.is_empty() {
             let released = self.dpb.make_room();
             self.release(released, out, format)?;
@@ -901,11 +1122,21 @@ impl Active {
         Ok(copy)
     }
 
+    /// The visible picture in surface `handle` as tightly cropped NV12.
+    fn pixels(&self, handle: usize) -> Result<(Bytes, usize)> {
+        if handle >= self.surfaces.len() {
+            return Err(FerricastError::Decode(
+                "VA-API: no such surface in the pool".into(),
+            ));
+        }
+        match self.readback.get() {
+            Readback::Unknown => self.pick_readback(handle),
+            how => self.copy_out(handle, how),
+        }
+    }
+
     fn read(&self, handle: usize, timestamp_us: u64, format: PixelFormat) -> Result<CapturedFrame> {
-        let (data, stride) = match self.readback.get() {
-            Readback::Unknown => self.pick_readback(handle)?,
-            how => self.copy_out(handle, how)?,
-        };
+        let (data, stride) = self.pixels(handle)?;
         let (_, _, width, height) = self.sps.visible_rect();
         let size = (width as usize, height as usize);
         nv12::deliver(data, stride, size, timestamp_us, format, self.sps.colour)

@@ -14,6 +14,8 @@
 //! - [`decode`]: NVDEC decoding (H.264, HEVC, VP8, VP9, AV1) to host or
 //!   pooled device frames, with timestamps, colour and HDR SEI.
 //! - [`encode`]: NVENC sessions.
+//! - [`gl`]: OpenGL textures as CUDA arrays, which decoded pictures are
+//!   copied into on the GPU for a renderer to sample.
 //! - `interop` (Linux): zero-copy import of DMA-BUFs (screen capture) into
 //!   CUDA through EGL, lending CUDA arrays NVENC encodes from.
 //! - `d3d11` (Windows): zero-copy import of Direct3D 11 textures (screen
@@ -50,6 +52,7 @@ pub mod d3d11;
 pub mod decode;
 pub mod encode;
 pub mod error;
+pub mod gl;
 #[cfg(target_os = "linux")]
 pub mod interop;
 pub mod kernels;

@@ -248,7 +248,7 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
             // audio too (with a generous 256-slot buffer ≈ 5 s of
             // playback), trading occasional audio dropouts under
             // sustained overload for a pipeline that never wedges.
-            let (video_tx, video_rx) = mpsc::channel::<receiver_window::VideoFrame>(4);
+            let (video_tx, video_rx) = receiver_window::video_channel(4);
             let (audio_tx, audio_rx) = mpsc::channel::<receiver_window::AudioBuf>(256);
             let req = ReceiverWindowReq {
                 remote: remote.clone(),

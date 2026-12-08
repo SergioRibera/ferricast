@@ -1,6 +1,6 @@
 //! Pictures that stay in a platform's own media surface (a
 //! `CVPixelBuffer`, an `AHardwareBuffer`, a D3D11 texture, CUDA device
-//! memory) between a
+//! memory, the DMA-BUFs of a VA-API surface) between a
 //! decoder or capture source and an encoder or renderer that takes it
 //! directly, with no CPU copy.
 //!
@@ -32,6 +32,9 @@ pub enum SurfaceKind {
     /// A pitched CUDA device buffer (NVDEC output), Linux and Windows:
     /// planes stacked at one pitch, chroma on the row after the luma.
     CudaDevice,
+    /// The DMA-BUF planes of a decoder's surface (VA-API), Linux: one
+    /// image per plane, see `DmaBufSurface`.
+    DmaBuf,
 }
 
 impl fmt::Display for SurfaceKind {
@@ -41,6 +44,7 @@ impl fmt::Display for SurfaceKind {
             Self::HardwareBuffer => "AHardwareBuffer",
             Self::D3d11Texture => "D3D11 texture",
             Self::CudaDevice => "CUDA device memory",
+            Self::DmaBuf => "DMA-BUF planes",
         })
     }
 }

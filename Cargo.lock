@@ -2110,8 +2110,10 @@ dependencies = [
  "libc",
  "ndk 0.9.0",
  "ndk-sys 0.6.0+11769913",
+ "objc2 0.6.4",
  "objc2-core-foundation",
  "objc2-core-video",
+ "objc2-metal 0.3.2",
  "pollster",
  "thiserror 2.0.18",
  "tracing",
@@ -2180,6 +2182,7 @@ dependencies = [
  "rusty_vp9",
  "symphonia",
  "tempfile",
+ "thiserror 2.0.18",
  "tracing",
  "vp8-decoder",
  "windows 0.62.2",
@@ -2251,9 +2254,12 @@ dependencies = [
  "freya",
  "freya-skia-safe",
  "futures-util",
+ "glutin",
+ "khronos-egl",
  "rodio",
  "rustls",
  "tempfile",
+ "thiserror 2.0.18",
  "tokio",
  "tracing",
  "tracing-appender",
@@ -3823,6 +3829,16 @@ checksum = "0fbe853b403ae61a04233030ae8a79d94975281ed9770a1f9e246732b534b28d"
 dependencies = [
  "bitflags 2.13.2",
  "serde",
+]
+
+[[package]]
+name = "khronos-egl"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6aae1df220ece3c0ada96b8153459b67eebe9ae9212258bb0134ae60416fdf76"
+dependencies = [
+ "libc",
+ "libloading 0.8.9",
 ]
 
 [[package]]
