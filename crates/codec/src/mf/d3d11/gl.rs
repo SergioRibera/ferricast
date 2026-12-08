@@ -1,6 +1,6 @@
 //! Direct3D 11 decoder pictures as textures of an OpenGL (WGL) context.
 //!
-//! OpenGL cannot sample a decoder's NV12 texture array, and
+//! OpenGL cannot sample a decoder's NV12 / P010 texture array, and
 //! `WGL_NV_DX_interop2` shares no YCbCr format. A [`GlPresenter`]
 //! therefore blits each picture, on the decoder's own device, into an RGB
 //! texture of its own (`ID3D11VideoContext::VideoProcessorBlt`: the
@@ -8,6 +8,14 @@
 //! shares that texture with the OpenGL context current on the thread. The
 //! picture never leaves the GPU.
 //!
+//! - What the blit does to the colours is a [`Conversion`]: 8-bit BT.601
+//!   and BT.709 pictures go to BGRA through the processor's original
+//!   colour interface; BT.2020 and ten-bit ones need its named colour
+//!   spaces (`ID3D11VideoContext1`), which keep the picture's primaries
+//!   and transfer function, and ten-bit ones a `R10G10B10A2` texture.
+//!   The driver is asked whether it converts a pair of spaces before it
+//!   is given one; what it does not convert is an error, and the caller
+//!   reads the picture back.
 //! - A shared texture is either Direct3D's to write or OpenGL's to
 //!   sample (`wglDXLockObjectsNV`). The presenter rotates through
 //!   [`TARGETS`] of them and takes one back only when it comes round
@@ -33,19 +41,49 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
     D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
     D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device, ID3D11Texture2D,
-    ID3D11VideoContext, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
-    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
+    ID3D11VideoContext, ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor,
+    ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorEnumerator1, ID3D11VideoProcessorInputView,
+    ID3D11VideoProcessorOutputView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P2020,
+    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_TYPE,
+    DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709, DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020,
+    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020,
+    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_TOPLEFT_P2020,
+    DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
+    DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_TOPLEFT_P2020, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM,
+    DXGI_FORMAT_NV12, DXGI_FORMAT_P010, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_RATIONAL,
+    DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::OpenGL::{
     HGLRC, glDeleteTextures, glGenTextures, wglGetCurrentContext, wglGetProcAddress,
 };
-use windows::core::{Interface, PCSTR, s};
+use windows::core::{BOOL, Interface, PCSTR, s};
 
 use super::super::{BACKEND, MfResult};
 use super::{ContextLock, D3d11Texture};
+use crate::video_processor::{ColourSpace, Conversion, RgbTarget, SpacePair, Spaces};
+
+// `ColourSpace`'s discriminants are handed to Direct3D as they are.
+const _: () = assert!(
+    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709.0 == ColourSpace::RgbFullG22P709.code()
+        && DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709.0
+            == ColourSpace::YcbcrStudioG22LeftP709.code()
+        && DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709.0 == ColourSpace::YcbcrFullG22LeftP709.code()
+        && DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020.0
+            == ColourSpace::YcbcrStudioG22LeftP2020.code()
+        && DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020.0
+            == ColourSpace::YcbcrFullG22LeftP2020.code()
+        && DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020.0 == ColourSpace::RgbFullG2084P2020.code()
+        && DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020.0
+            == ColourSpace::YcbcrStudioG2084LeftP2020.code()
+        && DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_TOPLEFT_P2020.0
+            == ColourSpace::YcbcrStudioG22TopLeftP2020.code()
+        && DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_TOPLEFT_P2020.0
+            == ColourSpace::YcbcrStudioG2084TopLeftP2020.code()
+        && DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P2020.0 == ColourSpace::RgbFullG22P2020.code()
+);
 
 /// Shared textures the pictures rotate through: the one on screen, the
 /// one before it (which the renderer may still be drawing) and the one
@@ -66,6 +104,28 @@ static RGB_FULL: D3D11_VIDEO_PROCESSOR_COLOR_SPACE =
 
 fn fail(what: impl Into<String>) -> CodecError {
     CodecError::backend(BACKEND, Operation::Decode, what.into())
+}
+
+/// The Direct3D format of the shared textures of `target`.
+const fn target_format(target: RgbTarget) -> DXGI_FORMAT {
+    match target {
+        RgbTarget::Bgra8 => DXGI_FORMAT_B8G8R8A8_UNORM,
+        RgbTarget::Rgb10A2 => DXGI_FORMAT_R10G10B10A2_UNORM,
+    }
+}
+
+const fn named(space: ColourSpace) -> DXGI_COLOR_SPACE_TYPE {
+    DXGI_COLOR_SPACE_TYPE(space.code())
+}
+
+/// The colour spaces of one blit, in the words of the interface that
+/// takes them.
+#[derive(Clone, Copy)]
+enum Colours {
+    /// `ID3D11VideoContext`: the stream's space, the output full-range RGB.
+    Legacy(D3D11_VIDEO_PROCESSOR_COLOR_SPACE),
+    /// `ID3D11VideoContext1`.
+    Named(SpacePair),
 }
 
 /// The video processor's colour space for YCbCr of `colour`; `None` for
@@ -217,21 +277,26 @@ struct Target {
 }
 
 /// A picture as an OpenGL texture: `GL_TEXTURE_2D` name `texture`,
-/// `width`×`height` texels of 8-bit RGBA, the picture's first row at
-/// `t = 0`. OpenGL may sample it until its presenter has shown
-/// [`TARGETS`]` - 1` more pictures or is dropped.
+/// `width`×`height` texels of RGBA laid out as `target` says, the
+/// picture's first row at `t = 0`. The RGB is coded as the picture's
+/// YCbCr was (its transfer function, its primaries), full range. OpenGL
+/// may sample it until its presenter has shown [`TARGETS`]` - 1` more
+/// pictures or is dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlPicture {
     /// The texture name, in the context the presenter was opened under.
     pub texture: u32,
+    /// The texels: 8 bits a channel (`GL_RGBA8`) or 10 (`GL_RGB10_A2`).
+    pub target: RgbTarget,
     /// Width in texels.
     pub width: u32,
     /// Height in texels.
     pub height: u32,
 }
 
-/// Shows the pictures of one Direct3D 11 device, all of one size, as
-/// textures of one OpenGL context. Lives on that context's thread.
+/// Shows the pictures of one Direct3D 11 device, all of one size and
+/// converted alike, as textures of one OpenGL context. Lives on that
+/// context's thread.
 #[allow(
     missing_debug_implementations,
     reason = "holds COM interfaces, which have no useful Debug"
@@ -249,17 +314,26 @@ pub struct GlPresenter {
     processor: ID3D11VideoProcessor,
     width: u32,
     height: u32,
+    target: RgbTarget,
+    /// Whether the colours are named through `ID3D11VideoContext1`. One
+    /// processor is only ever told its colours through one interface:
+    /// what the other's setting becomes then is not specified.
+    named: bool,
+    /// The pair the driver accepted for the last named conversion.
+    accepted: Option<(Conversion, SpacePair)>,
 }
 
 impl GlPresenter {
     /// A presenter of pictures like `source` (its device, its visible
-    /// size) in the OpenGL context current on this thread.
+    /// size) converted by `conversion`, in the OpenGL context current on
+    /// this thread.
     ///
     /// # Errors
     /// No context is current, its driver lacks `WGL_NV_DX_interop2` or
     /// refuses `source`'s device (another adapter's, typically), or the
-    /// device has no video processor that writes BGRA.
-    pub fn new(source: &D3d11Texture) -> CodecResult<Self> {
+    /// device has no video processor that writes the conversion's
+    /// target.
+    pub fn new(source: &D3d11Texture, conversion: &Conversion) -> CodecResult<Self> {
         let op = Operation::Decode;
         let device = source.device(op)?;
         let visible = source.visible();
@@ -284,15 +358,19 @@ impl GlPresenter {
         let enumerator = unsafe { video.CreateVideoProcessorEnumerator(&raw const content) }
             .mf(op, "ID3D11VideoDevice::CreateVideoProcessorEnumerator")?;
         // SAFETY: plain COM call on the live enumerator.
-        let support = unsafe { enumerator.CheckVideoProcessorFormat(DXGI_FORMAT_B8G8R8A8_UNORM) }
-            .mf(
+        let format = target_format(conversion.target);
+        // SAFETY: plain COM call on the live enumerator.
+        let support = unsafe { enumerator.CheckVideoProcessorFormat(format) }.mf(
             op,
             "ID3D11VideoProcessorEnumerator::CheckVideoProcessorFormat",
         )?;
         if support & OUTPUT_SUPPORT == 0 {
-            return Err(fail(
-                "the Direct3D 11 video processor cannot write BGRA here",
-            ));
+            return Err(fail(match conversion.target {
+                RgbTarget::Bgra8 => "the Direct3D 11 video processor cannot write BGRA here",
+                RgbTarget::Rgb10A2 => {
+                    "the Direct3D 11 video processor cannot write R10G10B10A2 here"
+                }
+            }));
         }
         // SAFETY: plain COM call; rate conversion 0 is always valid.
         let processor = unsafe { video.CreateVideoProcessor(&enumerator, 0) }
@@ -309,43 +387,138 @@ impl GlPresenter {
             processor,
             width: visible.width,
             height: visible.height,
+            target: conversion.target,
+            named: matches!(conversion.spaces, Spaces::Named(_)),
+            accepted: None,
         })
     }
 
-    /// Whether this presenter shows `source`: its device, its visible
-    /// size, and the presenter's OpenGL context is the current one.
+    /// Whether this presenter shows `source` converted by `conversion`:
+    /// its device, its visible size, the conversion's target and colour
+    /// interface, and the presenter's OpenGL context is the current one.
     #[must_use]
-    pub fn fits(&self, source: &D3d11Texture) -> bool {
+    pub fn fits(&self, source: &D3d11Texture, conversion: &Conversion) -> bool {
         let visible = source.visible();
         (visible.width, visible.height) == (self.width, self.height)
+            && conversion.target == self.target
+            && matches!(conversion.spaces, Spaces::Named(_)) == self.named
             && self.interop.is_current()
             && source
                 .device(Operation::Decode)
                 .is_ok_and(|device| device == self.device)
     }
 
-    /// `source`'s visible picture, converted from YCbCr of `colour`, in
-    /// the next shared texture, which OpenGL may sample from then on.
+    /// `source`'s visible picture, converted by `conversion`, in the
+    /// next shared texture, which OpenGL may sample from then on.
     ///
     /// # Errors
-    /// A picture this presenter does not show (see [`Self::fits`]), one
-    /// that is not 8-bit BT.601 / BT.709 NV12, or a failed view, blit or
-    /// lock.
-    pub fn present(&mut self, source: &D3d11Texture, colour: YuvColour) -> CodecResult<GlPicture> {
-        let op = Operation::Decode;
-        if !self.fits(source) {
+    /// A picture this presenter does not show (see [`Self::fits`]), a
+    /// turned one, one whose colours the driver does not convert, or a
+    /// failed view, blit or lock.
+    pub fn present(
+        &mut self,
+        source: &D3d11Texture,
+        conversion: &Conversion,
+    ) -> CodecResult<GlPicture> {
+        if !self.fits(source, conversion) {
             return Err(fail(
-                "the presenter was opened for another device, size or OpenGL context",
+                "the presenter was opened for another device, size, conversion or OpenGL context",
             ));
         }
-        let space = stream_space(colour)
-            .filter(|_| source.format() == PixelFormat::Nv12)
-            .ok_or_else(|| fail("only 8-bit BT.601 / BT.709 NV12 pictures are presented"))?;
+        if !source.orientation().is_identity() {
+            return Err(fail("turned pictures are not presented"));
+        }
+        let colours = match conversion.spaces {
+            Spaces::Legacy(colour) => Colours::Legacy(
+                stream_space(colour)
+                    .filter(|_| source.format() == PixelFormat::Nv12)
+                    .ok_or_else(|| {
+                        fail("only 8-bit BT.601 / BT.709 NV12 pictures have unnamed colours")
+                    })?,
+            ),
+            Spaces::Named(_) => Colours::Named(self.accepted_pair(source, conversion)?),
+        };
         let input = self.input_view(source)?;
         let index = self.target()?;
         self.release(index)?;
-        let output = &self.targets[index];
+        self.blit(source, input, index, colours)?;
 
+        let target = &mut self.targets[index];
+        let mut object = target.object;
+        // SAFETY: the interop context is current (`fits`); `object` is a
+        // live registration of its device, not locked; the lock is where
+        // the driver orders OpenGL's sampling after the blit queued above.
+        if unsafe { (self.interop.lock)(self.interop.device, 1, &raw mut object) } == 0 {
+            return Err(fail("wglDXLockObjectsNV failed"));
+        }
+        target.locked = true;
+        Ok(GlPicture {
+            texture: target.name,
+            target: self.target,
+            width: self.width,
+            height: self.height,
+        })
+    }
+
+    /// The first pair of `conversion`'s named spaces the driver says it
+    /// converts between `source`'s format and the shared textures'.
+    fn accepted_pair(
+        &mut self,
+        source: &D3d11Texture,
+        conversion: &Conversion,
+    ) -> CodecResult<SpacePair> {
+        if let Some((known, pair)) = self.accepted
+            && known == *conversion
+        {
+            return Ok(pair);
+        }
+        let input = match source.format() {
+            PixelFormat::Nv12 => DXGI_FORMAT_NV12,
+            PixelFormat::P010 => DXGI_FORMAT_P010,
+            PixelFormat::I420 | PixelFormat::Bgra | PixelFormat::Rgba => {
+                return Err(fail("only NV12 and P010 pictures are presented"));
+            }
+        };
+        let output = target_format(self.target);
+        let enumerator = self
+            .enumerator
+            .cast::<ID3D11VideoProcessorEnumerator1>()
+            .mf(
+                Operation::Decode,
+                "QueryInterface(ID3D11VideoProcessorEnumerator1)",
+            )?;
+        let pair = conversion
+            .pairs()
+            .find(|pair| {
+                // SAFETY: plain COM call on the live enumerator.
+                unsafe {
+                    enumerator.CheckVideoProcessorFormatConversion(
+                        input,
+                        named(pair.stream),
+                        output,
+                        named(pair.output),
+                    )
+                }
+                .is_ok_and(BOOL::as_bool)
+            })
+            .ok_or_else(|| {
+                fail("the Direct3D 11 video processor does not convert these pictures' colours")
+            })?;
+        self.accepted = Some((*conversion, pair));
+        Ok(pair)
+    }
+
+    /// Converts `source`'s visible picture (`input` is its view) into
+    /// target `index`, which OpenGL does not hold.
+    fn blit(
+        &self,
+        source: &D3d11Texture,
+        input: ID3D11VideoProcessorInputView,
+        index: usize,
+        colours: Colours,
+    ) -> CodecResult<()> {
+        let op = Operation::Decode;
+        let output = &self.targets[index];
         let visible = source.visible();
         let edge = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
         let source_rect = RECT {
@@ -365,6 +538,14 @@ impl GlPresenter {
             .context
             .cast::<ID3D11VideoContext>()
             .mf(op, "QueryInterface(ID3D11VideoContext)")?;
+        let named_context = match colours {
+            Colours::Legacy(_) => None,
+            Colours::Named(_) => Some(
+                video_context
+                    .cast::<ID3D11VideoContext1>()
+                    .mf(op, "QueryInterface(ID3D11VideoContext1)")?,
+            ),
+        };
         let stream = D3D11_VIDEO_PROCESSOR_STREAM {
             Enable: true.into(),
             pInputSurface: std::mem::ManuallyDrop::new(Some(input)),
@@ -374,7 +555,7 @@ impl GlPresenter {
         // SAFETY: every object is of this device and alive; the immediate
         // context is used under its multithread lock (`lock`); the rects
         // and colour spaces outlive the calls; OpenGL does not hold the
-        // output texture (`release` above).
+        // output texture (the caller released it).
         let blitted = unsafe {
             video_context.VideoProcessorSetStreamFrameFormat(
                 &self.processor,
@@ -383,8 +564,27 @@ impl GlPresenter {
             );
             // The picture as decoded: no driver "enhancement".
             video_context.VideoProcessorSetStreamAutoProcessingMode(&self.processor, 0, false);
-            video_context.VideoProcessorSetStreamColorSpace(&self.processor, 0, &raw const space);
-            video_context.VideoProcessorSetOutputColorSpace(&self.processor, &raw const RGB_FULL);
+            match (colours, &named_context) {
+                (Colours::Named(pair), Some(context)) => {
+                    context.VideoProcessorSetStreamColorSpace1(
+                        &self.processor,
+                        0,
+                        named(pair.stream),
+                    );
+                    context.VideoProcessorSetOutputColorSpace1(&self.processor, named(pair.output));
+                }
+                (Colours::Legacy(space), _) => {
+                    video_context.VideoProcessorSetStreamColorSpace(
+                        &self.processor,
+                        0,
+                        &raw const space,
+                    );
+                    video_context
+                        .VideoProcessorSetOutputColorSpace(&self.processor, &raw const RGB_FULL);
+                }
+                // `named_context` is made for every named pair above.
+                (Colours::Named(_), None) => {}
+            }
             video_context.VideoProcessorSetStreamSourceRect(
                 &self.processor,
                 0,
@@ -408,22 +608,19 @@ impl GlPresenter {
         let [stream] = streams;
         drop(std::mem::ManuallyDrop::into_inner(stream.pInputSurface));
         drop(lock);
-        blitted.mf(op, "ID3D11VideoContext::VideoProcessorBlt")?;
-
-        let target = &mut self.targets[index];
-        let mut object = target.object;
-        // SAFETY: the interop context is current (`fits`); `object` is a
-        // live registration of its device, not locked; the driver orders
-        // OpenGL's sampling after the blit queued above.
-        if unsafe { (self.interop.lock)(self.interop.device, 1, &raw mut object) } == 0 {
-            return Err(fail("wglDXLockObjectsNV failed"));
-        }
-        target.locked = true;
-        Ok(GlPicture {
-            texture: target.name,
-            width: self.width,
-            height: self.height,
-        })
+        blitted
+            .mf(op, "ID3D11VideoContext::VideoProcessorBlt")
+            .map_err(|error| {
+                // SAFETY: plain COM call on the live device.
+                match unsafe { self.device.GetDeviceRemovedReason() } {
+                    Ok(()) => error,
+                    // Said in so many words: nothing this presenter holds
+                    // works again, and its owner must make another.
+                    Err(reason) => fail(format!(
+                        "the Direct3D 11 device was removed ({reason}) under VideoProcessorBlt"
+                    )),
+                }
+            })
     }
 
     /// The input view of `source`'s texture slice, cached.
@@ -489,8 +686,9 @@ impl GlPresenter {
         Ok(index)
     }
 
-    /// A BGRA texture of the picture's size, a render target for the
-    /// video processor, registered with OpenGL under a new texture name.
+    /// An RGB texture of the picture's size in the presenter's target
+    /// format, a render target for the video processor, registered with
+    /// OpenGL under a new texture name.
     fn new_target(&self) -> CodecResult<Target> {
         let op = Operation::Decode;
         let bind = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
@@ -499,7 +697,7 @@ impl GlPresenter {
             Height: self.height,
             MipLevels: 1,
             ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Format: target_format(self.target),
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
