@@ -39,7 +39,6 @@ pub struct General {
     pub start_minimized: bool,
     pub keep_running: bool,
     pub reduced_motion: bool,
-    pub debug_mode: bool,
 }
 
 impl Default for General {
@@ -50,7 +49,6 @@ impl Default for General {
             start_minimized: false,
             keep_running: true,
             reduced_motion: false,
-            debug_mode: false,
         }
     }
 }
@@ -233,7 +231,6 @@ impl SettingsStore {
             start_minimized: self.read_bool("general.start_minimized", defaults.start_minimized).await,
             keep_running:    self.read_bool("general.keep_running",    defaults.keep_running).await,
             reduced_motion:  self.read_bool("general.reduced_motion",  defaults.reduced_motion).await,
-            debug_mode:      self.read_bool("general.debug_mode",      defaults.debug_mode).await,
         }
     }
 
@@ -296,7 +293,6 @@ impl SettingsStore {
         self.write_bool("general.start_minimized", g.start_minimized).await;
         self.write_bool("general.keep_running", g.keep_running).await;
         self.write_bool("general.reduced_motion", g.reduced_motion).await;
-        self.write_bool("general.debug_mode", g.debug_mode).await;
     }
 
     async fn save_receiver(&self, r: &Receiver) {
@@ -452,7 +448,7 @@ mod tests {
         let defaults = Settings::default();
         assert_eq!(defaults.general.theme, ThemeMode::System);
         assert!(defaults.general.keep_running);
-        assert!(!defaults.general.debug_mode);
+        assert!(!defaults.general.launch_at_login);
         assert!(defaults.receiver.advertise_airplay);
         assert!(defaults.updates.automatic);
     }

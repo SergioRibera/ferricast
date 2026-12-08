@@ -178,7 +178,6 @@ fn apply_launch_at_login(state: State<WindowState>, loaded: Loaded, enabled: boo
 fn behaviour_group(p: &Palette, state: State<WindowState>, loaded: &Loaded, g: &General) -> Rect {
     let loaded_keep = loaded.clone();
     let loaded_motion = loaded.clone();
-    let loaded_debug = loaded.clone();
     section_card(
         p,
         "Behaviour",
@@ -198,19 +197,10 @@ fn behaviour_group(p: &Palette, state: State<WindowState>, loaded: &Loaded, g: &
             .child(toggle_row(
                 p,
                 "Reduced motion",
-                "Removes decorative animations, matching the OS accessibility preference.",
+                "Removes decorative animations in Settings, matching the OS accessibility preference.",
                 g.reduced_motion,
                 Rc::new(move |value| {
                     update_general(state, &loaded_motion, |fields| fields.reduced_motion = value);
-                }),
-            ))
-            .child(toggle_row(
-                p,
-                "Show debug panel",
-                "Adds the developer side panel to the main window (network, codec probes, log tail).",
-                g.debug_mode,
-                Rc::new(move |value| {
-                    update_general(state, &loaded_debug, |fields| fields.debug_mode = value);
                 }),
             )),
     )

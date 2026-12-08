@@ -17,6 +17,11 @@
 
 use clap::{Parser, Subcommand};
 
+/// Value `--receiver-name` defaults to when the user does not pass one.
+/// `main` uses it as the sentinel that lets the persisted Settings
+/// override take over.
+pub const DEFAULT_RECEIVER_NAME: &str = "Ferricast";
+
 #[derive(Debug, Parser)]
 #[command(
     name = "ferricast-gui",
@@ -60,7 +65,7 @@ pub struct Cli {
     pub port_max: Option<u16>,
 
     /// Name this machine shows in `AirPlay` menus.
-    #[arg(long, default_value = "Ferricast")]
+    #[arg(long, default_value = DEFAULT_RECEIVER_NAME)]
     pub receiver_name: String,
 
     /// `AirPlay` senders must type a 4-digit PIN shown on this machine the

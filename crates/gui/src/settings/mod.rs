@@ -27,10 +27,12 @@ use crate::config::{Settings, SettingsStore};
 use crate::runtime;
 use crate::theme::{Palette, ResolvedTheme, palette};
 
+mod about;
 mod capture;
 mod codecs;
 pub(crate) mod general;
 mod gpu;
+mod permissions;
 mod protocols;
 mod receiver;
 
@@ -323,19 +325,9 @@ fn section_content(
         Section::Codecs => codecs::render(p, state, loaded),
         Section::Capture => capture::render(p, state, loaded),
         Section::Gpu => gpu::render(p, state, loaded),
-        Section::Permissions | Section::About => placeholder(p, section),
+        Section::Permissions => permissions::render(p, state, loaded),
+        Section::About => about::render(p, state, loaded),
     }
-}
-
-fn placeholder(p: &Palette, section: Section) -> Rect {
-    // The remaining sections land in follow-up changes; the window must
-    // still render something on the right so the sidebar is navigable.
-    rect().vertical().spacing(8.).child(
-        label()
-            .text(format!("{} — coming in the next change", section.label()))
-            .font_size(15.)
-            .color(palette_rgb(p.fg_muted)),
-    )
 }
 
 fn notice_bar(p: &Palette, n: &Notice) -> Rect {

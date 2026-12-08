@@ -153,10 +153,32 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     if istmo.at_login {
         tracing::info!("launched at login → opening to the tray");
     }
+
+    // Load persisted preferences next so the window-open decision sees
+    // the user's "Start minimised" choice alongside the autostart hints.
+    let persisted = match config::SettingsStore::open(&istmo.runtime).await {
+        Ok(store) => store.load().await,
+        Err(err) => {
+            tracing::warn!("settings store unavailable: {err}; using defaults");
+            config::Settings::default()
+        }
+    };
+
     // `--autostart` is the hint-of-last-resort when the OS has no
-    // login signal; either source hides the window.
-    if args.autostart || istmo.at_login {
+    // login signal; the persisted `start_minimized` is the user's
+    // explicit preference — either source hides the window.
+    if args.autostart || istmo.at_login || persisted.general.start_minimized {
         args.background = true;
+    }
+    // When the user left the CLI default in place, fall back to the
+    // persisted override (or the istmo-backed default). An explicit
+    // `--receiver-name X` always wins over the file.
+    if args.receiver_name == cli::DEFAULT_RECEIVER_NAME {
+        let effective = device_name::effective(&persisted.receiver.display_name);
+        if effective != args.receiver_name {
+            tracing::debug!(name = %effective, "applying persisted receiver name");
+            args.receiver_name = effective;
+        }
     }
 
     rustls::crypto::ring::default_provider()
