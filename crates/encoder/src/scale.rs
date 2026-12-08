@@ -35,6 +35,16 @@ pub struct Placement {
     pub size: FrameSize,
 }
 
+/// How a picture is fitted into a canvas of another size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// Resampled over the whole canvas: the aspect ratios agree once
+    /// the placement is rounded to even dimensions.
+    Stretch,
+    /// Resampled into the placement, the rest of the canvas black.
+    Letterbox(Placement),
+}
+
 impl FrameSize {
     #[must_use]
     pub const fn new(width: u32, height: u32) -> Self {
@@ -83,6 +93,20 @@ impl FrameSize {
             x: (canvas.width.saturating_sub(size.width) / 2) & !1,
             y: (canvas.height.saturating_sub(size.height) / 2) & !1,
             size,
+        }
+    }
+
+    /// How a `self`-sized picture is fitted into `canvas`: stretched
+    /// when its [`Self::letterbox_in`] placement covers the canvas,
+    /// letterboxed otherwise. Every scaler (CPU or GPU) follows it, so
+    /// they agree on when bars appear.
+    #[must_use]
+    pub fn fit_in(self, canvas: Self) -> Fit {
+        let placement = self.letterbox_in(canvas);
+        if placement.fills(canvas) {
+            Fit::Stretch
+        } else {
+            Fit::Letterbox(placement)
         }
     }
 
@@ -160,36 +184,38 @@ impl FrameScaler {
             // would darken or blank the picture.
             .use_alpha(false);
 
-        let placement = source.letterbox_in(out);
         let out_row = out.width as usize * 4;
-        let mut canvas = if placement.fills(out) {
-            let mut dst = Image::new(out.width, out.height, PixelType::U8x4);
-            self.resizer
-                .resize(&src, &mut dst, &options)
-                .map_err(|e| FerricastError::Encoder(format!("scaler: {e}")))?;
-            dst.into_vec()
-        } else {
-            let mut inner =
-                Image::new(placement.size.width, placement.size.height, PixelType::U8x4);
-            self.resizer
-                .resize(&src, &mut inner, &options)
-                .map_err(|e| FerricastError::Encoder(format!("scaler: {e}")))?;
-            let mut canvas: Vec<u8> = BLACK_PIXEL
-                .iter()
-                .copied()
-                .cycle()
-                .take(out_row * out.height as usize)
-                .collect();
-            let inner_row = placement.size.width as usize * 4;
-            let x_off = placement.x as usize * 4;
-            for (dst_row, src_row) in canvas
-                .chunks_exact_mut(out_row)
-                .skip(placement.y as usize)
-                .zip(inner.buffer().chunks_exact(inner_row))
-            {
-                dst_row[x_off..x_off + inner_row].copy_from_slice(src_row);
+        let mut canvas = match source.fit_in(out) {
+            Fit::Stretch => {
+                let mut dst = Image::new(out.width, out.height, PixelType::U8x4);
+                self.resizer
+                    .resize(&src, &mut dst, &options)
+                    .map_err(|e| FerricastError::Encoder(format!("scaler: {e}")))?;
+                dst.into_vec()
             }
-            canvas
+            Fit::Letterbox(placement) => {
+                let mut inner =
+                    Image::new(placement.size.width, placement.size.height, PixelType::U8x4);
+                self.resizer
+                    .resize(&src, &mut inner, &options)
+                    .map_err(|e| FerricastError::Encoder(format!("scaler: {e}")))?;
+                let mut canvas: Vec<u8> = BLACK_PIXEL
+                    .iter()
+                    .copied()
+                    .cycle()
+                    .take(out_row * out.height as usize)
+                    .collect();
+                let inner_row = placement.size.width as usize * 4;
+                let x_off = placement.x as usize * 4;
+                for (dst_row, src_row) in canvas
+                    .chunks_exact_mut(out_row)
+                    .skip(placement.y as usize)
+                    .zip(inner.buffer().chunks_exact(inner_row))
+                {
+                    dst_row[x_off..x_off + inner_row].copy_from_slice(src_row);
+                }
+                canvas
+            }
         };
         canvas.truncate(out_row * out.height as usize);
 
@@ -269,6 +295,53 @@ mod tests {
         assert_eq!(p.size, FrameSize::new(1920, 800));
         assert_eq!((p.x, p.y), (0, 140));
         assert!(p.x.is_multiple_of(2) && p.y.is_multiple_of(2));
+    }
+
+    #[test]
+    fn fit_stretches_when_the_placement_covers_the_canvas() {
+        let canvas = FrameSize::new(1920, 1080);
+        assert_eq!(FrameSize::new(3840, 2160).fit_in(canvas), Fit::Stretch);
+        assert_eq!(FrameSize::new(1280, 720).fit_in(canvas), Fit::Stretch);
+    }
+
+    #[test]
+    fn fit_letterboxes_when_rounding_leaves_rows_over() {
+        // A 14" MacBook panel into the size `fit_within` picked for it:
+        // the height rounds down to even, two rows short of the canvas.
+        let retina = FrameSize::new(3024, 1964);
+        let out = retina.fit_within(Some(1920), Some(1080));
+        assert_eq!(out, FrameSize::new(1662, 1080));
+        assert_eq!(
+            retina.fit_in(out),
+            Fit::Letterbox(Placement {
+                x: 0,
+                y: 0,
+                size: FrameSize::new(1662, 1078),
+            })
+        );
+    }
+
+    #[test]
+    fn fit_letterboxes_other_aspects() {
+        let canvas = FrameSize::new(1920, 1080);
+        // 16:10 into 16:9 → bars left and right.
+        assert_eq!(
+            FrameSize::new(3456, 2160).fit_in(canvas),
+            Fit::Letterbox(Placement {
+                x: 96,
+                y: 0,
+                size: FrameSize::new(1728, 1080),
+            })
+        );
+        // A small window is scaled up to the canvas height.
+        assert_eq!(
+            FrameSize::new(500, 500).fit_in(canvas),
+            Fit::Letterbox(Placement {
+                x: 420,
+                y: 0,
+                size: FrameSize::new(1080, 1080),
+            })
+        );
     }
 
     fn solid(width: u32, height: u32, stride: u32, px: [u8; 4]) -> RawFrame {
