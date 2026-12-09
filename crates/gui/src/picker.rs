@@ -94,9 +94,9 @@ pub fn pick_source(platform: Platform, reply_tx: oneshot::Sender<Option<PickedSo
 
         let p = current_palette();
         let config = WindowConfig::new_app(app)
-            .with_title("Choose what to share")
-            .with_size(560., 560.)
-            .with_background(palette_rgb(p.bg_canvas))
+            .with_title("Pick a source")
+            .with_size(680., 520.)
+            .with_background(palette_rgb(p.bg_surface))
             .with_transparency(true)
             .with_decorations(false)
             .with_app_id("rs.sergioribera.ferricast.Picker")
@@ -324,10 +324,12 @@ impl Component for SourcePicker {
         let palette = current_palette();
         rect()
             .expanded()
-            .background(palette_rgb(palette.bg_canvas))
+            .background(palette_rgb(palette.bg_surface))
+            .corner_radius(16.)
+            .border(Border::new().fill(palette_rgb(palette.border)).width(1.))
             .vertical()
-            .padding(20.)
-            .spacing(14.)
+            .padding(Gaps::new(24., 24., 20., 24.))
+            .spacing(16.)
             .content(Content::Flex)
             .child(header(&palette, on_cancel.clone()))
             .child(tabs_row(&palette, current_tab, tab))
@@ -349,23 +351,36 @@ fn header(p: &Palette, on_cancel: Rc<dyn Fn()>) -> Rect {
         .cross_align(Alignment::center())
         .content(Content::Flex)
         .child(
-            label()
-                .text("Choose what to share")
-                .font_size(16.)
-                .color(palette_rgb(p.fg_default)),
+            rect()
+                .vertical()
+                .spacing(4.)
+                .child(
+                    label()
+                        .text("Pick a source")
+                        .font_size(18.)
+                        .color(palette_rgb(p.fg_default)),
+                )
+                .child(
+                    label()
+                        .text("the cast starts as soon as you tap a thumbnail")
+                        .font_size(13.)
+                        .color(palette_rgb(p.fg_muted)),
+                ),
         )
         .child(rect().width(Size::flex(1.)))
         .child(
             rect()
-                .padding(Gaps::new(4., 10., 4., 10.))
-                .corner_radius(6.)
+                .height(Size::px(24.))
+                .corner_radius(999.)
                 .background(palette_rgb(p.bg_surface_alt))
+                .padding(Gaps::new(0., 12., 0., 12.))
+                .cross_align(Alignment::center())
                 .on_press(move |_| (on_cancel)())
                 .child(
                     label()
-                        .text("✕")
-                        .color(palette_rgb(p.fg_default))
-                        .font_size(13.),
+                        .text("Esc to cancel")
+                        .font_size(11.)
+                        .color(palette_rgb(p.fg_muted)),
                 ),
         )
 }
@@ -437,6 +452,9 @@ fn footer(p: &Palette, on_cancel: Rc<dyn Fn()>, audio_state: State<bool>) -> Rec
 
 // ── Tabs ──────────────────────────────────────────────────────────
 
+/// Segmented tab bar (page 07 `tabs`): outer bar bg `surfaceAlt`
+/// radius 10; each inner pill fills its slot, 28 px tall, radius 8,
+/// white when active, transparent when not.
 fn tabs_row(p: &Palette, current: Tab, tab_state: State<Tab>) -> Rect {
     let monitor_btn = tab_button(p, "Monitors", current == Tab::Monitors, move |_| {
         let mut t = tab_state;
@@ -447,8 +465,14 @@ fn tabs_row(p: &Palette, current: Tab, tab_state: State<Tab>) -> Rect {
         t.set(Tab::Windows);
     });
     rect()
+        .width(Size::fill())
+        .height(Size::px(36.))
+        .corner_radius(10.)
+        .background(palette_rgb(p.bg_surface_alt))
+        .padding(Gaps::new(4., 4., 4., 4.))
         .horizontal()
-        .spacing(6.)
+        .content(Content::Flex)
+        .spacing(4.)
         .child(monitor_btn)
         .child(window_btn)
 }
@@ -460,16 +484,18 @@ fn tab_button(
     on_press: impl Fn(Event<PressEventData>) + 'static,
 ) -> Rect {
     let (bg, fg) = if active {
-        (p.accent, p.fg_on_accent)
+        (p.bg_surface, p.fg_default)
     } else {
         (p.bg_surface_alt, p.fg_muted)
     };
     rect()
-        .padding(Gaps::new(6., 14., 6., 14.))
+        .width(Size::flex(1.))
+        .height(Size::fill())
         .corner_radius(8.)
         .background(palette_rgb(bg))
+        .center()
         .on_press(on_press)
-        .child(label().text(text).color(palette_rgb(fg)).font_size(13.))
+        .child(label().text(text).color(palette_rgb(fg)).font_size(12.))
 }
 
 // ── Grid ──────────────────────────────────────────────────────────
