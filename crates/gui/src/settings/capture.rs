@@ -58,22 +58,23 @@ fn provider_group(p: &Palette) -> Rect {
 
 fn defaults_group(p: &Palette, state: State<WindowState>, loaded: &Loaded) -> Rect {
     let capture = loaded.settings.capture.clone();
-    let monitor_initial = capture.default_monitor.clone().unwrap_or_default();
-    let monitor_field = use_state::<String>(move || monitor_initial.clone());
-    let monitor_initial = capture.default_monitor.clone().unwrap_or_default();
-    use_hook({
-        let mut monitor_field = monitor_field;
-        move || monitor_field.set(monitor_initial.clone())
+    let selected_monitor = capture.default_monitor.clone().unwrap_or_default();
+    let monitor_options = use_state::<Vec<(String, String)>>(Vec::new);
+    use_side_effect_with_deps(&(), move |(): &()| {
+        let mut monitor_options = monitor_options;
+        spawn(async move {
+            monitor_options.set(crate::system_sources::monitors().await);
+        });
     });
+    let options_snapshot = monitor_options.read().clone();
 
     let loaded_for_monitor = loaded.clone();
-    let on_monitor: EventHandler<String> = EventHandler::new(move |value: String| {
-        let trimmed = value.trim();
+    let on_monitor = move |value: String| {
         let mut settings = loaded_for_monitor.settings.clone();
-        settings.capture.default_monitor = if trimmed.is_empty() {
+        settings.capture.default_monitor = if value.is_empty() {
             None
         } else {
-            Some(trimmed.to_owned())
+            Some(value)
         };
         save_in_background(&loaded_for_monitor, settings, state);
         notify(
@@ -81,7 +82,7 @@ fn defaults_group(p: &Palette, state: State<WindowState>, loaded: &Loaded) -> Re
             NoticeLevel::Info,
             "Default monitor saved. The picker falls back to it next cast.",
         );
-    });
+    };
 
     let loaded_for_audio = loaded.clone();
     let audio_toggle = super::general::toggle_row(
@@ -103,26 +104,34 @@ fn defaults_group(p: &Palette, state: State<WindowState>, loaded: &Loaded) -> Re
             .spacing(16.)
             .child(
                 rect()
-                    .vertical()
-                    .spacing(6.)
+                    .width(Size::fill())
+                    .horizontal()
+                    .cross_align(Alignment::center())
+                    .content(Content::Flex)
                     .child(
-                        label()
-                            .text("Default monitor name")
-                            .font_size(13.)
-                            .color(palette_rgb(p.fg_default)),
+                        rect()
+                            .width(Size::flex(1.))
+                            .vertical()
+                            .spacing(2.)
+                            .child(
+                                label()
+                                    .text("Default monitor")
+                                    .font_size(13.)
+                                    .color(palette_rgb(p.fg_default)),
+                            )
+                            .child(
+                                label()
+                                    .text("Falls back to primary when the chosen one disappears.")
+                                    .font_size(11.)
+                                    .color(palette_rgb(p.fg_muted)),
+                            ),
                     )
-                    .child(
-                        Input::new(monitor_field)
-                            .placeholder("e.g. HDMI-A-1 · leave empty for primary")
-                            .width(Size::fill())
-                            .on_submit(on_monitor),
-                    )
-                    .child(
-                        label()
-                            .text("Must match what the capture backend lists (`ferricast monitors` on Linux).")
-                            .font_size(11.)
-                            .color(palette_rgb(p.fg_subtle)),
-                    ),
+                    .child(crate::ui::select_trigger_dynamic(
+                        p,
+                        options_snapshot,
+                        selected_monitor,
+                        on_monitor,
+                    )),
             )
             .child(audio_toggle),
     )

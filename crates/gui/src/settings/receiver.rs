@@ -34,6 +34,10 @@ pub(crate) fn render(p: &Palette, state: State<WindowState>, loaded: &Loaded) ->
 
 // ── Display name ──────────────────────────────────────────────────
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "display_name_group reads top to bottom: load, submit handler, input row, preview card"
+)]
 fn display_name_group(p: &Palette, state: State<WindowState>, loaded: &Loaded) -> Rect {
     let override_value = loaded.settings.receiver.display_name.clone();
     let field_state = use_state::<String>(move || override_value.clone());
@@ -72,20 +76,26 @@ fn display_name_group(p: &Palette, state: State<WindowState>, loaded: &Loaded) -
             .spacing(12.)
             .child(
                 rect()
+                    .width(Size::fill())
                     .horizontal()
                     .cross_align(Alignment::center())
+                    .content(Content::Flex)
                     .spacing(12.)
                     .child(
-                        Input::new(field_state)
-                            .placeholder(default_default.clone())
-                            .width(Size::fill())
-                            .on_submit(on_submit),
+                        rect()
+                            .width(Size::flex(1.))
+                            .child(
+                                crate::ui::text_input(p, field_state, default_default.clone()),
+                            ),
                     )
                     .child(
                         rect()
-                            .padding(Gaps::new(8., 14., 8., 14.))
-                            .corner_radius(6.)
-                            .background(palette_rgb(p.accent))
+                            .width(Size::px(88.))
+                            .height(Size::px(40.))
+                            .corner_radius(8.)
+                            .background(palette_rgb(p.bg_surface))
+                            .border(Border::new().fill(palette_rgb(p.border)).width(1.))
+                            .center()
                             .on_press({
                                 let loaded = loaded.clone();
                                 let mut field_state = field_state;
@@ -99,31 +109,52 @@ fn display_name_group(p: &Palette, state: State<WindowState>, loaded: &Loaded) -
                             .child(
                                 label()
                                     .text("Reset")
-                                    .font_size(12.)
+                                    .font_size(13.)
+                                    .color(palette_rgb(p.fg_default)),
+                            ),
+                    )
+                    .child(
+                        rect()
+                            .width(Size::px(88.))
+                            .height(Size::px(40.))
+                            .corner_radius(8.)
+                            .background(palette_rgb(p.accent))
+                            .center()
+                            .on_press(move |_| {
+                                on_submit.call(field_state.peek_state().clone());
+                            })
+                            .child(
+                                label()
+                                    .text("Save")
+                                    .font_size(13.)
                                     .color(palette_rgb(p.fg_on_accent)),
                             ),
                     ),
             )
             .child(
                 rect()
+                    .width(Size::fill())
+                    .background(palette_rgb(p.bg_surface_alt))
+                    .corner_radius(10.)
+                    .padding(Gaps::new(16., 16., 16., 16.))
                     .vertical()
                     .spacing(4.)
                     .child(
                         label()
-                            .text("Peers will see")
+                            .text("PEERS WILL SEE")
                             .font_size(11.)
                             .color(palette_rgb(p.fg_muted)),
                     )
                     .child(
                         label()
                             .text(effective.clone())
-                            .font_size(14.)
+                            .font_size(15.)
                             .color(palette_rgb(p.fg_default)),
                     )
                     .child(
                         label()
                             .text(format!(
-                                "Default comes from istmo DeviceInfo (model → pretty hostname → hostname). Resolved: {default_default}"
+                                "Default: istmo DeviceInfo (model → pretty hostname → hostname). Resolved: {default_default}"
                             ))
                             .font_size(11.)
                             .color(palette_rgb(p.fg_subtle)),

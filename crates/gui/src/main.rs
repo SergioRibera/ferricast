@@ -35,6 +35,8 @@ mod device_name;
 mod runtime;
 mod theme;
 mod settings;
+mod system_sources;
+mod ui;
 
 use crate::app::{AppChannel, AppState, FerricastApp, SharedManager, UiCommand};
 use crate::cli::{Cli, Command};

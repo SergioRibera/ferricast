@@ -2257,6 +2257,7 @@ dependencies = [
  "futures-util",
  "gethostname 0.5.0",
  "glutin",
+ "if-addrs 0.15.0",
  "istmo",
  "istmo-autostart",
  "istmo-build",

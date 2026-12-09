@@ -111,6 +111,7 @@ flume = "0.11"
 # Platform-neutral hostname read for the device-name default. Same
 # version the workspace lockfile already resolves (through zbus et al.).
 gethostname = "0.5"
+if-addrs = "0.15"
 
 # The D-Bus service and its client subcommands: there is no session bus
 # off Linux.

@@ -33,50 +33,50 @@ pub(crate) fn render(p: &Palette, state: State<WindowState>, loaded: &Loaded) ->
 
 fn airplay_group(p: &Palette, state: State<WindowState>, loaded: &Loaded) -> Rect {
     let proto = loaded.settings.protocols.clone();
-    let initial = proto.airplay_interface.clone().unwrap_or_default();
-    let field = use_state::<String>(move || initial.clone());
-    let initial = proto.airplay_interface.clone().unwrap_or_default();
-    use_hook({
-        let mut field = field;
-        move || field.set(initial.clone())
-    });
+    let selected = proto.airplay_interface.clone().unwrap_or_default();
+    let options = crate::system_sources::interfaces();
 
-    let loaded_for_submit = loaded.clone();
-    let on_submit: EventHandler<String> = EventHandler::new(move |value: String| {
-        let trimmed = value.trim();
-        let mut settings = loaded_for_submit.settings.clone();
-        settings.protocols.airplay_interface = if trimmed.is_empty() {
+    let loaded_for_change = loaded.clone();
+    let on_change = move |value: String| {
+        let mut settings = loaded_for_change.settings.clone();
+        settings.protocols.airplay_interface = if value.is_empty() {
             None
         } else {
-            Some(trimmed.to_owned())
+            Some(value)
         };
-        save_in_background(&loaded_for_submit, settings, state);
+        save_in_background(&loaded_for_change, settings, state);
         notify(
             state,
             NoticeLevel::Info,
             "Interface saved. ferricast re-binds AirPlay at the next start.",
         );
-    });
+    };
 
     super::general::card(
         p,
         "AirPlay 2 interface",
-        "Bind AirPlay to a specific network interface (`eth0`, `wlan0`). Empty means auto.",
+        "Bind AirPlay to a specific network interface — the dropdown lists the ones the OS currently reports.",
         rect()
-            .vertical()
-            .spacing(8.)
+            .width(Size::fill())
+            .horizontal()
+            .cross_align(Alignment::center())
+            .content(Content::Flex)
             .child(
-                Input::new(field)
-                    .placeholder("auto · leave empty to let the OS pick")
-                    .width(Size::fill())
-                    .on_submit(on_submit),
+                rect()
+                    .width(Size::flex(1.))
+                    .child(
+                        label()
+                            .text("Interface")
+                            .font_size(13.)
+                            .color(palette_rgb(p.fg_default)),
+                    ),
             )
-            .child(
-                label()
-                    .text("Overrides FERRICAST_AIRPLAY_INTERFACE. Enter to save.")
-                    .font_size(11.)
-                    .color(palette_rgb(p.fg_subtle)),
-            ),
+            .child(crate::ui::select_trigger_dynamic(
+                p,
+                options,
+                selected,
+                on_change,
+            )),
     )
 }
 
