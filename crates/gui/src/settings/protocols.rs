@@ -120,6 +120,8 @@ fn ports_group(p: &Palette, state: State<WindowState>, loaded: &Loaded) -> Rect 
         apply_port(state, &loaded_max, &value, false);
     });
 
+    let min_submit = min_field;
+    let max_submit = max_field;
     super::general::card(
         p,
         "Protocol port range",
@@ -129,42 +131,12 @@ fn ports_group(p: &Palette, state: State<WindowState>, loaded: &Loaded) -> Rect 
             .spacing(12.)
             .child(
                 rect()
+                    .width(Size::fill())
                     .horizontal()
-                    .spacing(12.)
-                    .child(
-                        rect()
-                            .vertical()
-                            .spacing(4.)
-                            .child(
-                                label()
-                                    .text("Port min")
-                                    .font_size(12.)
-                                    .color(palette_rgb(p.fg_muted)),
-                            )
-                            .child(
-                                Input::new(min_field)
-                                    .placeholder("e.g. 7300")
-                                    .width(Size::px(180.))
-                                    .on_submit(on_min),
-                            ),
-                    )
-                    .child(
-                        rect()
-                            .vertical()
-                            .spacing(4.)
-                            .child(
-                                label()
-                                    .text("Port max")
-                                    .font_size(12.)
-                                    .color(palette_rgb(p.fg_muted)),
-                            )
-                            .child(
-                                Input::new(max_field)
-                                    .placeholder("e.g. 7331")
-                                    .width(Size::px(180.))
-                                    .on_submit(on_max),
-                            ),
-                    ),
+                    .content(Content::Flex)
+                    .spacing(16.)
+                    .child(port_field(p, "Port min", "e.g. 7300", min_field, on_min, min_submit))
+                    .child(port_field(p, "Port max", "e.g. 7331", max_field, on_max, max_submit)),
             )
             .child(
                 label()
@@ -173,6 +145,55 @@ fn ports_group(p: &Palette, state: State<WindowState>, loaded: &Loaded) -> Rect 
                     .color(palette_rgb(p.fg_subtle)),
             ),
     )
+}
+
+fn port_field(
+    p: &Palette,
+    label_text: &'static str,
+    placeholder_text: &'static str,
+    field: State<String>,
+    on_submit: EventHandler<String>,
+    for_save: State<String>,
+) -> Rect {
+    rect()
+        .width(Size::flex(1.))
+        .vertical()
+        .spacing(4.)
+        .child(
+            label()
+                .text(label_text)
+                .font_size(12.)
+                .color(palette_rgb(p.fg_muted)),
+        )
+        .child(
+            rect()
+                .width(Size::fill())
+                .horizontal()
+                .content(Content::Flex)
+                .spacing(8.)
+                .child(
+                    rect()
+                        .width(Size::flex(1.))
+                        .child(crate::ui::text_input(p, field, placeholder_text)),
+                )
+                .child(
+                    rect()
+                        .width(Size::px(72.))
+                        .height(Size::px(40.))
+                        .corner_radius(8.)
+                        .background(palette_rgb(p.accent))
+                        .center()
+                        .on_press(move |_| {
+                            on_submit.call(for_save.peek_state().clone());
+                        })
+                        .child(
+                            label()
+                                .text("Save")
+                                .font_size(12.)
+                                .color(palette_rgb(p.fg_on_accent)),
+                        ),
+                ),
+        )
 }
 
 fn apply_port(state: State<WindowState>, loaded: &Loaded, raw: &str, is_min: bool) {

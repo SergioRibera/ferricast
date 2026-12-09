@@ -112,6 +112,7 @@ fn priority_row(
 ) -> Rect {
     let title = title.to_owned();
     let placeholder_text = placeholder_text.to_owned();
+    let field_for_save = field;
     rect()
         .vertical()
         .spacing(6.)
@@ -122,10 +123,34 @@ fn priority_row(
                 .color(palette_rgb(p.fg_default)),
         )
         .child(
-            Input::new(field)
-                .placeholder(placeholder_text)
+            rect()
                 .width(Size::fill())
-                .on_submit(on_submit),
+                .horizontal()
+                .cross_align(Alignment::center())
+                .content(Content::Flex)
+                .spacing(8.)
+                .child(
+                    rect()
+                        .width(Size::flex(1.))
+                        .child(crate::ui::text_input(p, field, placeholder_text)),
+                )
+                .child(
+                    rect()
+                        .width(Size::px(88.))
+                        .height(Size::px(40.))
+                        .corner_radius(8.)
+                        .background(palette_rgb(p.accent))
+                        .center()
+                        .on_press(move |_| {
+                            on_submit.call(field_for_save.peek_state().clone());
+                        })
+                        .child(
+                            label()
+                                .text("Save")
+                                .font_size(13.)
+                                .color(palette_rgb(p.fg_on_accent)),
+                        ),
+                ),
         )
 }
 
