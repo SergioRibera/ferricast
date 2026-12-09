@@ -246,15 +246,12 @@ pub(super) fn card(p: &Palette, title: &str, blurb: &str, body: impl IntoElement
 fn section_card(p: &Palette, title: &str, blurb: &str, body: impl IntoElement) -> Rect {
     rect()
         .width(Size::fill())
-        .background(palette_rgb(p.bg_surface))
-        .corner_radius(12.)
-        .padding(Gaps::new(20., 24., 20., 24.))
         .vertical()
-        .spacing(16.)
+        .spacing(12.)
         .child(
             label()
                 .text(title.to_owned())
-                .font_size(16.)
+                .font_size(15.)
                 .color(palette_rgb(p.fg_default)),
         )
         .child(

@@ -48,7 +48,7 @@ pub fn open_settings(platform: Platform) -> oneshot::Receiver<()> {
         };
         let config = WindowConfig::new_app(app)
             .with_title("ferricast — Settings")
-            .with_size(1024., 720.)
+            .with_size(1280., 800.)
             .with_background(palette_rgb(crate::theme::current_palette().bg_canvas))
             .with_app_id("rs.sergioribera.ferricast.Settings");
         let wid = platform.launch_window(config).await;
@@ -200,13 +200,9 @@ impl Component for SettingsRoot {
             .background(palette_rgb(p.bg_canvas))
             .vertical()
             .child(header(&p, on_close))
-            .child(
-                rect()
-                    .expanded()
-                    .horizontal()
-                    .child(sidebar(&p, state, snapshot.section))
-                    .child(content(&p, state, &snapshot)),
-            )
+            .child(tab_bar(&p, state, snapshot.section))
+            .child(separator(&p))
+            .child(body(&p, state, &snapshot))
             .maybe_child(snapshot.notice.as_ref().map(|n| notice_bar(&p, n)))
     }
 }
@@ -242,24 +238,36 @@ async fn load_settings(mut state: State<WindowState>) {
 fn header(p: &Palette, on_close: Rc<dyn Fn()>) -> Rect {
     rect()
         .width(Size::fill())
-        .height(Size::px(56.))
-        .background(palette_rgb(p.bg_surface))
+        .height(Size::px(72.))
+        .background(palette_rgb(p.bg_canvas))
         .horizontal()
         .cross_align(Alignment::center())
-        .padding(Gaps::new(0., 20., 0., 24.))
+        .padding(Gaps::new(0., 32., 0., 32.))
         .content(Content::Flex)
         .child(
-            label()
-                .text("Settings")
-                .font_size(18.)
-                .color(palette_rgb(p.fg_default)),
+            rect()
+                .vertical()
+                .spacing(2.)
+                .child(
+                    label()
+                        .text("Settings")
+                        .font_size(24.)
+                        .color(palette_rgb(p.fg_default)),
+                )
+                .child(
+                    label()
+                        .text("preferences live here")
+                        .font_size(12.)
+                        .color(palette_rgb(p.fg_muted)),
+                ),
         )
         .child(rect().width(Size::flex(1.)))
         .child(
             rect()
-                .padding(Gaps::new(6., 14., 6., 14.))
-                .corner_radius(6.)
-                .background(palette_rgb(p.bg_surface_alt))
+                .padding(Gaps::new(8., 16., 8., 16.))
+                .corner_radius(8.)
+                .background(palette_rgb(p.bg_surface))
+                .border(Border::new().fill(palette_rgb(p.border)).width(1.))
                 .on_press(move |_| (on_close)())
                 .child(
                     label()
@@ -270,33 +278,39 @@ fn header(p: &Palette, on_close: Rc<dyn Fn()>) -> Rect {
         )
 }
 
-fn sidebar(p: &Palette, state: State<WindowState>, active: Section) -> Rect {
+/// Pill tab bar (win.I `sn.*`) rendered horizontally under the header.
+/// Active section = radius-999 pill filled with `bg.surfaceAlt`, 14 px
+/// horizontal padding, 28 px tall; inactive = text-only on canvas.
+fn tab_bar(p: &Palette, state: State<WindowState>, active: Section) -> Rect {
     rect()
-        .width(Size::px(220.))
-        .height(Size::fill())
-        .background(palette_rgb(p.bg_surface))
-        .vertical()
-        .padding(Gaps::new(16., 12., 16., 12.))
-        .spacing(2.)
+        .width(Size::fill())
+        .height(Size::px(44.))
+        .background(palette_rgb(p.bg_canvas))
+        .horizontal()
+        .cross_align(Alignment::center())
+        .padding(Gaps::new(0., 32., 0., 32.))
+        .spacing(8.)
         .children(
             Section::all()
                 .iter()
                 .copied()
-                .map(|s| sidebar_row(p, state, s, s == active)),
+                .map(|s| tab_pill(p, state, s, s == active)),
         )
 }
 
-fn sidebar_row(p: &Palette, state: State<WindowState>, section: Section, active: bool) -> Rect {
-    let bg = if active { p.bg_surface_alt } else { p.bg_surface };
-    let fg = if active { p.fg_default } else { p.fg_muted };
+fn tab_pill(p: &Palette, state: State<WindowState>, section: Section, active: bool) -> Rect {
+    let (bg, fg) = if active {
+        (p.bg_surface_alt, p.fg_default)
+    } else {
+        (p.bg_canvas, p.fg_muted)
+    };
     let mut state = state;
     rect()
-        .width(Size::fill())
-        .height(Size::px(36.))
-        .corner_radius(6.)
+        .height(Size::px(28.))
+        .corner_radius(999.)
         .background(palette_rgb(bg))
+        .padding(Gaps::new(0., 14., 0., 14.))
         .cross_align(Alignment::center())
-        .padding(Gaps::new(0., 12., 0., 12.))
         .on_press(move |_| {
             state.write().section = section;
         })
@@ -308,12 +322,21 @@ fn sidebar_row(p: &Palette, state: State<WindowState>, section: Section, active:
         )
 }
 
-fn content(p: &Palette, state: State<WindowState>, snapshot: &WindowState) -> Rect {
+fn separator(p: &Palette) -> Rect {
     rect()
-        .expanded()
+        .width(Size::fill())
+        .height(Size::px(1.))
+        .margin(Gaps::new(0., 32., 12., 32.))
+        .background(palette_rgb(p.border))
+}
+
+fn body(p: &Palette, state: State<WindowState>, snapshot: &WindowState) -> Rect {
+    rect()
+        .width(Size::fill())
+        .height(Size::flex(1.))
         .background(palette_rgb(p.bg_canvas))
         .vertical()
-        .padding(Gaps::new(24., 24., 24., 24.))
+        .padding(Gaps::new(0., 32., 24., 32.))
         .child(match snapshot.loaded.as_ref() {
             Some(loaded) => section_content(p, state, snapshot.section, loaded),
             None => rect().child(
