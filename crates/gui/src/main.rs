@@ -499,7 +499,7 @@ fn run_window(
         ui_cmd_rx: Rc::new(RefCell::new(Some(ui_cmd_rx))),
     })
     .with_title("ferricast")
-    .with_size(880., 640.)
+    .with_size(1280., 800.)
     .with_background(<(u8, u8, u8)>::from(palette.bg_canvas));
     if hidden {
         // `--background`: open the main window invisible. winit
