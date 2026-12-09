@@ -15,17 +15,14 @@
 //!    the main app's owner uses that as the signal that the window is
 //!    gone.
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use freya::prelude::*;
 use istmo_core::Runtime;
-use tokio::sync::oneshot;
 
 use crate::config::{Settings, SettingsStore};
 use crate::runtime;
-use crate::theme::{Palette, palette};
+use crate::theme::Palette;
 
 mod about;
 mod capture;
@@ -36,49 +33,9 @@ mod permissions;
 mod protocols;
 mod receiver;
 
-// ── Public entry point ────────────────────────────────────────────
-
-/// Open the Settings window if one is not already up. The returned
-/// `oneshot` fires with `()` when the user closes the window.
-pub fn open_settings(platform: Platform) -> oneshot::Receiver<()> {
-    let (tx, rx) = oneshot::channel::<()>();
-    spawn(async move {
-        let app = SettingsWindowApp {
-            close_tx: Rc::new(RefCell::new(Some(tx))),
-        };
-        let config = WindowConfig::new_app(app)
-            .with_title("ferricast — Settings")
-            .with_size(1280., 800.)
-            .with_background(palette_rgb(crate::theme::current_palette().bg_canvas))
-            .with_app_id("rs.sergioribera.ferricast.Settings");
-        let wid = platform.launch_window(config).await;
-        platform.focus_window(wid);
-    });
-    rx
-}
-
 /// Convert a theme `Rgb` into the tuple Freya accepts.
 pub(crate) fn palette_rgb(c: crate::theme::Rgb) -> (u8, u8, u8) {
     c.into()
-}
-
-// ── Freya App ────────────────────────────────────────────────────
-
-/// Root App of the Settings window; drains the notify channel on close.
-pub struct SettingsWindowApp {
-    close_tx: Rc<RefCell<Option<oneshot::Sender<()>>>>,
-}
-
-impl App for SettingsWindowApp {
-    fn render(&self) -> impl IntoElement {
-        let close_tx = self.close_tx.clone();
-        let on_close: Rc<dyn Fn()> = Rc::new(move || {
-            if let Some(tx) = close_tx.borrow_mut().take() {
-                let _ = tx.send(());
-            }
-        });
-        SettingsRoot { on_close }
-    }
 }
 
 // ── Sections ──────────────────────────────────────────────────────
@@ -166,45 +123,69 @@ pub(crate) enum NoticeLevel {
     Error,
 }
 
-#[derive(Clone)]
-struct SettingsRoot {
-    on_close: Rc<dyn Fn()>,
+/// Render the settings content inline — the home window shows it as a
+/// tab, not a standalone window.
+#[must_use]
+pub fn settings_body(p: &Palette) -> Rect {
+    let palette = *p;
+    rect()
+        .width(Size::fill())
+        .height(Size::fill())
+        .background(palette_rgb(palette.bg_canvas))
+        .child(SettingsInline { palette })
 }
 
-impl PartialEq for SettingsRoot {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.on_close, &other.on_close)
-    }
+#[derive(Clone, Copy, PartialEq)]
+struct SettingsInline {
+    palette: Palette,
 }
 
-impl Component for SettingsRoot {
+impl Component for SettingsInline {
     fn render(&self) -> impl IntoElement {
         let state = use_state::<WindowState>(WindowState::default);
-        let theme_mode = state
-            .read()
-            .loaded
-            .as_ref()
-            .map_or(crate::theme::ThemeMode::default(), |l| l.settings.general.theme);
-        let p = palette(crate::theme::resolve(theme_mode, true));
-
-        // One-shot: open the store + load the snapshot once per window.
         use_side_effect_with_deps(&(), move |(): &()| {
             spawn(load_settings(state));
         });
-
         let snapshot = state.read().clone();
-        let on_close = self.on_close.clone();
-
+        let p = self.palette;
         rect()
-            .expanded()
-            .background(palette_rgb(p.bg_canvas))
+            .width(Size::fill())
+            .height(Size::fill())
             .vertical()
-            .child(header(&p, on_close))
+            .content(Content::Flex)
+            .child(inline_header(&p))
             .child(tab_bar(&p, state, snapshot.section))
             .child(separator(&p))
             .child(body(&p, state, &snapshot))
             .maybe_child(snapshot.notice.as_ref().map(|n| notice_bar(&p, n)))
     }
+}
+
+fn inline_header(p: &Palette) -> Rect {
+    rect()
+        .width(Size::fill())
+        .height(Size::px(72.))
+        .background(palette_rgb(p.bg_canvas))
+        .padding(Gaps::new(0., 32., 0., 32.))
+        .cross_align(Alignment::center())
+        .child(
+            rect()
+                .vertical()
+                .spacing(2.)
+                .cross_align(Alignment::start())
+                .child(
+                    label()
+                        .text("Settings")
+                        .font_size(24.)
+                        .color(palette_rgb(p.fg_default)),
+                )
+                .child(
+                    label()
+                        .text("preferences live here")
+                        .font_size(12.)
+                        .color(palette_rgb(p.fg_muted)),
+                ),
+        )
 }
 
 async fn load_settings(mut state: State<WindowState>) {
@@ -234,49 +215,6 @@ async fn load_settings(mut state: State<WindowState>) {
 }
 
 // ── Chrome ────────────────────────────────────────────────────────
-
-fn header(p: &Palette, on_close: Rc<dyn Fn()>) -> Rect {
-    rect()
-        .width(Size::fill())
-        .height(Size::px(72.))
-        .background(palette_rgb(p.bg_canvas))
-        .horizontal()
-        .cross_align(Alignment::center())
-        .padding(Gaps::new(0., 32., 0., 32.))
-        .content(Content::Flex)
-        .child(
-            rect()
-                .vertical()
-                .spacing(2.)
-                .child(
-                    label()
-                        .text("Settings")
-                        .font_size(24.)
-                        .color(palette_rgb(p.fg_default)),
-                )
-                .child(
-                    label()
-                        .text("preferences live here")
-                        .font_size(12.)
-                        .color(palette_rgb(p.fg_muted)),
-                ),
-        )
-        .child(rect().width(Size::flex(1.)))
-        .child(
-            rect()
-                .padding(Gaps::new(8., 16., 8., 16.))
-                .corner_radius(8.)
-                .background(palette_rgb(p.bg_surface))
-                .border(Border::new().fill(palette_rgb(p.border)).width(1.))
-                .on_press(move |_| (on_close)())
-                .child(
-                    label()
-                        .text("Close")
-                        .font_size(13.)
-                        .color(palette_rgb(p.fg_default)),
-                ),
-        )
-}
 
 /// Pill tab bar (win.I `sn.*`) rendered horizontally under the header.
 /// Active section = radius-999 pill filled with `bg.surfaceAlt`, 14 px
@@ -335,17 +273,27 @@ fn body(p: &Palette, state: State<WindowState>, snapshot: &WindowState) -> Rect 
         .width(Size::fill())
         .height(Size::flex(1.))
         .background(palette_rgb(p.bg_canvas))
-        .vertical()
-        .padding(Gaps::new(0., 32., 24., 32.))
-        .child(match snapshot.loaded.as_ref() {
-            Some(loaded) => section_content(p, state, snapshot.section, loaded),
-            None => rect().child(
-                label()
-                    .text("Loading settings…")
-                    .font_size(13.)
-                    .color(palette_rgb(p.fg_muted)),
-            ),
-        })
+        .child(
+            ScrollView::new()
+                .expanded()
+                .direction(Direction::Vertical)
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .padding(Gaps::new(0., 32., 24., 32.))
+                        .child(match snapshot.loaded.as_ref() {
+                            Some(loaded) => {
+                                section_content(p, state, snapshot.section, loaded)
+                            }
+                            None => rect().child(
+                                label()
+                                    .text("Loading settings…")
+                                    .font_size(13.)
+                                    .color(palette_rgb(p.fg_muted)),
+                            ),
+                        }),
+                ),
+        )
 }
 
 fn section_content(

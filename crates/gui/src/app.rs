@@ -324,10 +324,6 @@ pub struct FerricastApp {
 }
 
 impl App for FerricastApp {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the root view's layout reads top to bottom"
-    )]
     fn render(&self) -> impl IntoElement {
         let stream_manager = self.stream_manager.clone();
         use_provide_context(|| self.radio_station);
@@ -388,87 +384,41 @@ impl App for FerricastApp {
             .collect();
         cards.sort_by(|a, b| a.1.name.cmp(&b.1.name));
 
-        let settings_platform = platform.clone();
         let palette = crate::theme::palette(crate::theme::resolve(self.theme_mode, true));
         let device_count = binding.devices.len();
         let streaming_now = streaming_radio.read().streams.len();
+
+        let section_state = use_state::<HomeSection>(HomeSection::default);
+        let current_section = *section_state.read();
 
         rect()
             .expanded()
             .background(palette_rgb(palette.bg_canvas))
             .horizontal()
             .content(Content::Flex)
-            .child(sidebar(&palette, settings_platform, device_count, streaming_now))
+            .child(sidebar(&palette, section_state, device_count, streaming_now))
             .child(
                 rect()
                     .width(Size::flex(1.))
                     .height(Size::fill())
-                    .padding(Gaps::new(24., 32., 24., 32.))
                     .vertical()
-                    .spacing(16.)
-                    .child(section_header(&palette, device_count))
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .height(Size::flex(1.))
-                            .maybe_child(binding.devices.is_empty().then(|| empty_state(&palette)))
-                            .maybe(!binding.devices.is_empty(), |r| {
-                                r.child(
-                                    ScrollView::new()
-                                        .expanded()
-                                        .direction(Direction::Vertical)
-                                        .children(cards.into_iter().map(|(device_id, device)| {
-                                            let status = streaming_radio
-                                                .read()
-                                                .streams
-                                                .get(&device_id)
-                                                .cloned();
-                                            let lost = binding.lost.contains(&device_id);
-                                            let sm = stream_manager.clone();
-                                            DeviceCard {
-                                                device,
-                                                status,
-                                                lost,
-                                                palette,
-                                                on_request_picker: Rc::new({
-                                                    let sm = sm.clone();
-                                                    let platform = platform.clone();
-                                                    move || {
-                                                        picker::open_picker(
-                                                            platform.clone(),
-                                                            sm.clone(),
-                                                            device_id,
-                                                            move |e| {
-                                                                notices_radio
-                                                                    .write()
-                                                                    .notify(NoticeLevel::Error, e);
-                                                            },
-                                                        );
-                                                    }
-                                                }),
-                                                on_stop: Rc::new(move || {
-                                                    let sm = sm.clone();
-                                                    tokio::spawn(async move {
-                                                        let sm = sm.read().await;
-                                                        if let Err(e) =
-                                                            sm.stop_stream(device_id).await
-                                                        {
-                                                            tracing::error!(
-                                                                %e, ?device_id, "stop_stream"
-                                                            );
-                                                        }
-                                                    });
-                                                }),
-                                                key: DiffKey::default(),
-                                            }
-                                            .key(device_id)
-                                        })),
-                                )
-                            }),
-                    )
+                    .content(Content::Flex)
+                    .child(match current_section {
+                        HomeSection::Devices => devices_body(
+                            &palette,
+                            platform.clone(),
+                            stream_manager.clone(),
+                            notices_radio,
+                            &binding,
+                            &streaming_radio,
+                            cards,
+                        ),
+                        HomeSection::Settings => crate::settings::settings_body(&palette),
+                    })
                     .maybe_child((!notices.is_empty()).then(|| {
                         rect()
                             .width(Size::fill())
+                            .padding(Gaps::new(0., 32., 16., 32.))
                             .vertical()
                             .spacing(6.)
                             .children(notices.into_iter().map(|notice| {
@@ -480,6 +430,100 @@ impl App for FerricastApp {
                     })),
             )
     }
+}
+
+/// Which top-level section the home window shows. Matches the design's
+/// sidebar nav (Devices | Settings as a tab, not a separate window).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HomeSection {
+    #[default]
+    Devices,
+    Settings,
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Platform / SharedManager are cloned into every DeviceCard's closures"
+)]
+fn devices_body(
+    p: &crate::theme::Palette,
+    platform: Platform,
+    stream_manager: SharedManager,
+    mut notices_radio: freya::radio::Radio<AppState, AppChannel>,
+    binding: &AppState,
+    streaming_radio: &freya::radio::Radio<AppState, AppChannel>,
+    cards: Vec<(Uuid, Device)>,
+) -> Rect {
+    let device_count = binding.devices.len();
+    let devices_empty = binding.devices.is_empty();
+    let lost = binding.lost.clone();
+    let streaming_radio = *streaming_radio;
+    rect()
+        .width(Size::fill())
+        .height(Size::flex(1.))
+        .padding(Gaps::new(24., 32., 24., 32.))
+        .vertical()
+        .spacing(16.)
+        .content(Content::Flex)
+        .child(section_header(p, device_count))
+        .child(
+            rect()
+                .width(Size::fill())
+                .height(Size::flex(1.))
+                .maybe_child(devices_empty.then(|| empty_state(p)))
+                .maybe(!devices_empty, |r| {
+                    r.child(
+                        ScrollView::new()
+                            .expanded()
+                            .direction(Direction::Vertical)
+                            .children(cards.into_iter().map(|(device_id, device)| {
+                                let status = streaming_radio
+                                    .read()
+                                    .streams
+                                    .get(&device_id)
+                                    .cloned();
+                                let lost = lost.contains(&device_id);
+                                let sm = stream_manager.clone();
+                                let palette_copy = *p;
+                                DeviceCard {
+                                    device,
+                                    status,
+                                    lost,
+                                    palette: palette_copy,
+                                    on_request_picker: Rc::new({
+                                        let sm = sm.clone();
+                                        let platform = platform.clone();
+                                        move || {
+                                            picker::open_picker(
+                                                platform.clone(),
+                                                sm.clone(),
+                                                device_id,
+                                                move |e| {
+                                                    notices_radio
+                                                        .write()
+                                                        .notify(NoticeLevel::Error, e);
+                                                },
+                                            );
+                                        }
+                                    }),
+                                    on_stop: Rc::new(move || {
+                                        let sm = sm.clone();
+                                        tokio::spawn(async move {
+                                            let sm = sm.read().await;
+                                            if let Err(e) = sm.stop_stream(device_id).await {
+                                                tracing::error!(
+                                                    %e, ?device_id, "stop_stream"
+                                                );
+                                            }
+                                        });
+                                    }),
+                                    key: DiffKey::default(),
+                                }
+                                .key(device_id)
+                            })),
+                    )
+                }),
+        )
 }
 
 /// Convert a semantic colour into the tuple Freya accepts.
@@ -845,15 +889,11 @@ fn action_button(
 }
 
 /// Left nav, matches win.A `side`. Fixed 220 px wide, 1 px right
-/// separator, brand + `cast hub` subtitle, nav rows (Devices active,
-/// Settings opens the standalone window), status at the bottom.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Platform is cloned into the Settings-nav closure below"
-)]
+/// separator, brand + `cast hub` subtitle, nav rows for each
+/// `HomeSection`, status at the bottom.
 fn sidebar(
     p: &crate::theme::Palette,
-    platform: Platform,
+    section_state: State<HomeSection>,
     device_count: usize,
     streaming_count: usize,
 ) -> Rect {
@@ -869,6 +909,7 @@ fn sidebar(
     } else {
         format!("{streaming_count} sessions")
     };
+    let current = *section_state.read();
     rect()
         .width(Size::px(220.))
         .height(Size::fill())
@@ -891,7 +932,7 @@ fn sidebar(
                 .child(
                     label()
                         .text("cast hub")
-                        .font_size(11.)
+                        .font_size(11)
                         .color(palette_rgb(p.fg_muted)),
                 ),
         )
@@ -900,13 +941,26 @@ fn sidebar(
                 .height(Size::px(28.))
                 .width(Size::fill()),
         )
-        .child(nav_row(p, "Devices", &devices_badge, true, || {}))
-        .child({
-            let platform = platform.clone();
-            nav_row(p, "Settings", "", false, move || {
-                drop(crate::settings::open_settings(platform.clone()));
-            })
-        })
+        .child(nav_row(
+            p,
+            "Devices",
+            &devices_badge,
+            current == HomeSection::Devices,
+            {
+                let mut s = section_state;
+                move || s.set(HomeSection::Devices)
+            },
+        ))
+        .child(nav_row(
+            p,
+            "Settings",
+            "",
+            current == HomeSection::Settings,
+            {
+                let mut s = section_state;
+                move || s.set(HomeSection::Settings)
+            },
+        ))
         .child(rect().width(Size::fill()).height(Size::flex(1.)))
         .child(
             rect()
