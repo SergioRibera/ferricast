@@ -69,7 +69,6 @@ impl Component for CaptureTab {
         let p = use_palette();
         let settings_radio = use_radio::<AppState, AppChannel>(AppChannel::Settings);
         let capture = current(&settings_radio.read()).capture;
-        let release_wifi = current(&settings_radio.read()).protocols.miracast_release_wifi;
         let mut monitors = use_state(|| Monitors::Loading);
         use_hook(move || {
             spawn(async move {
@@ -111,9 +110,6 @@ impl Component for CaptureTab {
         .width(240.);
         let audio = Toggle::new(capture.include_audio)
             .on_change(|on| edit_settings(|s| s.capture.include_audio = on));
-        let release = Toggle::new(release_wifi).on_change(|on| {
-            edit_settings(|s| s.protocols.miracast_release_wifi = on);
-        });
 
         let ports = ports_select(settings_ports(&current(&settings_radio.read())));
 
@@ -185,15 +181,6 @@ impl Component for CaptureTab {
                 (Control::Toggle, audio.into_element()),
                 56.,
             ))
-            .maybe_child(cfg!(target_os = "linux").then(|| {
-                setting_row(
-                    &p,
-                    "Miracast: release WiFi for P2P (Linux)",
-                    "For WiFi adapters that can't hold a second interface (mt7925e).",
-                    (Control::Toggle, release.into_element()),
-                    56.,
-                )
-            }))
             .child(setting_row(
                 &p,
                 "Stream ports",

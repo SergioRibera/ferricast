@@ -1,6 +1,6 @@
 //! Settings · Protocols (also the sidebar's Protocols page): one card per
-//! protocol with what this build compiled, whether it is live, and the
-//! switches that decide how ferricast starts it.
+//! protocol, with whether it is live, its switch and the few choices it
+//! has.
 
 use std::borrow::Cow;
 
@@ -12,7 +12,7 @@ use crate::config::Settings;
 use crate::state::{AppChannel, AppState, StreamStatus};
 use crate::system_sources;
 use crate::theme::{Palette, size};
-use crate::ui::{Chip, ChipTone, Select, Toggle, card, mono, text, use_palette};
+use crate::ui::{Chip, ChipTone, Select, Toggle, card, divider, text, use_palette};
 
 const AIRPLAY: bool = cfg!(feature = "airplay");
 const CHROMECAST: bool = cfg!(feature = "chromecast");
@@ -20,15 +20,12 @@ const CAST_STREAMING: bool =
     cfg!(all(feature = "chromecast", any(feature = "libopus", feature = "opus-rs")));
 const LINUX: bool = cfg!(target_os = "linux");
 
-/// The subtitle of the tab: how many protocols this build has, and the
-/// build.
+/// The line under the page title.
 #[must_use]
 pub fn subtitle() -> String {
-    let compiled = 1 + usize::from(AIRPLAY) + usize::from(CHROMECAST);
-    format!(
-        "Protocols · {compiled} compiled · build {}",
-        env!("CARGO_PKG_VERSION")
-    )
+    "How ferricast talks to other screens. Turning one off hides its devices and stops \
+     receiving through it."
+        .to_owned()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -65,54 +62,14 @@ impl Component for ProtocolsTab {
     }
 }
 
-/// A switch of a card: its state, whether it can change, and what
-/// changing it does.
+/// What sits right of a choice's label.
 #[derive(Clone, PartialEq)]
-struct Switch {
-    on: bool,
-    enabled: bool,
-    on_change: Option<EventHandler<bool>>,
-}
-
-impl Switch {
-    fn new(on: bool, change: impl FnMut(bool) + 'static) -> Self {
-        Self {
-            on,
-            enabled: true,
-            on_change: Some(EventHandler::new(change)),
-        }
-    }
-
-    /// Shown, but fixed by the build or the platform.
-    fn fixed(on: bool) -> Self {
-        Self {
-            on,
-            enabled: false,
-            on_change: None,
-        }
-    }
-
-    fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-
-    fn toggle(&self) -> Toggle {
-        let toggle = Toggle::new(self.on).enabled(self.enabled);
-        match (&self.on_change, self.enabled) {
-            (Some(handler), true) => {
-                let handler = handler.clone();
-                toggle.on_change(move |on| handler.call(on))
-            }
-            _ => toggle,
-        }
-    }
-}
-
-/// What sits right of a sub-option's label.
-#[derive(Clone, PartialEq)]
-enum ItemControl {
-    Switch(Switch),
+enum Control {
+    Switch {
+        on: bool,
+        enabled: bool,
+        on_change: EventHandler<bool>,
+    },
     Select {
         options: Vec<(String, Cow<'static, str>)>,
         selected: String,
@@ -120,132 +77,144 @@ enum ItemControl {
     },
 }
 
-#[derive(Clone, PartialEq)]
-struct Item {
-    label: &'static str,
-    value: Cow<'static, str>,
-    control: ItemControl,
+impl Control {
+    fn switch(on: bool, change: impl Fn(&mut Settings, bool) + Copy + 'static) -> Self {
+        Self::Switch {
+            on,
+            enabled: true,
+            on_change: EventHandler::new(move |on| edit_settings(|s| change(s, on))),
+        }
+    }
+
+    /// Shown off and fixed when this build cannot do it.
+    fn available(self, available: bool) -> Self {
+        match self {
+            Self::Switch { on, on_change, .. } => Self::Switch {
+                on: on && available,
+                enabled: available,
+                on_change,
+            },
+            select @ Self::Select { .. } => select,
+        }
+    }
+
+    fn view(&self) -> Element {
+        match self {
+            Self::Switch {
+                on,
+                enabled,
+                on_change,
+            } => {
+                let on_change = on_change.clone();
+                Toggle::new(*on)
+                    .enabled(*enabled)
+                    .on_change(move |on| on_change.call(on))
+                    .into_element()
+            }
+            Self::Select {
+                options,
+                selected,
+                on_change,
+            } => {
+                let on_change = on_change.clone();
+                Select::new(options.clone(), selected.clone(), move |v| on_change.call(v))
+                    .width(200.)
+                    .into_element()
+            }
+        }
+    }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Badge {
-    Gpl3,
-    Live,
+/// One choice a protocol offers.
+#[derive(Clone, PartialEq)]
+struct Choice {
+    label: &'static str,
+    hint: &'static str,
+    control: Control,
 }
 
 #[derive(Clone, PartialEq)]
 struct ProtocolCard {
     title: &'static str,
+    /// What it is for, in one sentence.
     description: &'static str,
-    tag: String,
-    badge: Option<Badge>,
-    master: Switch,
-    items: Vec<Item>,
+    /// Whether this system can run it at all.
+    available: bool,
+    on: bool,
+    live: bool,
+    on_change: EventHandler<bool>,
+    choices: Vec<Choice>,
 }
 
 impl Component for ProtocolCard {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
-        let grid: Vec<Element> = self.items.chunks(2).map(|pair| {
+        let on_change = self.on_change.clone();
+        let header = rect()
+            .width(Size::fill())
+            .horizontal()
+            .content(Content::Flex)
+            .cross_align(Alignment::Center)
+            .spacing(12.)
+            .child(text(self.title, size::H2, p.fg_default))
+            .maybe_child(
+                self.live
+                    .then(|| Chip::badge(&p, ChipTone::Ready, "LIVE", 56., 20., size::MICRO)),
+            )
+            .child(rect().width(Size::flex(1.)))
+            .child(
+                Toggle::new(self.available && self.on)
+                    .enabled(self.available)
+                    .on_change(move |on| on_change.call(on)),
+            );
+        let description = if self.available {
+            self.description
+        } else {
+            "Not available on this system."
+        };
+        let choices = (self.available && self.on && !self.choices.is_empty()).then(|| {
             rect()
                 .width(Size::fill())
-                .height(Size::px(34.))
-                .horizontal()
-                .content(Content::Flex)
-                .spacing(16.)
+                .margin(Gaps::new(14., 0., 0., 0.))
+                .child(divider(&p))
                 .children(
-                    pair.iter()
-                        .map(|item| item_view(&p, item).into_element())
-                        .chain((pair.len() == 1).then(|| {
-                            rect().width(Size::flex(1.)).into_element()
-                        })),
+                    self.choices
+                        .iter()
+                        .map(|choice| choice_row(&p, choice).into_element()),
                 )
-                .into_element()
-        }).collect();
+        });
         card(&p)
-            .height(Size::px(164.))
+            .padding(Gaps::new(16., 24., 16., 24.))
+            .child(header)
             .child(
                 rect()
-                    .position(Position::new_absolute().top(14.).left(24.))
-                    .child(text(self.title, size::H2, p.fg_default)),
+                    .margin(Gaps::new(4., 0., 0., 0.))
+                    .child(text(description, size::BODY, p.fg_muted)),
             )
-            .child(
-                rect()
-                    .position(Position::new_absolute().top(42.).left(24.))
-                    .padding(Gaps::new(0., 220., 0., 0.))
-                    .width(Size::fill())
-                    .child(text(self.description, size::LABEL, p.fg_muted)),
-            )
-            .child(
-                rect()
-                    .position(Position::new_absolute().top(62.).left(24.))
-                    .child(mono(self.tag.clone(), size::MICRO, p.fg_subtle)),
-            )
-            .child(
-                rect()
-                    .position(Position::new_absolute().top(16.).right(36.))
-                    .horizontal()
-                    .spacing(20.)
-                    .maybe_child(self.badge.map(|b| badge(&p, b)))
-                    .child(self.master.toggle()),
-            )
-            .child(
-                rect()
-                    .position(Position::new_absolute().top(86.).left(0.))
-                    .width(Size::fill())
-                    .padding(Gaps::new(0., 148., 0., 24.))
-                    .children(grid),
-            )
+            .maybe_child(choices)
     }
 }
 
-fn badge(p: &Palette, badge: Badge) -> Rect {
-    let (tone, label) = match badge {
-        Badge::Gpl3 => (ChipTone::Warn, "GPL-3"),
-        Badge::Live => (ChipTone::Ready, "LIVE"),
-    };
-    Chip::badge(p, tone, label, 80., 20., size::MICRO)
-}
-
-fn item_view(p: &Palette, item: &Item) -> Rect {
-    let control = match &item.control {
-        ItemControl::Switch(switch) => rect()
-            .margin(Gaps::new(8., 0., 0., 0.))
-            .child(switch.toggle()),
-        ItemControl::Select {
-            options,
-            selected,
-            on_change,
-        } => {
-            let on_change = on_change.clone();
-            rect().child(
-                Select::new(options.clone(), selected.clone(), move |v| on_change.call(v))
-                    .width(180.),
-            )
-        }
-    };
+fn choice_row(p: &Palette, choice: &Choice) -> Rect {
     rect()
-        .width(Size::flex(1.))
-        .height(Size::fill())
+        .width(Size::fill())
+        .padding(Gaps::new(12., 0., 0., 0.))
         .horizontal()
         .content(Content::Flex)
+        .cross_align(Alignment::Center)
+        .spacing(16.)
         .child(
             rect()
                 .width(Size::flex(1.))
-                .spacing(1.)
-                .child(text(item.label, size::CAPTION, p.fg_muted))
-                .child(text(item.value.clone(), size::LABEL, p.fg_default)),
+                .spacing(4.)
+                .child(text(choice.label, size::BODY, p.fg_default))
+                .child(text(choice.hint, size::CAPTION, p.fg_muted)),
         )
-        .child(control)
+        .child(choice.control.view())
 }
 
-/// Switch for a setting, applied as soon as it flips.
-fn setting_switch(on: bool, change: impl Fn(&mut Settings, bool) + Copy + 'static) -> Switch {
-    Switch::new(on, move |on| edit_settings(|s| change(s, on)))
-}
-
-fn not_compiled(feature: &str) -> String {
-    format!("not in this build · feature: {feature}")
+fn master(change: fn(&mut Settings, bool)) -> EventHandler<bool> {
+    EventHandler::new(move |on| edit_settings(|s| change(s, on)))
 }
 
 fn airplay_card(
@@ -255,72 +224,47 @@ fn airplay_card(
 ) -> ProtocolCard {
     let receiver = &settings.receiver;
     let interface = settings.protocols.airplay_interface.clone().unwrap_or_default();
-    let mut options: Vec<(String, Cow<'static, str>)> = interfaces
+    let mut networks: Vec<(String, Cow<'static, str>)> = interfaces
         .into_iter()
         .map(|(key, label)| {
-            let label = if key.is_empty() { "auto".to_owned() } else { label };
+            let label = if key.is_empty() {
+                "All networks".to_owned()
+            } else {
+                label
+            };
             (key, Cow::Owned(label))
         })
         .collect();
-    if !options.iter().any(|(key, _)| *key == interface) {
-        options.push((interface.clone(), Cow::Owned(format!("{interface} (absent)"))));
+    if !networks.iter().any(|(key, _)| *key == interface) {
+        networks.push((interface.clone(), Cow::Owned(format!("{interface} (gone)"))));
     }
     ProtocolCard {
-        title: "AirPlay 2",
-        description: "Sender + receiver · TCP 7000/7100 + UDP 6000/6001/7011 · pairing in OS keyring (oo7).",
-        tag: if AIRPLAY {
-            "crate: ferricast-airplay · feature: airplay + fairplay".to_owned()
-        } else {
-            not_compiled("airplay")
-        },
-        badge: if live {
-            Some(Badge::Live)
-        } else {
-            AIRPLAY.then_some(Badge::Gpl3)
-        },
-        master: setting_switch(settings.protocols.airplay && AIRPLAY, |s, on| {
-            s.protocols.airplay = on;
-        })
-        .enabled(AIRPLAY),
-        items: vec![
-            Item {
-                label: "FairPlay DRM",
-                value: Cow::Borrowed(if AIRPLAY {
-                    "fp-setup via precomputed key · set at build time"
-                } else {
-                    "not in this build"
+        title: "AirPlay",
+        description: "Mirror to Apple TV and AirPlay speakers, and receive from iPhone, iPad and Mac.",
+        available: AIRPLAY,
+        on: settings.protocols.airplay,
+        live,
+        on_change: master(|s, on| s.protocols.airplay = on),
+        choices: vec![
+            Choice {
+                label: "Ask for a PIN",
+                hint: "Apple devices type a code shown on this screen the first time they connect.",
+                control: Control::switch(receiver.airplay_pin, |s, on| {
+                    s.receiver.airplay_pin = on;
                 }),
-                control: ItemControl::Switch(Switch::fixed(AIRPLAY)),
             },
-            Item {
-                label: "4-digit PIN gate",
-                value: Cow::Borrowed("--airplay-pin"),
-                control: ItemControl::Switch(
-                    setting_switch(receiver.airplay_pin, |s, on| {
-                        s.receiver.airplay_pin = on;
-                    })
-                    .enabled(AIRPLAY),
-                ),
-            },
-            Item {
-                label: "AirPlay video URLs",
-                value: Cow::Borrowed(if receiver.advertise_video {
-                    "--no-airplay-video off"
-                } else {
-                    "--no-airplay-video on"
+            Choice {
+                label: "Play videos sent as links",
+                hint: "For apps that cast a video instead of the screen.",
+                control: Control::switch(receiver.advertise_video, |s, on| {
+                    s.receiver.advertise_video = on;
                 }),
-                control: ItemControl::Switch(
-                    setting_switch(receiver.advertise_video, |s, on| {
-                        s.receiver.advertise_video = on;
-                    })
-                    .enabled(AIRPLAY),
-                ),
             },
-            Item {
-                label: "Interface override",
-                value: Cow::Borrowed("FERRICAST_AIRPLAY_INTERFACE"),
-                control: ItemControl::Select {
-                    options,
+            Choice {
+                label: "Network",
+                hint: "Where Apple devices can find this computer.",
+                control: Control::Select {
+                    options: networks,
                     selected: interface,
                     on_change: EventHandler::new(move |key: String| {
                         edit_settings(|s| {
@@ -334,103 +278,43 @@ fn airplay_card(
 }
 
 fn chromecast_card(settings: &Settings, live: bool) -> ProtocolCard {
-    let opus: Vec<&str> = [
-        cfg!(feature = "libopus").then_some("libopus"),
-        cfg!(feature = "opus-rs").then_some("opus-rs"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
     ProtocolCard {
         title: "Chromecast",
-        description: "Sender (HLS + Cast Streaming RTP mirror) + receiver · castv2 TLS with Google CA.",
-        tag: if CHROMECAST {
-            if opus.is_empty() {
-                "crate: ferricast-chromecast · feature: chromecast".to_owned()
-            } else {
-                format!(
-                    "crate: ferricast-chromecast · feature: chromecast + {}",
-                    opus.join(" + ")
-                )
-            }
-        } else {
-            not_compiled("chromecast")
-        },
-        badge: live.then_some(Badge::Live),
-        master: setting_switch(settings.protocols.chromecast && CHROMECAST, |s, on| {
-            s.protocols.chromecast = on;
-        })
-        .enabled(CHROMECAST),
-        items: vec![
-            Item {
-                label: "Cast Streaming (RTP)",
-                value: Cow::Borrowed(if CAST_STREAMING {
-                    "RTP mirror with Opus audio"
-                } else {
-                    "needs the libopus or opus-rs feature"
-                }),
-                control: ItemControl::Switch(
-                    setting_switch(settings.protocols.cast_streaming && CAST_STREAMING, |s, on| {
-                        s.protocols.cast_streaming = on;
-                    })
-                    .enabled(CAST_STREAMING),
-                ),
-            },
-            Item {
-                label: "HLS fallback",
-                value: Cow::Borrowed("always on"),
-                control: ItemControl::Switch(Switch::fixed(CHROMECAST)),
-            },
-        ],
+        description: "Mirror to Chromecast and Google TV, and receive from Android phones and Chrome.",
+        available: CHROMECAST,
+        on: settings.protocols.chromecast,
+        live,
+        on_change: master(|s, on| s.protocols.chromecast = on),
+        choices: vec![Choice {
+            label: "Low-latency mirroring",
+            hint: "Cast Streaming on devices that have it; the others play a slower HLS stream.",
+            control: Control::switch(settings.protocols.cast_streaming, |s, on| {
+                s.protocols.cast_streaming = on;
+            })
+            .available(CAST_STREAMING),
+        }],
     }
 }
 
 fn miracast_card(settings: &Settings, live: bool) -> ProtocolCard {
+    let choices = if LINUX {
+        vec![Choice {
+            label: "Leave Wi-Fi while waiting",
+            hint: "For Wi-Fi cards that cannot use Wi-Fi Direct and a network at once.",
+            control: Control::switch(settings.protocols.miracast_release_wifi, |s, on| {
+                s.protocols.miracast_release_wifi = on;
+            }),
+        }]
+    } else {
+        Vec::new()
+    };
     ProtocolCard {
         title: "Miracast",
-        description: "WiFi-Direct + MS-MICE · Linux wpa_supplicant D-Bus · Windows WinRT · macOS MS-MICE-only · TCP 7236/7250.",
-        tag: "crate: ferricast-miracast · unconditional dep".to_owned(),
-        badge: live.then_some(Badge::Live),
-        master: setting_switch(settings.protocols.miracast, |s, on| {
-            s.protocols.miracast = on;
-        }),
-        items: vec![
-            Item {
-                label: "Release WiFi for P2P",
-                value: Cow::Borrowed(if LINUX {
-                    "--miracast-release-wifi · Linux"
-                } else {
-                    "Linux only"
-                }),
-                control: ItemControl::Switch(
-                    setting_switch(settings.protocols.miracast_release_wifi && LINUX, |s, on| {
-                        s.protocols.miracast_release_wifi = on;
-                    })
-                    .enabled(LINUX),
-                ),
-            },
-            Item {
-                label: "MS-MICE transport",
-                value: Cow::Borrowed("port 7250 TCP · always on"),
-                control: ItemControl::Switch(Switch::fixed(true)),
-            },
-            Item {
-                label: "Sink gate",
-                value: Cow::Borrowed("accept only the chosen sink · always on"),
-                control: ItemControl::Switch(Switch::fixed(true)),
-            },
-        ],
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn subtitle_counts_the_compiled_protocols() {
-        let s = subtitle();
-        assert!(s.contains(env!("CARGO_PKG_VERSION")), "{s}");
-        assert!(s.starts_with("Protocols · "), "{s}");
+        description: "Mirror to smart TVs and Miracast adapters, and receive from Windows and Android.",
+        available: true,
+        on: settings.protocols.miracast,
+        live,
+        on_change: master(|s, on| s.protocols.miracast = on),
+        choices,
     }
 }
