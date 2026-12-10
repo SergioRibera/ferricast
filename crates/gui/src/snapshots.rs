@@ -173,6 +173,16 @@ fn out_dir() -> PathBuf {
 
 /// Render the main window over `state` and write `<name>.png`.
 fn snap(name: &str, state: AppState) {
+    snap_app(name, (WIDTH, HEIGHT), state, || crate::window::MainWindow);
+}
+
+/// Render `app` at `size` over `state` and write `<name>.png`.
+fn snap_app<E: IntoElement>(
+    name: &str,
+    (width, height): (f32, f32),
+    state: AppState,
+    app: impl Fn() -> E + Clone + 'static,
+) {
     let station = RadioStation::<AppState, AppChannel>::create_global(state);
     let services = Services {
         manager: Arc::new(tokio::sync::RwLock::new(StreamManager::default())),
@@ -181,8 +191,8 @@ fn snap(name: &str, state: AppState) {
         library: None,
     };
     let (mut runner, ()) = TestingRunner::new(
-        || crate::window::MainWindow,
-        (WIDTH, HEIGHT).into(),
+        app,
+        (width, height).into(),
         move |runner| {
             GlobalContexts::get().insert_context(services.clone());
             GlobalContexts::get().insert_context(station);
@@ -257,4 +267,54 @@ fn snapshots() {
             with(full_state(), |s| s.theme = theme),
         );
     }
+
+    let receiver = |state: AppState| with(state, |s| s.receiver.host = "home-office".to_owned());
+    let screen = || freya::prelude::App::render(&crate::receiver::screen::ReceiverScreen);
+    let tv = (1200., 720.);
+    snap_app("receiver-idle", tv, receiver(full_state()), screen);
+    snap_app(
+        "receiver-idle-dark",
+        tv,
+        receiver(with(full_state(), |s| s.theme = ThemeMode::Dark)),
+        screen,
+    );
+    snap_app(
+        "receiver-idle-amoled",
+        tv,
+        receiver(with(full_state(), |s| {
+            s.theme = ThemeMode::Dark;
+            if let Some(settings) = s.settings.as_mut() {
+                settings.receiver.amoled = true;
+            }
+        })),
+        screen,
+    );
+    snap_app(
+        "receiver-incoming",
+        tv,
+        receiver(with(full_state(), |s| {
+            s.theme = ThemeMode::Dark;
+            s.receiver.incoming.push(crate::state::IncomingRequest {
+                receiver_id: Uuid::new_v4(),
+                sender: "Sergio's Mac".to_owned(),
+                protocol: "airplay",
+                addr: "10.0.0.20".to_owned(),
+                confirm_within: Duration::from_secs(15),
+            });
+        })),
+        screen,
+    );
+
+    let popup = || crate::tray::popup::Popup {
+        chrome: crate::tray::popup::Chrome::Window,
+    };
+    snap_app("tray-popup", (360., 540.), full_state(), popup);
+    snap_app("tray-popup-empty", (360., 540.), empty_state(), popup);
+
+    let picker = || crate::picker::view::SourcePicker {
+        subtitle: "for Living-room Chromecast".to_owned(),
+        audio_only: false,
+        on_reply: EventHandler::new(|_| {}),
+    };
+    snap_app("picker", (682., 522.), full_state(), picker);
 }
