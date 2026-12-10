@@ -393,11 +393,6 @@ fn chromecast_card(settings: &Settings, live: bool) -> ProtocolCard {
                 value: Cow::Borrowed("always on"),
                 control: ItemControl::Switch(Switch::fixed(CHROMECAST)),
             },
-            Item {
-                label: "mDNS icon advert",
-                value: Cow::Borrowed("no receiver publishes an icon yet"),
-                control: ItemControl::Switch(Switch::fixed(false)),
-            },
         ],
     }
 }
