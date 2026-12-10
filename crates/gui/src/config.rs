@@ -64,7 +64,7 @@ impl Default for General {
             start_minimized: false,
             keep_running: true,
             reduced_motion: false,
-            start_receiver: false,
+            start_receiver: true,
             notifications: true,
             hotkey_cast: DEFAULT_HOTKEY_CAST.to_owned(),
             hotkey_stop: DEFAULT_HOTKEY_STOP.to_owned(),
