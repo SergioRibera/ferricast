@@ -10,9 +10,9 @@ use skia_safe::RuntimeEffect;
 use crate::gallery::luma::{Bounds, LumaMap, scrim_alpha};
 use crate::theme::Rgb;
 
-/// Full alpha over the text's box, then a long ease-out to nothing over
-/// `feather` pixels around it, so it reads as a shadow rather than a
-/// panel. Premultiplied black.
+/// Full alpha over the middle of the text, easing out from inside its
+/// box to nothing `feather` pixels past it, so no edge of the box shows
+/// and it reads as a shadow rather than a panel. Premultiplied black.
 const SKSL: &str = "
 uniform float2 origin;
 uniform float2 size;
@@ -23,7 +23,8 @@ half4 main(float2 p) {
     float2 inner = size * 0.5 - feather;
     float2 q = abs(p - center) - inner;
     float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
-    float t = clamp(d / feather, 0.0, 1.0);
+    float inset = feather * 0.5;
+    float t = clamp((d + inset) / (feather + inset), 0.0, 1.0);
     float a = alpha * (1.0 - smoothstep(0.0, 1.0, t));
     return half4(0.0, 0.0, 0.0, a);
 }
@@ -39,7 +40,7 @@ thread_local! {
 /// How far the veil reaches past the text, in screen pixels.
 #[must_use]
 pub fn feather(text_height: f32) -> f32 {
-    (text_height * 2.2).max(96.)
+    (text_height * 1.2).max(48.)
 }
 
 /// The veil a block of text needs over the pictures on screen: `front`
