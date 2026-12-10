@@ -20,6 +20,9 @@ use crate::gallery::luma::Bounds;
 use crate::receiver::tv::Tv;
 use crate::ui::{mono, text};
 
+/// Layers between the editor's parts: more than any part nests.
+const BAND: i16 = 64;
+
 /// How close, in design pixels, a dragged edge must come to snap.
 const SNAP_REACH: f32 = 8.;
 /// Space between an element's text and its outline, in design pixels.
@@ -342,6 +345,7 @@ impl Component for Editor {
             let lit = *hovered.read() == Some(id);
             Some(
                 dashed_box(padded(bounds, s), if lit { 0.8 } else { 0.4 }, s)
+                    .layer(BAND)
                     .cursor(CursorIcon::Move)
                     .on_pointer_over(move |_| hovered.set_if_modified(Some(id)))
                     .on_pointer_out(move |_| {
@@ -427,6 +431,7 @@ impl Component for Editor {
             Some(
                 rect()
                     .position(Position::new_absolute().top(0.).left(0.))
+                    .layer(2 * BAND)
                     .width(Size::fill())
                     .height(Size::fill())
                     .child(
@@ -502,7 +507,7 @@ impl Component for Editor {
                 Some(b) if b.x + b.width / 2. >= wide / 2. => Dock::Left,
                 _ => Dock::Right,
             };
-            rect().key(element.id).child(Inspector {
+            rect().key(element.id).layer(5 * BAND).child(Inspector {
                 editor,
                 tv,
                 inputs: self.inputs,
@@ -511,8 +516,11 @@ impl Component for Editor {
             })
         });
 
-        // Layers follow depth: the editor goes above every photo and text of
-        // the screen, its click-to-deselect backdrop below its own parts.
+        // Layers follow depth, so a deep child of one part would paint over
+        // a shallow part after it: each part gets a band of its own, the
+        // guides lowest and the inspector highest. The editor as a whole
+        // goes above every photo and text of the screen, its
+        // click-to-deselect backdrop below its own parts.
         full()
             .layer(Layer::Overlay)
             .on_global_pointer_move(on_move)
@@ -526,8 +534,8 @@ impl Component for Editor {
             .child(guides_layer)
             .children(outlines)
             .maybe_child(selection)
-            .child(snap_lines)
-            .child(toolbar(editor, &state, s))
+            .child(snap_lines.layer(3 * BAND))
+            .child(toolbar(editor, &state, s).layer(4 * BAND))
             .maybe_child(inspector)
     }
 }

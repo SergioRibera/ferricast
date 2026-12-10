@@ -25,6 +25,9 @@ use crate::state::{AppChannel, AppState};
 const DECODE: (f32, f32) = (2560., 1440.);
 /// The cross-fade between two pictures.
 const FADE_MS: u64 = 1200;
+/// Layers between an element's place and the pictures under it: more
+/// than the pictures nest, so its veil never shares a layer with them.
+const OVER_PHOTOS: i16 = 4;
 
 /// One picture of the slideshow.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -394,10 +397,11 @@ impl Component for Slideshow {
             .background(Color::from(tv::TRUE_BLACK))
             .overflow(Overflow::Clip)
             // Both layers always exist, so the text over them keeps its place
-            // in the tree while pictures come and go.
+            // in the tree while pictures come and go. The incoming picture
+            // paints over the outgoing one, the text over both.
             .child(layer().maybe_child(current.back.as_ref().map(|p| picture(p.image.clone()))))
             .child(
-                layer().opacity(opacity).maybe_child(
+                layer().layer(1).opacity(opacity).maybe_child(
                     current
                         .front
                         .as_ref()
@@ -507,9 +511,8 @@ impl Component for ElementView {
                 })
             })
             .maybe_child(veil)
-            // One line: the block's own place does the aligning. Layers
-            // follow depth: the veil sits a level over the photos, the text
-            // one more over the veil.
+            // One line: the block's own place does the aligning. The text
+            // sits a level over its veil.
             .child(
                 crate::ui::styled_text(
                     self.text.clone(),
@@ -522,6 +525,7 @@ impl Component for ElementView {
             );
         rect()
             .position(Position::new_absolute().top(0.).left(0.))
+            .layer(OVER_PHOTOS)
             .width(Size::fill())
             .height(Size::fill())
             .padding(Gaps::new(top, right, bottom, left))
