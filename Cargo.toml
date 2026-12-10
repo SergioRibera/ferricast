@@ -8,6 +8,7 @@ members = [
     "crates/capture",
     "crates/chromecast",
     "crates/airplay",
+    "crates/keyring",
     "crates/fairplay",
     "crates/miracast",
     "crates/encoder",
@@ -44,6 +45,7 @@ ferricast-muxer = { path = "crates/muxer" }
 ferricast-hls = { path = "crates/hls" }
 ferricast-dbus = { path = "crates/dbus" }
 ferricast-airplay = { path = "crates/airplay" }
+ferricast-keyring = { path = "crates/keyring" }
 # GPL-3.0-or-later; only pulled in through the `airplay` feature below.
 ferricast-fairplay = { path = "crates/fairplay" }
 ferricast-miracast = { path = "crates/miracast", default-features = false }

@@ -2079,16 +2079,15 @@ dependencies = [
  "ferricast-encoder",
  "ferricast-fairplay",
  "ferricast-hls",
+ "ferricast-keyring",
  "hex",
  "hkdf",
  "istmo-core",
  "md-5",
  "mdns-sd",
  "num-bigint",
- "oo7",
  "plist",
  "rand 0.8.6",
- "security-framework",
  "serde",
  "serde_json",
  "sha1",
@@ -2098,7 +2097,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
- "windows 0.62.2",
  "x25519-dalek",
 ]
 
@@ -2367,6 +2365,18 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "ferricast-keyring"
+version = "0.1.0"
+dependencies = [
+ "oo7",
+ "security-framework",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]
