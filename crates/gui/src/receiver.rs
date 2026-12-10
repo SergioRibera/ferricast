@@ -94,6 +94,25 @@ pub fn reception_fullscreen(event_loop: &dyn ActiveEventLoop, monitor: Option<&s
     Fullscreen::Borderless(find_monitor(event_loop, monitor))
 }
 
+/// Move an open reception screen to monitor `name` (the primary one for
+/// `None`), full screen there.
+pub fn move_screen(station: &RadioStation<AppState, AppChannel>, name: Option<String>) {
+    let Some(window) = station.peek().receiver.screen else {
+        return;
+    };
+    Platform::get().with_window(window, move |window| {
+        let monitor = name
+            .as_deref()
+            .and_then(|name| {
+                window
+                    .available_monitors()
+                    .find(|m| m.name().is_some_and(|n| n == name))
+            })
+            .or_else(|| window.primary_monitor());
+        window.set_fullscreen(Some(Fullscreen::Borderless(monitor)));
+    });
+}
+
 /// The reception screen's window: borderless full screen on the chosen
 /// monitor, its state cleared when the user closes it.
 #[must_use]

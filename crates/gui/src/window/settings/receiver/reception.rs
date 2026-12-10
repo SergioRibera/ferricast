@@ -98,7 +98,8 @@ impl Component for ReceptionSections {
                     monitor_options(&names, r.monitor.as_deref()),
                     r.monitor.clone(),
                     |monitor| {
-                        update_reception(|r| r.monitor = monitor);
+                        crate::receiver::move_screen(&Services::get().station, monitor.clone());
+                    update_reception(|r| r.monitor = monitor);
                     },
                 )
                 .width(260.),
