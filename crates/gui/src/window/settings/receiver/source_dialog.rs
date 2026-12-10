@@ -326,7 +326,8 @@ impl Component for SourceDialog {
             let scope = crate::gallery::keys::scope(&built.kind);
             super::save_source(built);
             if let Some(scope) = scope.filter(|_| takes_key && !typed.is_empty()) {
-                spawn(async move {
+                // The dialog closes below; the key must outlive it.
+                spawn_in_window(async move {
                     if Keys::get().save(&scope, &typed).await == Kept::Session {
                         super::key_not_remembered();
                     }

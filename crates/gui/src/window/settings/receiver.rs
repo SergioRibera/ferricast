@@ -174,7 +174,8 @@ fn remove_source(id: uuid::Uuid) {
         remaining.clone_from(&r.sources);
     });
     if let Some(removed) = removed {
-        spawn(async move {
+        // Called from the source dialog, which closes right after.
+        spawn_in_window(async move {
             crate::gallery::keys::Keys::get()
                 .release(&removed, &remaining)
                 .await;
