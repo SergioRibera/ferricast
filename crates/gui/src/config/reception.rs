@@ -1,16 +1,20 @@
 //! Settings · Receiver › Reception screen: where the screen opens, what
-//! it shows while it waits, its clock and its gallery sources.
+//! it shows while it waits, its layouts and its gallery sources.
 //!
-//! Every field is one key under `reception.*`; the source list is one
-//! JSON key. API keys never go here: they live in the system keyring
+//! Every field is one key under `reception.*`; the source list, each
+//! layout and the recent colours are one JSON key each. API keys never go here: they live in the system keyring
 //! (`crate::gallery::keys`).
 
 use std::time::Duration;
 
 use chrono::{DateTime, TimeZone};
 
+use serde::{Deserialize, Serialize};
+
 use super::SettingsStore;
+use super::layout::{Layout, default_recent_colours};
 use crate::gallery::Source;
+use crate::theme::Rgba;
 
 /// What the reception screen shows while no one casts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,28 +89,19 @@ impl Interval {
 }
 
 /// How the clock shows the hour.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TimeFormat {
     /// `21:40`
     #[default]
+    #[serde(rename = "24h")]
     Hours24,
     /// `9:40 PM`
+    #[serde(rename = "12h")]
     Hours12,
 }
 
 impl TimeFormat {
     pub const ALL: [Self; 2] = [Self::Hours24, Self::Hours12];
-
-    const fn key(self) -> &'static str {
-        match self {
-            Self::Hours24 => "24h",
-            Self::Hours12 => "12h",
-        }
-    }
-
-    fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|f| f.key() == key)
-    }
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -129,15 +124,18 @@ impl TimeFormat {
     }
 }
 
-/// How the date under the clock reads.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// How a date reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum DateFormat {
     /// `Wed 10 Dec`
     #[default]
     Weekday,
     /// `10/12/2026`
+    #[serde(rename = "dmy")]
     DayMonthYear,
     /// `12/10/2026`
+    #[serde(rename = "mdy")]
     MonthDayYear,
     /// `2026-12-10`
     Iso,
@@ -153,20 +151,6 @@ impl DateFormat {
         Self::Iso,
         Self::Hidden,
     ];
-
-    const fn key(self) -> &'static str {
-        match self {
-            Self::Weekday => "weekday",
-            Self::DayMonthYear => "dmy",
-            Self::MonthDayYear => "mdy",
-            Self::Iso => "iso",
-            Self::Hidden => "hidden",
-        }
-    }
-
-    fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|f| f.key() == key)
-    }
 
     const fn pattern(self) -> Option<&'static str> {
         match self {
@@ -198,11 +182,7 @@ impl DateFormat {
 }
 
 /// The reception screen's settings.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each bool is one independent switch in Settings · Receiver"
-)]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Reception {
     /// Monitor the screen opens on, by name; `None` is the primary one.
     pub monitor: Option<String>,
@@ -210,13 +190,15 @@ pub struct Reception {
     pub open_at_start: bool,
     pub waiting: Waiting,
     pub interval: Interval,
-    /// The clock and date over the gallery.
-    pub show_clock: bool,
     pub shuffle: bool,
     pub video_sound: bool,
-    pub time_format: TimeFormat,
-    pub date_format: DateFormat,
     pub sources: Vec<Source>,
+    /// What the gallery shows over the photos.
+    pub gallery_layout: Layout,
+    /// What the clock screen shows.
+    pub clock_layout: Layout,
+    /// The colour picker's recent colours, newest first.
+    pub recent_colours: Vec<Rgba>,
 }
 
 impl Default for Reception {
@@ -226,12 +208,23 @@ impl Default for Reception {
             open_at_start: true,
             waiting: Waiting::default(),
             interval: Interval::default(),
-            show_clock: true,
             shuffle: true,
             video_sound: false,
-            time_format: TimeFormat::default(),
-            date_format: DateFormat::default(),
             sources: Vec::new(),
+            gallery_layout: Layout::gallery(),
+            clock_layout: Layout::clock(),
+            recent_colours: default_recent_colours(),
+        }
+    }
+}
+
+impl Reception {
+    /// The layout of `waiting`.
+    #[must_use]
+    pub const fn layout(&self, waiting: Waiting) -> &Layout {
+        match waiting {
+            Waiting::Gallery => &self.gallery_layout,
+            Waiting::Clock => &self.clock_layout,
         }
     }
 }
@@ -249,18 +242,22 @@ impl Reception {
     const OPEN_AT_START: &'static str = "reception.open_at_start";
     const WAITING: &'static str = "reception.waiting";
     const INTERVAL: &'static str = "reception.interval_secs";
-    const SHOW_CLOCK: &'static str = "reception.show_clock";
     const SHUFFLE: &'static str = "reception.shuffle";
     const VIDEO_SOUND: &'static str = "reception.video_sound";
-    const TIME_FORMAT: &'static str = "reception.time_format";
-    const DATE_FORMAT: &'static str = "reception.date_format";
     const SOURCES: &'static str = "reception.sources";
+    const GALLERY_LAYOUT: &'static str = "reception.gallery_layout";
+    const CLOCK_LAYOUT: &'static str = "reception.clock_layout";
+    const RECENT_COLOURS: &'static str = "reception.recent_colours";
 
     /// Every key with the value to store.
     pub(super) fn values(&self) -> Vec<(&'static str, Value)> {
         let interval = i64::try_from(self.interval.duration().as_secs()).unwrap_or(i64::MAX);
         let sources = serde_json::to_string(&self.sources).unwrap_or_else(|e| {
             tracing::warn!("gallery sources not saved: {e}");
+            "[]".to_owned()
+        });
+        let recent = serde_json::to_string(&self.recent_colours).unwrap_or_else(|e| {
+            tracing::warn!("recent colours not saved: {e}");
             "[]".to_owned()
         });
         vec![
@@ -271,18 +268,15 @@ impl Reception {
             (Self::OPEN_AT_START, Value::Bool(self.open_at_start)),
             (Self::WAITING, Value::Text(self.waiting.key().to_owned())),
             (Self::INTERVAL, Value::Int(interval)),
-            (Self::SHOW_CLOCK, Value::Bool(self.show_clock)),
             (Self::SHUFFLE, Value::Bool(self.shuffle)),
             (Self::VIDEO_SOUND, Value::Bool(self.video_sound)),
-            (
-                Self::TIME_FORMAT,
-                Value::Text(self.time_format.key().to_owned()),
-            ),
-            (
-                Self::DATE_FORMAT,
-                Value::Text(self.date_format.key().to_owned()),
-            ),
             (Self::SOURCES, Value::Text(sources)),
+            (
+                Self::GALLERY_LAYOUT,
+                Value::Text(self.gallery_layout.to_json()),
+            ),
+            (Self::CLOCK_LAYOUT, Value::Text(self.clock_layout.to_json())),
+            (Self::RECENT_COLOURS, Value::Text(recent)),
         ]
     }
 
@@ -314,25 +308,29 @@ impl Reception {
                 Some(Value::Int(secs)) => Interval::from_secs(secs).unwrap_or(defaults.interval),
                 _ => defaults.interval,
             },
-            show_clock: flag(Self::SHOW_CLOCK, defaults.show_clock),
             shuffle: flag(Self::SHUFFLE, defaults.shuffle),
             video_sound: flag(Self::VIDEO_SOUND, defaults.video_sound),
-            time_format: text(Self::TIME_FORMAT)
-                .and_then(|k| TimeFormat::from_key(&k))
-                .unwrap_or(defaults.time_format),
-            date_format: text(Self::DATE_FORMAT)
-                .and_then(|k| DateFormat::from_key(&k))
-                .unwrap_or(defaults.date_format),
             sources,
+            gallery_layout: text(Self::GALLERY_LAYOUT).map_or(defaults.gallery_layout, |json| {
+                Layout::from_json(&json, Layout::gallery)
+            }),
+            clock_layout: text(Self::CLOCK_LAYOUT).map_or(defaults.clock_layout, |json| {
+                Layout::from_json(&json, Layout::clock)
+            }),
+            recent_colours: text(Self::RECENT_COLOURS)
+                .and_then(|json| {
+                    serde_json::from_str(&json)
+                        .inspect_err(|e| tracing::warn!("recent colours unreadable: {e}"))
+                        .ok()
+                })
+                .unwrap_or(defaults.recent_colours),
         }
     }
 
     /// Which kind of value each key holds.
     fn kind(key: &str) -> ValueKind {
         match key {
-            Self::OPEN_AT_START | Self::SHOW_CLOCK | Self::SHUFFLE | Self::VIDEO_SOUND => {
-                ValueKind::Bool
-            }
+            Self::OPEN_AT_START | Self::SHUFFLE | Self::VIDEO_SOUND => ValueKind::Bool,
             Self::INTERVAL => ValueKind::Int,
             _ => ValueKind::Text,
         }
@@ -416,11 +414,8 @@ mod tests {
             open_at_start: false,
             waiting: Waiting::Clock,
             interval: Interval::Minutes5,
-            show_clock: false,
             shuffle: false,
             video_sound: true,
-            time_format: TimeFormat::Hours12,
-            date_format: DateFormat::Iso,
             sources: vec![
                 Source::new(
                     "Wallpapers",
@@ -438,6 +433,11 @@ mod tests {
                     },
                 ),
             ],
+            gallery_layout: Layout::clock(),
+            clock_layout: Layout {
+                elements: Vec::new(),
+            },
+            recent_colours: vec![Rgba::new(1, 2, 3, 4)],
         };
         assert_eq!(round_trip(&reception), reception);
         assert_eq!(round_trip(&Reception::default()), Reception::default());
@@ -449,6 +449,8 @@ mod tests {
             "reception.interval_secs" => Some(Value::Int(7)),
             "reception.waiting" => Some(Value::Text("aquarium".to_owned())),
             "reception.sources" => Some(Value::Text("{not json".to_owned())),
+            "reception.gallery_layout" => Some(Value::Text("[1, 2".to_owned())),
+            "reception.recent_colours" => Some(Value::Text(r#"["red"]"#.to_owned())),
             _ => None,
         });
         assert_eq!(reception, Reception::default());

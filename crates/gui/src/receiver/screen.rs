@@ -3,14 +3,17 @@
 //! when one asks to cast, and the offline card while advertising is
 //! paused.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use freya::prelude::*;
 use freya::radio::use_radio;
 
-use super::ambient::Ambient;
+use super::ambient::{Ambient, Stage};
 use super::cards::{Choice, IncomingCard, OFFLINE, PinCard, answer, offline_card};
+use super::editor::{self, Editor, EditorState, Inputs, KeyOutcome, Request};
 use super::tv::{self, use_tv};
+use crate::gallery::luma::Bounds;
 use crate::services::Services;
 use crate::state::{AppChannel, AppState};
 use crate::ui::use_palette;
@@ -23,6 +26,10 @@ const OFFLINE_TOP: f32 = 0.76;
 pub struct ReceiverScreen;
 
 impl App for ReceiverScreen {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the keys of the screen and its editor, then the layers bottom to top"
+    )]
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let (tv, on_sized) = use_tv();
@@ -32,6 +39,9 @@ impl App for ReceiverScreen {
         let radio = use_radio::<AppState, AppChannel>(AppChannel::Receiver);
         let offline = use_offline_interface();
         let mut focus = use_state(|| Choice::Accept);
+        let mut editor = use_state(|| None::<EditorState>);
+        let bounds = use_state(HashMap::<u32, Bounds>::new);
+        let inputs = Inputs::use_ids();
 
         let (incoming, pin, host) = {
             let state = radio.read();
@@ -43,8 +53,59 @@ impl App for ReceiverScreen {
         };
         let waiting = incoming.as_ref().map(|r| r.receiver_id);
 
+        // Settings asked for the editor.
+        use_side_effect(move || {
+            let mut radio = radio;
+            let Some(request) = radio.read().receiver.edit else {
+                return;
+            };
+            let reception = radio
+                .read()
+                .settings
+                .as_ref()
+                .map(|s| s.reception.clone())
+                .unwrap_or_default();
+            radio.write().receiver.edit = None;
+            if editor.peek().is_none() {
+                editor.set(Some(EditorState::open(&reception, request)));
+            }
+        });
+
         let on_key = move |e: Event<KeyboardEventData>| {
             let mut station = Services::get().station;
+            if waiting.is_none() {
+                let typing = inputs.typing();
+                let ctrl = e.modifiers.ctrl() || e.modifiers.meta();
+                if editor.peek().is_some() {
+                    let outcome = editor
+                        .write()
+                        .as_mut()
+                        .map(|state| state.on_key(&e.key, e.modifiers.shift(), ctrl, typing));
+                    match outcome {
+                        Some(KeyOutcome::Done) => {
+                            if let Some(state) = editor.write().take() {
+                                editor::save(state.finish());
+                            }
+                            return;
+                        }
+                        Some(KeyOutcome::Handled) => return,
+                        Some(KeyOutcome::Pass) | None if typing => return,
+                        Some(KeyOutcome::Pass) | None => {}
+                    }
+                } else if !typing
+                    && !ctrl
+                    && matches!(&e.key, Key::Character(c) if c.eq_ignore_ascii_case("e"))
+                {
+                    let reception = station
+                        .peek()
+                        .settings
+                        .as_ref()
+                        .map(|s| s.reception.clone())
+                        .unwrap_or_default();
+                    editor.set(Some(EditorState::open(&reception, Request::default())));
+                    return;
+                }
+            }
             match (&e.key, waiting) {
                 (Key::Named(NamedKey::Escape), Some(id)) => {
                     focus.set(Choice::Accept);
@@ -92,7 +153,16 @@ impl App for ReceiverScreen {
             .background(Color::from(tv::CANVAS))
             .on_sized(on_sized)
             .on_global_key_down(on_key)
-            .child(Ambient { tv })
+            .child(Ambient {
+                tv,
+                stage: Some(Stage { editor, bounds }),
+            })
+            .maybe_child(editor.read().is_some().then_some(Editor {
+                state: editor,
+                tv,
+                bounds,
+                inputs,
+            }))
             .map(offline, |el, interface| {
                 el.child(
                     overlay()

@@ -17,9 +17,6 @@ pub const CANVAS: Rgb = Rgb(0x0E, 0x12, 0x18);
 pub const TRUE_BLACK: Rgb = Rgb(0, 0, 0);
 pub const TEXT: Rgb = Rgb(0xF6, 0xF1, 0xEC);
 pub const MUTED: Rgb = Rgb(0x9A, 0xA4, 0xB1);
-/// Secondary text over a photo (date, "Ready to cast", the credit):
-/// solid, a step under [`TEXT`]; the veil behind it does the rest.
-pub const ON_PHOTO: Rgb = Rgb(0xE4, 0xE8, 0xED);
 pub const CARD: Rgb = Rgb(0x16, 0x1B, 0x22);
 pub const ACCENT: Rgb = Rgb(0xC8, 0x5A, 0x2D);
 /// The PIN digits.

@@ -237,6 +237,8 @@ pub struct ReceiverState {
     pub senders: HashMap<Uuid, String>,
     /// The PIN a sender asked this screen to show, while it waits.
     pub pin: Option<PinRequest>,
+    /// Open the reception editor on the screen, as asked from Settings.
+    pub edit: Option<crate::receiver::editor::Request>,
 }
 
 /// A PIN shown for a sender to type (`AirPlay` "Ask for a PIN").

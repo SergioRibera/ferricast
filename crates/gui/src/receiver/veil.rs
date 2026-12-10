@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use freya::prelude::*;
-use skia_safe::{Data, RuntimeEffect};
+use skia_safe::RuntimeEffect;
 
 use crate::gallery::luma::{Bounds, LumaMap, scrim_alpha};
 use crate::theme::Rgb;
@@ -85,24 +85,16 @@ pub fn veil(width: f32, height: f32, alpha: f32) -> Rect {
         SKSL,
         (*effect).clone(),
         move |effect: &RuntimeEffect, area: Area| {
-            let mut uniforms = vec![0_u8; effect.uniform_size()];
-            for uniform in effect.uniforms() {
-                let values: &[f32] = match uniform.name() {
-                    "origin" => &[area.min_x(), area.min_y()],
-                    "size" => &[area.width(), area.height()],
-                    "feather" => &[reach],
-                    "alpha" => &[alpha],
-                    _ => continue,
-                };
-                let at = uniform.offset();
-                for (i, value) in values.iter().enumerate() {
-                    let start = at + i * 4;
-                    if let Some(slot) = uniforms.get_mut(start..start + 4) {
-                        slot.copy_from_slice(&value.to_ne_bytes());
-                    }
-                }
-            }
-            effect.make_shader(Data::new_copy(&uniforms), &[], None)
+            let uniforms = super::shader::uniforms(
+                effect,
+                &[
+                    ("origin", &[area.min_x(), area.min_y()]),
+                    ("size", &[area.width(), area.height()]),
+                    ("feather", &[reach]),
+                    ("alpha", &[alpha]),
+                ],
+            );
+            effect.make_shader(uniforms, &[], None)
         },
     );
     shell.background(fill)

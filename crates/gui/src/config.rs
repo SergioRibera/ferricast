@@ -22,6 +22,7 @@ use istmo_data_store::{DataStoreClient, DataStoreConfig};
 
 use crate::theme::ThemeMode;
 
+pub mod layout;
 mod reception;
 
 pub use reception::{DateFormat, Interval, Reception, TimeFormat, Waiting};
@@ -273,7 +274,7 @@ pub struct Diagnostics {
 }
 
 /// Everything the Settings window drives.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     pub general: General,
     pub receiver: Receiver,

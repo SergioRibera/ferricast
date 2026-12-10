@@ -4,8 +4,10 @@
 
 pub(crate) mod ambient;
 mod cards;
+pub(crate) mod editor;
 mod live;
 pub(crate) mod screen;
+mod shader;
 pub(crate) mod tv;
 mod veil;
 

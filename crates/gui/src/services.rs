@@ -106,6 +106,14 @@ impl Services {
     pub fn open_receiver_screen(&self) {
         crate::receiver::show_screen(&self.station);
     }
+
+    /// Open the receiver screen (if it is not) with its editor.
+    pub fn edit_reception_screen(&self) {
+        let mut station = self.station;
+        station.write_channel(AppChannel::Receiver).receiver.edit =
+            Some(crate::receiver::editor::Request::default());
+        crate::receiver::show_screen(&self.station);
+    }
 }
 
 /// Give a new top-level window the shared state and services, so its

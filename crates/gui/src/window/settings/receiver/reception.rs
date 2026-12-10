@@ -1,5 +1,5 @@
 //! Settings · Receiver › Reception screen, Gallery options, Clock and
-//! When someone casts.
+//! When someone casts. What the screen shows is edited on the screen.
 
 use std::borrow::Cow;
 
@@ -8,7 +8,7 @@ use freya::prelude::*;
 use super::gallery::Sources;
 use super::source_dialog::Editing;
 use super::{section_title, toggle_row, update, update_reception};
-use crate::config::{self, DateFormat, Interval, TimeFormat, Waiting};
+use crate::config::{self, Interval, Waiting};
 use crate::services::Services;
 use crate::theme::{Palette, size};
 use crate::ui::{Button, ButtonKind, Segmented, Select, Toggle, text, use_palette};
@@ -79,7 +79,6 @@ impl Component for ReceptionSections {
         let monitors = use_future(|| async { crate::receiver::monitor_names().await });
         let names = monitors.read().ok().cloned().unwrap_or_default();
         let r = &self.reception;
-        let now = chrono::Local::now();
         let clock_only = r.waiting == Waiting::Clock;
 
         let reception = rect()
@@ -129,12 +128,22 @@ impl Component for ReceptionSections {
                 .font_size(size::BODY),
             ))
             .child(
-                rect().margin(Gaps::new(8., 0., 0., 0.)).child(
-                    Button::new("Open the reception screen")
-                        .kind(ButtonKind::Quiet)
-                        .size(Size::px(220.), 32.)
-                        .on_press(|()| Services::get().open_receiver_screen()),
-                ),
+                rect()
+                    .margin(Gaps::new(14., 0., 0., 0.))
+                    .horizontal()
+                    .cross_align(Alignment::Center)
+                    .spacing(16.)
+                    .child(
+                        Button::new("Edit the reception screen")
+                            .kind(ButtonKind::Primary)
+                            .size(Size::px(230.), 36.)
+                            .on_press(|()| Services::get().edit_reception_screen()),
+                    )
+                    .child(text(
+                        "Move, restyle, remove or add what it shows, on the screen itself. Also E on the screen.",
+                        size::LABEL,
+                        p.fg_muted,
+                    )),
             );
 
         let gallery = rect()
@@ -161,12 +170,6 @@ impl Component for ReceptionSections {
             ))
             .child(toggle_row(
                 &p,
-                "Show the clock",
-                "The time and date over the photos.",
-                Toggle::new(r.show_clock).on_change(|on| update_reception(|r| r.show_clock = on)),
-            ))
-            .child(toggle_row(
-                &p,
                 "Shuffle",
                 "Photos in a new order each time.",
                 Toggle::new(r.shuffle).on_change(|on| update_reception(|r| r.shuffle = on)),
@@ -181,34 +184,6 @@ impl Component for ReceptionSections {
         let clock = rect()
             .width(Size::fill())
             .child(section_title(&p, "Clock"))
-            .child(control_row(
-                &p,
-                "Time",
-                Some("How the clock shows the hour."),
-                Select::new(
-                    TimeFormat::ALL
-                        .iter()
-                        .map(|f| (*f, f.label().into()))
-                        .collect(),
-                    r.time_format,
-                    |format| update_reception(|r| r.time_format = format),
-                )
-                .width(260.),
-            ))
-            .child(control_row(
-                &p,
-                "Date",
-                None,
-                Select::new(
-                    DateFormat::ALL
-                        .iter()
-                        .map(|f| (*f, f.label(&now).into()))
-                        .collect(),
-                    r.date_format,
-                    |format| update_reception(|r| r.date_format = format),
-                )
-                .width(260.),
-            ))
             .child(toggle_row(
                 &p,
                 "True black",
