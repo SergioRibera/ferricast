@@ -14,6 +14,8 @@
 //!   `CapturedFrame::Native` surfaces the platform encoders take as they
 //!   are, shared memory as [`ferricast_core::RawFrame`]s.
 //! - [`NativeAudioCapture`]: [`ferricast_core::AudioCapture`], S16 PCM.
+//! - [`StillCapture`]: [`ferricast_core::ScreenCapture`] without a
+//!   screen, a still black picture for casts that send only the sound.
 //! - [`auto_enumerator`]: [`ferricast_core::SourceEnumerator`] for
 //!   in-process pickers, with thumbnails.
 //!
@@ -26,6 +28,7 @@ mod audio;
 mod plugin;
 mod sources;
 pub mod status;
+mod still;
 mod video;
 #[cfg(target_os = "linux")]
 mod vulkan;
@@ -36,6 +39,7 @@ use ferricast_core::SourceEnumerator;
 
 pub use audio::NativeAudioCapture;
 pub use sources::{NativeSourceEnumerator, wayland_direct_capture};
+pub use still::{STILL_FPS, STILL_SIZE, StillCapture};
 pub use video::{BACKEND_ENV_VAR, NativeCapture};
 
 /// The source enumerator for this session: [`NativeSourceEnumerator`]

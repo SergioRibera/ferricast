@@ -105,7 +105,7 @@ impl Timestamps {
 }
 
 /// Now, in UNIX-epoch microseconds.
-fn now_us() -> u64 {
+pub(crate) fn now_us() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {
