@@ -20,11 +20,14 @@ const THUMB: (f32, f32) = (64., 44.);
 fn detail(source: &Source, status: &Status) -> (String, bool) {
     let counted = |what: &str| match status {
         Status::Loading => format!("{what} · Reading…"),
-        Status::Ready { photos, .. } => {
-            format!(
-                "{what} · {photos} photo{}",
-                if *photos == 1 { "" } else { "s" }
-            )
+        Status::Ready { photos, videos } => {
+            let plural = |n: usize| if n == 1 { "" } else { "s" };
+            let videos = if *videos > 0 {
+                format!(" · {videos} video{}", plural(*videos))
+            } else {
+                String::new()
+            };
+            format!("{what} · {photos} photo{}{videos}", plural(*photos))
         }
         Status::Failed(_) => String::new(),
     };
@@ -82,7 +85,7 @@ impl Component for Sources {
             SourceKind::Folder {
                 path: PathBuf::new(),
                 subfolders: true,
-                videos: false,
+                videos: true,
             },
             "Folder on this computer",
         )];
@@ -255,6 +258,17 @@ mod tests {
                 }
             ),
             ("Folder · /pictures/walls · 128 photos".to_owned(), false)
+        );
+        assert_eq!(
+            detail(
+                &folder,
+                &Status::Ready {
+                    photos: 1,
+                    videos: 6
+                }
+            )
+            .0,
+            "Folder · /pictures/walls · 1 photo · 6 videos"
         );
         let bing = Source::new("Bing", SourceKind::Bing);
         assert_eq!(

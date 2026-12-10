@@ -55,6 +55,7 @@ struct Fields {
     online: Option<Provider>,
     path: Option<PathBuf>,
     subfolders: bool,
+    videos: bool,
     collection: String,
     server: String,
     album: String,
@@ -72,10 +73,13 @@ impl Fields {
         };
         match &source.kind {
             SourceKind::Folder {
-                path, subfolders, ..
+                path,
+                subfolders,
+                videos,
             } => {
                 fields.path = (!path.as_os_str().is_empty()).then(|| path.clone());
                 fields.subfolders = *subfolders;
+                fields.videos = *videos;
             }
             SourceKind::Unsplash { collection } => fields.collection.clone_from(collection),
             SourceKind::ArtInstitute { search }
@@ -105,8 +109,7 @@ impl Fields {
             None => SourceKind::Folder {
                 path: self.path.clone().ok_or("Choose a folder.")?,
                 subfolders: self.subfolders,
-                // Gallery videos need playback the screen does not have yet.
-                videos: false,
+                videos: self.videos,
             },
             Some(Provider::Bing) => SourceKind::Bing,
             Some(Provider::Nasa) => SourceKind::Nasa,
@@ -181,9 +184,10 @@ async fn pick_folder(start: Option<PathBuf>) -> Option<PathBuf> {
         .map(|folder| folder.path().to_path_buf())
 }
 
-/// What a folder holds, read off the UI thread.
+/// What a folder holds, videos counted whether they are included or
+/// not, read off the UI thread.
 async fn count(path: PathBuf, subfolders: bool) -> Result<(usize, usize), String> {
-    tokio::task::spawn_blocking(move || folder::scan(&path, subfolders, false))
+    tokio::task::spawn_blocking(move || folder::scan(&path, subfolders, true))
         .await
         .map_err(|e| e.to_string())?
         .map(|scan| (scan.photos(), scan.videos()))
@@ -258,6 +262,7 @@ impl Component for SourceDialog {
         let mut provider = use_state(|| initial.online.unwrap_or(Provider::Bing));
         let mut path = use_state(|| initial.path.clone());
         let mut subfolders = use_state(|| initial.subfolders);
+        let mut videos = use_state(|| initial.videos);
         let collection = use_state(|| initial.collection.clone());
         let server = use_state(|| initial.server.clone());
         let album = use_state(|| initial.album.clone());
@@ -290,6 +295,7 @@ impl Component for SourceDialog {
             online: (*kind.read() == Kind::Online).then(|| *provider.read()),
             path: path.read().clone(),
             subfolders: *subfolders.read(),
+            videos: *videos.read(),
             collection: collection.read().clone(),
             server: server.read().clone(),
             album: album.read().clone(),
@@ -342,6 +348,7 @@ impl Component for SourceDialog {
         let current_provider = *provider.read();
         let folder_path = path.read().clone();
         let deep = *subfolders.read();
+        let with_videos = *videos.read();
         let key_need = current_provider.key();
         let current_error = *error.read();
 
@@ -383,18 +390,15 @@ impl Component for SourceDialog {
                 .child(switch_row(
                     &p,
                     "Include videos",
-                    Toggle::new(false).enabled(false),
+                    Toggle::new(with_videos).on_change(move |on| videos.set(on)),
                 ))
                 .child(text(
                     match &*found.read() {
-                        _ if folder_path.is_none() => "Videos are not supported yet.".to_owned(),
-                        None => "Looking…".to_owned(),
-                        Some(Ok((photos, videos))) => {
-                            format!(
-                                "{} · Videos are not supported yet.",
-                                found_text(*photos, *videos)
-                            )
+                        _ if folder_path.is_none() => {
+                            "MP4, MOV, MKV and WebM videos play to their end.".to_owned()
                         }
+                        None => "Looking…".to_owned(),
+                        Some(Ok((photos, videos))) => found_text(*photos, *videos),
                         Some(Err(e)) => e.clone(),
                     },
                     size::LABEL,
@@ -667,6 +671,7 @@ mod tests {
     fn a_folder_needs_a_path_and_names_itself() {
         let mut fields = Fields {
             subfolders: true,
+            videos: true,
             ..Fields::default()
         };
         assert_eq!(fields.build(Uuid::nil(), true), Err("Choose a folder."));
@@ -678,7 +683,7 @@ mod tests {
             SourceKind::Folder {
                 path: PathBuf::from("/home/me/Pictures/Wallpapers"),
                 subfolders: true,
-                videos: false,
+                videos: true,
             }
         );
         assert_eq!(Fields::of(&source).build(source.id, true), Ok(source));

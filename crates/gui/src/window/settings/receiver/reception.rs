@@ -177,8 +177,8 @@ impl Component for ReceptionSections {
             .child(toggle_row(
                 &p,
                 "Play video sound",
-                "Videos are not supported yet.",
-                Toggle::new(false).enabled(false),
+                "Gallery videos play muted when off.",
+                Toggle::new(r.video_sound).on_change(|on| update_reception(|r| r.video_sound = on)),
             ));
 
         let clock = rect()
