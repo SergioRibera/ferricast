@@ -91,6 +91,12 @@ jobs:
       - name: Build
         run: nix build -L .#${{ matrix.package || 'ferricast' }} -o result-app
 
+      # A NixOS system with the module and the Miracast capabilities on
+      # (flake.nix `checks`).
+      - name: NixOS module
+        if: runner.os == 'Linux' && !matrix.package
+        run: nix build -L ".#checks.$(nix config show system).nixos-module" --no-link
+
       - name: Push to attic
         if: always()
         uses: ./.github/actions/attic-push

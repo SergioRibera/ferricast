@@ -313,7 +313,7 @@ jobs:
 
           ## Install
 
-          - **Linux**: AppImage, \`.deb\`, \`.rpm\` or \`.tar.gz\` (x86_64 and aarch64).
+          - **Linux**: AppImage, \`.deb\`, \`.rpm\` or \`.tar.gz\` (x86_64 and aarch64). The \`.deb\` and \`.rpm\` grant the Miracast receiver its network capabilities (\`setcap\`) and ship a firewalld service and a ufw profile named \`ferricast\`, not enabled.
           - **Nix**: \`nix run github:SergioRibera/ferricast/$TAG\` (binary cache: \`cache.sergioribera.rs/main\`).
           - **macOS** (Apple silicon, macOS 13 or later): \`.dmg\` or the zipped \`.app\`. An unsigned build opens with right-click → Open the first time.
           - **Windows**: \`-setup.exe\` (installer), \`.msi\`, or \`-portable.exe\` / \`.zip\` to run without installing.
