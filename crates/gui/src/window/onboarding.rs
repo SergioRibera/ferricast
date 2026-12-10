@@ -205,11 +205,13 @@ fn hero_card(
         )
 }
 
-/// Start advertising now. The manager skips receivers already running;
-/// if the start fails, the saved setting still applies next launch.
+/// Start advertising now and show the receiver screen. The manager skips
+/// receivers already running; if the start fails, the saved setting
+/// still applies next launch.
 fn start_receivers_live(services: &Services) {
     let manager = services.manager.clone();
     let mut station = services.station;
+    let screen = services.clone();
     let start = tokio::spawn(async move { manager.write().await.start_receivers().await });
     spawn_in_window(async move {
         let failure = match start.await {
@@ -217,6 +219,9 @@ fn start_receivers_live(services: &Services) {
             Ok(Err(e)) => Some(e.to_string()),
             Err(join) => Some(join.to_string()),
         };
+        if failure.is_none() {
+            screen.open_receiver_screen();
+        }
         let (level, message) = match failure {
             None => (
                 NoticeLevel::Info,
