@@ -256,6 +256,8 @@ pub struct AppState {
     /// Devices discovery lost while they still had a stream; their row
     /// stays (so the stream can be stopped) until it ends.
     pub lost: HashSet<Uuid>,
+    /// Hand-added devices being looked up and probed right now.
+    pub connecting: HashSet<Uuid>,
     pub streams: HashMap<Uuid, StreamInfo>,
     pub notices: Vec<Notice>,
     pub library: Library,

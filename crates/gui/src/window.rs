@@ -19,6 +19,7 @@ mod protocols;
 mod settings;
 
 pub use devices::DevicesPage;
+pub use devices::manual::restore as restore_manual_devices;
 
 /// Width of the sidebar, its right rule included.
 pub const SIDEBAR_WIDTH: f32 = 220.;

@@ -443,6 +443,7 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
             }
         });
     }
+    window::restore_manual_devices(&manager, library.manual.clone());
 
     // Start receivers (Chromecast advertise + accept). Idempotent;
     // running on its own task so a slow mDNS bind doesn't block the
