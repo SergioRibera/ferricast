@@ -156,6 +156,10 @@ mod tests {
             seed.attributes()
                 .contains(&("kind", "airplay-identity-seed".to_owned()))
         );
-        assert!(password.attributes().contains(&("device-id", "ABC".to_owned())));
+        assert!(
+            password
+                .attributes()
+                .contains(&("device-id", "ABC".to_owned()))
+        );
     }
 }

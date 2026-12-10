@@ -8,12 +8,12 @@
 //! - macOS: generic passwords in the login Keychain (service
 //!   `ferricast <Service name>`, account `<kind>/<id>`).
 
+#[cfg(target_os = "windows")]
+mod credential_manager;
 #[cfg(target_os = "linux")]
 mod freedesktop;
 #[cfg(target_os = "macos")]
 mod keychain;
-#[cfg(target_os = "windows")]
-mod credential_manager;
 mod memory;
 
 use std::fmt;
@@ -200,7 +200,10 @@ mod tests {
         );
         keyring.store(&entry, b"first").await.unwrap();
         keyring.store(&entry, b"second").await.unwrap();
-        assert_eq!(keyring.load(&entry).await.unwrap(), Some(b"second".to_vec()));
+        assert_eq!(
+            keyring.load(&entry).await.unwrap(),
+            Some(b"second".to_vec())
+        );
         keyring.delete(&entry).await.unwrap();
         assert_eq!(keyring.load(&entry).await.unwrap(), None);
         keyring.delete(&entry).await.unwrap();

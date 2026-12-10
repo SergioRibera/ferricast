@@ -49,9 +49,7 @@ impl SystemKeyring {
             })
             .await
             .as_ref()
-            .ok_or_else(|| {
-                SecretError::Unavailable("no Secret Service on the session bus".into())
-            })
+            .ok_or_else(|| SecretError::Unavailable("no Secret Service on the session bus".into()))
     }
 
     async fn request<T>(

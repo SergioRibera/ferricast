@@ -54,15 +54,16 @@ impl SecretBackend for SystemKeyring {
     fn delete<'a>(&'a self, entry: &'a Entry) -> SecretFuture<'a, ()> {
         let (service, account) = (service(entry), entry.key());
         Box::pin(async move {
-            let result = blocking(move || {
-                match passwords::delete_generic_password(&service, &account) {
-                    Err(error) if error.code() != ITEM_NOT_FOUND => {
-                        Err(failed("SecItemDelete", error))
-                    }
-                    Ok(()) | Err(_) => Ok(()),
-                }
-            })
-            .await;
+            let result =
+                blocking(
+                    move || match passwords::delete_generic_password(&service, &account) {
+                        Err(error) if error.code() != ITEM_NOT_FOUND => {
+                            Err(failed("SecItemDelete", error))
+                        }
+                        Ok(()) | Err(_) => Ok(()),
+                    },
+                )
+                .await;
             if let Err(error) = &result {
                 tracing::warn!(%error, key = %entry.key(), "cannot remove a secret from the Keychain");
             }
