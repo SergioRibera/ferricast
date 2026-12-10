@@ -54,7 +54,8 @@ pub fn write_bundle(settings: Option<&Settings>, facts: &str) -> Result<PathBuf,
 
 /// The user's downloads folder when it exists, else the temp folder.
 fn output_dir() -> PathBuf {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    let home =
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
     let xdg = std::env::var_os("XDG_DOWNLOAD_DIR").map(PathBuf::from);
     xdg.into_iter()
         .chain(home.map(|h| h.join("Downloads")))
@@ -93,7 +94,12 @@ struct Zip {
 }
 
 impl Zip {
-    fn entry(mut self, name: &'static str, contents: &[u8], unix_secs: u64) -> Result<Self, DiagnosticsError> {
+    fn entry(
+        mut self,
+        name: &'static str,
+        contents: &[u8],
+        unix_secs: u64,
+    ) -> Result<Self, DiagnosticsError> {
         let too_large = || DiagnosticsError::TooLarge { name };
         let size = u32::try_from(contents.len()).map_err(|_| too_large())?;
         let offset = u32::try_from(self.body.len()).map_err(|_| too_large())?;
@@ -117,7 +123,8 @@ impl Zip {
         self.body.extend_from_slice(contents);
 
         // Central directory record.
-        self.directory.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
+        self.directory
+            .extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
         self.directory.extend_from_slice(&20_u16.to_le_bytes()); // made by
         self.directory.extend_from_slice(&20_u16.to_le_bytes()); // needed
         self.directory.extend_from_slice(&0_u16.to_le_bytes());

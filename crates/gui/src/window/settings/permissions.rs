@@ -82,9 +82,11 @@ impl Component for PermissionsTab {
 
         let rows = reports.read().clone();
         let body = match rows {
-            Some(Err(message)) => rect()
-                .width(Size::fill())
-                .child(text(message, size::LABEL, p.signal_error)),
+            Some(Err(message)) => {
+                rect()
+                    .width(Size::fill())
+                    .child(text(message, size::LABEL, p.signal_error))
+            }
             rows => {
                 let rows = rows.and_then(Result::ok);
                 rect()

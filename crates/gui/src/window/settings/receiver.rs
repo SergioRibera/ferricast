@@ -68,7 +68,12 @@ enum Advert {
 }
 
 impl Advert {
-    const ALL: [Self; 4] = [Self::AirPlay, Self::Chromecast, Self::Native, Self::Miracast];
+    const ALL: [Self; 4] = [
+        Self::AirPlay,
+        Self::Chromecast,
+        Self::Native,
+        Self::Miracast,
+    ];
 
     const fn label(self) -> &'static str {
         match self {
@@ -121,7 +126,10 @@ impl Advert {
 /// The receivers start-up builds (see `main.rs`): a protocol switched on
 /// in Settings · Protocols whose advertise toggle is on, by the manager's
 /// protocol names.
-fn wanted_receivers(receiver: &config::Receiver, protocols: &config::Protocols) -> Vec<&'static str> {
+fn wanted_receivers(
+    receiver: &config::Receiver,
+    protocols: &config::Protocols,
+) -> Vec<&'static str> {
     let mut wanted = Vec::new();
     if Advert::AirPlay.compiled() && protocols.airplay && receiver.advertise_airplay {
         wanted.push("airplay");
@@ -210,8 +218,10 @@ impl Component for ReceiverTab {
                 device_name::effective(&receiver.display_name)
             }
         };
-        let today = device_name::advertised()
-            .map_or_else(|| device_name::effective(&receiver.display_name), str::to_owned);
+        let today = device_name::advertised().map_or_else(
+            || device_name::effective(&receiver.display_name),
+            str::to_owned,
+        );
         let wanted = wanted_receivers(&receiver, &protocols);
         let interfaces = network.read().network.interfaces.join(", ");
         let status = match running.read().as_ref() {
@@ -235,13 +245,11 @@ impl Component for ReceiverTab {
                     .width(Size::fill())
                     .padding(Gaps::new(0., 0., 24., 0.))
                     .child(text("Display name", size::H2, p.fg_default))
-                    .child(
-                        rect().margin(Gaps::new(6., 0., 0., 0.)).child(text(
-                            "What sender pickers show when they discover this host on the LAN.",
-                            size::BODY,
-                            p.fg_muted,
-                        )),
-                    )
+                    .child(rect().margin(Gaps::new(6., 0., 0., 0.)).child(text(
+                        "What sender pickers show when they discover this host on the LAN.",
+                        size::BODY,
+                        p.fg_muted,
+                    )))
                     .child(name_columns(&p, &today, &default_name))
                     .child(override_row(&p, name_text, &input))
                     .child(
@@ -264,16 +272,16 @@ fn peers_card(p: &Palette, name: String, wanted: &[&str], status: String) -> Rec
         .background(Color::from(p.bg_surface_alt))
         .padding(Gaps::new(10., 16., 0., 16.))
         .child(text(name, size::BODY_LG, p.fg_default))
-        .child(
-            rect()
-                .margin(Gaps::new(8., 0., 0., 0.))
-                .child(mono(service_types(wanted), size::CAPTION, p.fg_muted)),
-        )
-        .child(
-            rect()
-                .margin(Gaps::new(4., 0., 0., 0.))
-                .child(text(status, size::CAPTION, p.fg_subtle)),
-        )
+        .child(rect().margin(Gaps::new(8., 0., 0., 0.)).child(mono(
+            service_types(wanted),
+            size::CAPTION,
+            p.fg_muted,
+        )))
+        .child(rect().margin(Gaps::new(4., 0., 0., 0.)).child(text(
+            status,
+            size::CAPTION,
+            p.fg_subtle,
+        )))
 }
 
 /// The advertise toggles and the idle-screen toggle.
@@ -284,28 +292,32 @@ fn advertise_section(
 ) -> Rect {
     rect()
         .width(Size::fill())
-        .child(
-            rect()
-                .margin(Gaps::new(20., 0., 6., 0.))
-                .child(text("Advertise", size::H2, p.fg_default)),
-        )
+        .child(rect().margin(Gaps::new(20., 0., 6., 0.)).child(text(
+            "Advertise",
+            size::H2,
+            p.fg_default,
+        )))
         .children(Advert::ALL.into_iter().map(|advert| {
             let compiled = advert.compiled();
             toggle_row(
                 p,
                 advert.label(),
-                if compiled { advert.hint() } else { "Not in this build" },
+                if compiled {
+                    advert.hint()
+                } else {
+                    "Not in this build"
+                },
                 Toggle::new(compiled && advert.get(receiver))
                     .enabled(compiled)
                     .on_change(move |on| update(radio, |r| advert.set(r, on))),
             )
             .into_element()
         }))
-        .child(
-            rect()
-                .margin(Gaps::new(20., 0., 6., 0.))
-                .child(text("Idle screen", size::H2, p.fg_default)),
-        )
+        .child(rect().margin(Gaps::new(20., 0., 6., 0.)).child(text(
+            "Idle screen",
+            size::H2,
+            p.fg_default,
+        )))
         .child(toggle_row(
             p,
             "AMOLED idle screen",
@@ -419,17 +431,32 @@ mod tests {
     #[test]
     fn the_override_is_trimmed_and_empty_means_default() {
         assert_eq!(NameInput::parse("   "), NameInput::Default);
-        assert_eq!(NameInput::parse("  Studio  "), NameInput::Name("Studio".to_owned()));
+        assert_eq!(
+            NameInput::parse("  Studio  "),
+            NameInput::Name("Studio".to_owned())
+        );
         assert_eq!(NameInput::Default.stored(), Some(String::new()));
     }
 
     #[test]
     fn the_override_must_fit_an_mdns_label() {
-        assert!(matches!(NameInput::parse(&"a".repeat(64)), NameInput::Invalid(_)));
-        assert!(matches!(NameInput::parse(&"a".repeat(63)), NameInput::Name(_)));
+        assert!(matches!(
+            NameInput::parse(&"a".repeat(64)),
+            NameInput::Invalid(_)
+        ));
+        assert!(matches!(
+            NameInput::parse(&"a".repeat(63)),
+            NameInput::Name(_)
+        ));
         // Multi-byte characters count in bytes, not chars.
-        assert!(matches!(NameInput::parse(&"é".repeat(32)), NameInput::Invalid(_)));
-        assert!(matches!(NameInput::parse("Tab\there"), NameInput::Invalid(_)));
+        assert!(matches!(
+            NameInput::parse(&"é".repeat(32)),
+            NameInput::Invalid(_)
+        ));
+        assert!(matches!(
+            NameInput::parse("Tab\there"),
+            NameInput::Invalid(_)
+        ));
         assert_eq!(NameInput::parse("Tab\there").stored(), None);
     }
 

@@ -43,7 +43,9 @@ impl Kind {
             Self::ScreenCapture => "Screen capture",
             Self::AudioLoopback => "Audio loopback",
             Self::Discovery => "Network discovery",
-            Self::Firewall if Platform::current() == Platform::Windows => "Firewall · Private + Public",
+            Self::Firewall if Platform::current() == Platform::Windows => {
+                "Firewall · Private + Public"
+            }
             Self::Firewall => "Firewall",
             Self::ReceiverAdvertise => "Receiver advertise",
         }
@@ -474,10 +476,11 @@ fn windows_capture(backends: &[BackendStatus]) -> Report {
             "Screen capture",
             "Windows.Graphics.Capture or DXGI duplication.",
             line,
-            (grant == Grant::Denied)
-                .then(|| "Windows 10 1903 or later is needed.".to_owned()),
-            (grant == Grant::Denied)
-                .then_some(("Open Windows Update…", Action::Open("ms-settings:windowsupdate".into()))),
+            (grant == Grant::Denied).then(|| "Windows 10 1903 or later is needed.".to_owned()),
+            (grant == Grant::Denied).then_some((
+                "Open Windows Update…",
+                Action::Open("ms-settings:windowsupdate".into()),
+            )),
         ),
         button: "Details…",
     }
@@ -503,11 +506,17 @@ fn audio_loopback(audio: Option<&Availability>, facts: &SystemFacts) -> Report {
     let (sub, cta): (&'static str, Option<(&'static str, Action)>) = match platform {
         Platform::Linux => (
             "PipeWire monitor of the output.",
-            Some(("Read PipeWire docs…", Action::Open("https://pipewire.org/".into()))),
+            Some((
+                "Read PipeWire docs…",
+                Action::Open("https://pipewire.org/".into()),
+            )),
         ),
         Platform::Windows => (
             "WASAPI loopback of the output.",
-            Some(("Open sound settings…", Action::Open("ms-settings:sound".into()))),
+            Some((
+                "Open sound settings…",
+                Action::Open("ms-settings:sound".into()),
+            )),
         ),
         Platform::MacOs => (
             "Rides on the Screen Recording grant.",
@@ -613,7 +622,10 @@ fn firewall(facts: &SystemFacts) -> Report {
     let tcp = TCP_PORTS.map(|p| p.to_string()).join("/");
     let udp = UDP_PORTS.map(|p| p.to_string()).join("/");
     let (grant, line) = match &facts.firewall {
-        Firewall::Off => (Grant::Granted, "No active firewall · every port reachable".to_owned()),
+        Firewall::Off => (
+            Grant::Granted,
+            "No active firewall · every port reachable".to_owned(),
+        ),
         Firewall::Open { by } => (Grant::Granted, format!("{by} lets ferricast in")),
         Firewall::Partial { by, blocked } => (Grant::Needs, format!("{by} still blocks {blocked}")),
         Firewall::Closed { by } => (Grant::Denied, format!("{by} blocks ferricast")),
@@ -664,7 +676,9 @@ fn firewall(facts: &SystemFacts) -> Report {
                 .then(|| "Allow ferricast in Network → Firewall → Options.".to_owned()),
             (grant != Grant::Granted).then_some((
                 "Open System Settings…",
-                Action::Open("x-apple.systempreferences:com.apple.Network-Settings.extension".into()),
+                Action::Open(
+                    "x-apple.systempreferences:com.apple.Network-Settings.extension".into(),
+                ),
             )),
         ),
     };
@@ -683,7 +697,10 @@ fn receiver(known: &Known) -> Report {
         known.interfaces.join(", ")
     };
     let (grant, line) = if known.receivers.is_empty() {
-        (Grant::Needs, "No receiver protocol is advertised".to_owned())
+        (
+            Grant::Needs,
+            "No receiver protocol is advertised".to_owned(),
+        )
     } else {
         (
             Grant::Granted,
@@ -722,7 +739,10 @@ mod tests {
     #[test]
     fn firewalld_counts_the_ports_and_the_mdns_service() {
         assert_eq!(
-            firewalld_state("7000/tcp 7100/tcp 7236/tcp 7250/tcp 6000/udp 6001/udp 7011/udp", "mdns ssh"),
+            firewalld_state(
+                "7000/tcp 7100/tcp 7236/tcp 7250/tcp 6000/udp 6001/udp 7011/udp",
+                "mdns ssh"
+            ),
             Firewall::Open {
                 by: "firewalld".to_owned()
             }
@@ -764,7 +784,10 @@ mod tests {
             socketfilterfw_state(Some("Incoming connection is permitted"), by()),
             Firewall::Open { .. }
         ));
-        assert!(matches!(socketfilterfw_state(None, by()), Firewall::Unreadable { .. }));
+        assert!(matches!(
+            socketfilterfw_state(None, by()),
+            Firewall::Unreadable { .. }
+        ));
     }
 
     #[test]
@@ -781,7 +804,10 @@ mod tests {
             ..Known::default()
         };
         assert_eq!(discovery(&facts, &known).card.grant, Grant::Granted);
-        assert_eq!(discovery(&facts, &Known::default()).card.grant, Grant::Needs);
+        assert_eq!(
+            discovery(&facts, &Known::default()).card.grant,
+            Grant::Needs
+        );
     }
 
     #[test]

@@ -275,21 +275,21 @@ impl Component for MatrixCard {
                     .main_align(Alignment::Center)
                     .child(text(grant.badge(), size::CAPTION, grant.badge_label(&p))),
             )
-            .child(
-                rect()
-                    .margin(Gaps::new(12., 0., 0., 0.))
-                    .child(text(copy.os.clone(), size::CAPTION, p.fg_muted)),
-            )
-            .child(
-                rect()
-                    .margin(Gaps::new(8., 0., 0., 0.))
-                    .child(text(copy.title.clone(), size::H2, p.fg_default)),
-            )
-            .child(
-                rect()
-                    .margin(Gaps::new(10., 0., 0., 0.))
-                    .child(text(copy.sub.clone(), size::LABEL, p.fg_muted)),
-            )
+            .child(rect().margin(Gaps::new(12., 0., 0., 0.)).child(text(
+                copy.os.clone(),
+                size::CAPTION,
+                p.fg_muted,
+            )))
+            .child(rect().margin(Gaps::new(8., 0., 0., 0.)).child(text(
+                copy.title.clone(),
+                size::H2,
+                p.fg_default,
+            )))
+            .child(rect().margin(Gaps::new(10., 0., 0., 0.)).child(text(
+                copy.sub.clone(),
+                size::LABEL,
+                p.fg_muted,
+            )))
             .child(
                 rect()
                     .margin(Gaps::new(35., 0., 0., 0.))

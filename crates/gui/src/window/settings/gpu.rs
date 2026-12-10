@@ -11,9 +11,7 @@ use freya::radio::use_radio;
 use crate::services::Services;
 use crate::state::{AppChannel, AppState};
 use crate::theme::{Palette, radius, size};
-use crate::ui::{
-    TextField, caption, divider, mono, stroke, text, use_interaction, use_palette,
-};
+use crate::ui::{TextField, caption, divider, mono, stroke, text, use_interaction, use_palette};
 
 /// How long a text field must stay still before its value is saved.
 const COMMIT_DELAY: Duration = Duration::from_millis(500);
@@ -120,7 +118,12 @@ fn commit(mut radio: freya::radio::Radio<AppState, AppChannel>, preference: GpuP
     {
         return;
     }
-    radio.write().settings.get_or_insert_default().gpu.preference = Some(preference.to_string());
+    radio
+        .write()
+        .settings
+        .get_or_insert_default()
+        .gpu
+        .preference = Some(preference.to_string());
     let services = Services::get();
     services.persist_settings();
     let manager = services.manager;
@@ -350,9 +353,10 @@ impl Component for GpuTab {
                         .into_element()
                     })),
             )
-            .maybe_child((selected == Choice::Custom).then(|| {
-                custom_field(&p, custom_text, &custom, rows.read().as_ref(), radio)
-            }))
+            .maybe_child(
+                (selected == Choice::Custom)
+                    .then(|| custom_field(&p, custom_text, &custom, rows.read().as_ref(), radio)),
+            )
             .child(
                 rect()
                     .margin(Gaps::new(16., 0., 0., 0.))
@@ -393,13 +397,18 @@ fn custom_field(
     radio: freya::radio::Radio<AppState, AppChannel>,
 ) -> Rect {
     let found = |id: &GpuId| {
-        rows.and_then(|r| r.as_ref().ok())
-            .is_none_or(|rows| rows.iter().filter_map(|row| row.gpu.as_ref()).any(|gpu| gpu.matches(id)))
+        rows.and_then(|r| r.as_ref().ok()).is_none_or(|rows| {
+            rows.iter()
+                .filter_map(|row| row.gpu.as_ref())
+                .any(|gpu| gpu.matches(id))
+        })
     };
     let status = match parsed {
         CustomInput::Invalid(reason) => Some((reason.clone(), p.signal_error)),
         CustomInput::Valid(GpuPreference::Device(id)) if !found(id) => Some((
-            format!("No GPU here matches {id}: hardware codecs will not open, software takes over."),
+            format!(
+                "No GPU here matches {id}: hardware codecs will not open, software takes over."
+            ),
             p.signal_warn,
         )),
         CustomInput::Empty | CustomInput::Valid(_) => None,
@@ -409,14 +418,17 @@ fn custom_field(
         .margin(Gaps::new(12., 0., 0., 0.))
         .spacing(6.)
         .child(
-            TextField::new(value, "/dev/dri/renderD129  ·  0000:01:00.0  ·  luid:000000000000d2f1")
-                .monospace()
-                .size(Size::fill(), 40.)
-                .on_submit(move |text: String| {
-                    if let CustomInput::Valid(preference) = CustomInput::parse(&text) {
-                        commit(radio, preference);
-                    }
-                }),
+            TextField::new(
+                value,
+                "/dev/dri/renderD129  ·  0000:01:00.0  ·  luid:000000000000d2f1",
+            )
+            .monospace()
+            .size(Size::fill(), 40.)
+            .on_submit(move |text: String| {
+                if let CustomInput::Valid(preference) = CustomInput::parse(&text) {
+                    commit(radio, preference);
+                }
+            }),
         )
         .maybe_child(status.map(|(message, color)| text(message, size::CAPTION, color)))
 }
@@ -470,9 +482,11 @@ fn gpu_table(
                         p.fg_muted,
                     )
                 }))
-                .children(rows.iter().enumerate().map(|(i, row)| {
-                    table_row(p, row, i, active == Some(i)).into_element()
-                }))
+                .children(
+                    rows.iter()
+                        .enumerate()
+                        .map(|(i, row)| table_row(p, row, i, active == Some(i)).into_element()),
+                )
         }
     };
     rect()
@@ -632,7 +646,10 @@ mod tests {
             CustomInput::parse("0000:01:00.0"),
             CustomInput::Valid(GpuPreference::Device(GpuId::Pci(_)))
         ));
-        assert!(matches!(CustomInput::parse("banana"), CustomInput::Invalid(_)));
+        assert!(matches!(
+            CustomInput::parse("banana"),
+            CustomInput::Invalid(_)
+        ));
     }
 
     #[test]

@@ -78,7 +78,8 @@ impl Component for AboutTab {
         let open_logs = move |()| {
             let outcome = match log_file::active().and_then(std::path::Path::parent) {
                 None => Outcome::Failed(
-                    "File logging is off for this process (FERRICAST_TRACE_LOG is empty).".to_owned(),
+                    "File logging is off for this process (FERRICAST_TRACE_LOG is empty)."
+                        .to_owned(),
                 ),
                 Some(dir) => match open_external(&dir.to_string_lossy()) {
                     Ok(()) => Outcome::Done(format!("Opened {}", dir.display())),
@@ -116,19 +117,15 @@ impl Component for AboutTab {
             .padding(Gaps::new(16., 0., 24., 0.))
             .child(text("ferricast", size::DISPLAY, p.fg_default))
             .child(rect().margin(Gaps::new(8., 0., 0., 0.)).child(mono(
-                format!(
-                    "version {} · commit {}",
-                    env!("CARGO_PKG_VERSION"),
-                    COMMIT
-                ),
+                format!("version {} · commit {}", env!("CARGO_PKG_VERSION"), COMMIT),
                 size::LABEL,
                 p.fg_muted,
             )))
-            .child(
-                rect()
-                    .margin(Gaps::new(9., 0., 0., 0.))
-                    .child(text(LICENCE, size::LABEL, p.fg_muted)),
-            )
+            .child(rect().margin(Gaps::new(9., 0., 0., 0.)).child(text(
+                LICENCE,
+                size::LABEL,
+                p.fg_muted,
+            )))
             .child(
                 rect()
                     .margin(Gaps::new(33., 0., 0., 0.))
@@ -207,7 +204,9 @@ fn check_for_update(mut outcome: State<Outcome>, mut release_url: State<Option<S
             Ok(UpdateStatus::NoRelease) => Outcome::Done("No release is published yet".to_owned()),
             Ok(UpdateStatus::Available { version, url }) => {
                 release_url.set(Some(url));
-                Outcome::Done(format!("{version} is out · press again to open the release"))
+                Outcome::Done(format!(
+                    "{version} is out · press again to open the release"
+                ))
             }
             Err(e) => Outcome::Failed(e),
         });
@@ -274,6 +273,11 @@ impl Component for ActionRow {
                     .child(text(line, size::CAPTION, color)),
             )
             .child(text("↗", size::BODY_LG, p.fg_muted));
-        interaction.attach(el, true, AccessibilityRole::Link, Some(self.on_press.clone()))
+        interaction.attach(
+            el,
+            true,
+            AccessibilityRole::Link,
+            Some(self.on_press.clone()),
+        )
     }
 }

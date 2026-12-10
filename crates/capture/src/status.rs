@@ -1,8 +1,8 @@
 //! What this session can capture, for permission and diagnostics
 //! surfaces. Every query here only reads: nothing prompts.
 
-pub use istmo_screen_capture::{AccessScope, AccessStatus, Availability, BackendId, BackendStatus};
 use istmo_screen_capture::CapabilityQuery;
+pub use istmo_screen_capture::{AccessScope, AccessStatus, Availability, BackendId, BackendStatus};
 
 use crate::plugin::Plugin;
 
