@@ -145,6 +145,8 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 [dev-dependencies]
 # Headless Vulkan device for the receiver window's GPU video tests.
 ash = "0.38"
+# Headless renders of every screen for visual checks (`cargo test snapshots -- --ignored`).
+freya-testing = "=0.6.0-alpha.2"
 # Headless EGL context for the receiver window's OpenGL video tests.
 glutin = { version = "0.32.3", default-features = false, features = ["egl"] }
 # Scratch directories for the log rotation tests.

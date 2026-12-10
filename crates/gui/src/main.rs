@@ -36,6 +36,8 @@ mod runtime;
 mod theme;
 mod library;
 mod services;
+#[cfg(test)]
+mod snapshots;
 mod state;
 mod receiver;
 mod tray;
