@@ -142,6 +142,8 @@ open = "5.3"
 # Settings · About "Check for update": one GitHub releases request, on
 # demand only. rustls like the rest of the workspace (no system OpenSSL).
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# The reception screen's gallery keeps API keys in the system keyring.
+ferricast-keyring.workspace = true
 # Settings · About "Copy diagnostics": the CRC of each stored zip entry.
 crc32fast = "1.5"
 
@@ -149,11 +151,18 @@ crc32fast = "1.5"
 # off Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
 ferricast-dbus.workspace = true
+# Folder dialog of gallery sources: istmo-file-picker has no folder mode
+# yet. Same version and features as the copy it pulls in, so it is one
+# crate in the build.
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 # Imports VA-API's DMA-BUF planes as textures of the receiver window's
 # OpenGL context; `dynamic` loads the libEGL the renderer already uses
 # instead of linking one.
 khronos-egl = { version = "6.0.0", features = ["dynamic"] }
 zbus.workspace = true
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+rfd = { version = "0.17", default-features = false }
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

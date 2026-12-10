@@ -1,5 +1,10 @@
 //! Settings · Receiver: the name peers see, which protocols advertise
-//! this host, and the idle screen.
+//! this host, the reception screen with its gallery and clock, and what
+//! happens when someone casts.
+
+mod gallery;
+mod reception;
+pub(crate) mod source_dialog;
 
 use std::rc::Rc;
 
@@ -12,9 +17,10 @@ use crate::device_name;
 use crate::services::Services;
 use crate::state::{AppChannel, AppState};
 use crate::theme::{Palette, size};
-use crate::ui::{
-    Button, ButtonKind, TextField, Toggle, text, use_palette,
-};
+use crate::ui::{TextField, Toggle, text, use_palette};
+
+use self::reception::ReceptionSections;
+use self::source_dialog::{Editing, SourceDialog};
 
 /// The longest mDNS label: 63 bytes.
 const MAX_NAME_BYTES: usize = 63;
@@ -136,6 +142,51 @@ fn update(change: impl FnOnce(&mut config::Receiver)) {
     super::edit_settings(|s| change(&mut s.receiver));
 }
 
+/// Change the reception screen settings and save them.
+fn update_reception(change: impl FnOnce(&mut config::Reception)) {
+    super::edit_settings(|s| change(&mut s.reception));
+}
+
+/// Change gallery source `id`.
+fn update_source(id: uuid::Uuid, change: impl FnOnce(&mut crate::gallery::Source)) {
+    update_reception(|r| {
+        if let Some(source) = r.sources.iter_mut().find(|s| s.id == id) {
+            change(source);
+        }
+    });
+}
+
+/// Add `source`, or replace the one with its id.
+fn save_source(source: crate::gallery::Source) {
+    update_reception(|r| match r.sources.iter_mut().find(|s| s.id == source.id) {
+        Some(slot) => *slot = source,
+        None => r.sources.push(source),
+    });
+}
+
+/// Remove gallery source `id` and forget its key.
+fn remove_source(id: uuid::Uuid) {
+    update_reception(|r| r.sources.retain(|s| s.id != id));
+    spawn(async move { crate::gallery::keys::Keys::get().delete(id).await });
+}
+
+/// Tell the user a key lasts only this session: there is no keyring.
+fn key_not_remembered() {
+    let mut station = Services::get().station;
+    station.write_channel(AppChannel::Notices).notify(
+        crate::state::NoticeLevel::Warning,
+        "No system keyring: the key works until ferricast quits, then it has to be entered again.",
+        None,
+    );
+}
+
+/// A section heading with the space the page puts above it.
+fn section_title(p: &Palette, title: &'static str) -> Rect {
+    rect()
+        .margin(Gaps::new(28., 0., 6., 0.))
+        .child(text(title, size::H2, p.fg_default))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct ReceiverTab;
 
@@ -144,12 +195,13 @@ impl Component for ReceiverTab {
         let p = use_palette();
         let radio = use_radio::<AppState, AppChannel>(AppChannel::Settings);
         let network = use_radio::<AppState, AppChannel>(AppChannel::Network);
-        let (receiver, protocols) = radio
+        let (receiver, protocols, reception) = radio
             .read()
             .settings
             .as_ref()
-            .map(|s| (s.receiver.clone(), s.protocols.clone()))
+            .map(|s| (s.receiver.clone(), s.protocols.clone(), s.reception.clone()))
             .unwrap_or_default();
+        let editing = use_state(|| None::<Editing>);
         let name_text = use_state(|| receiver.display_name.clone());
         let default_name = use_hook(device_name::default_display_name);
         let mut running = use_state(|| None::<bool>);
@@ -196,8 +248,19 @@ impl Component for ReceiverTab {
                     .width(Size::fill())
                     .padding(Gaps::new(0., 16., 24., 0.))
                     .child(name_section(&p, name_text, &input, &default_name))
-                    .child(advertise_section(&p, &receiver, status)),
+                    .child(advertise_section(&p, &receiver, status))
+                    .child(ReceptionSections {
+                        receiver: receiver.clone(),
+                        reception,
+                        editing,
+                    }),
             )
+            .maybe_child(editing.read().clone().map(|current| {
+                rect().key(current.source.id).child(SourceDialog {
+                    editing: current,
+                    open: editing,
+                })
+            }))
     }
 }
 
@@ -219,7 +282,7 @@ fn name_section(p: &Palette, value: State<String>, input: &NameInput, default_na
         .child(hint)
 }
 
-/// The advertise toggles and the idle-screen toggle.
+/// The advertise toggles.
 fn advertise_section(p: &Palette, receiver: &config::Receiver, status: String) -> Rect {
     rect()
         .width(Size::fill())
@@ -249,34 +312,6 @@ fn advertise_section(p: &Palette, receiver: &config::Receiver, status: String) -
             )
             .into_element()
         }))
-        .child(rect().margin(Gaps::new(20., 0., 6., 0.)).child(text(
-            "Idle screen",
-            size::H2,
-            p.fg_default,
-        )))
-        .child(toggle_row(
-            p,
-            "AMOLED idle screen",
-            "True black for OLED panels",
-            Toggle::new(receiver.amoled).on_change(move |on| update(|r| r.amoled = on)),
-        ))
-        .child(toggle_row(
-            p,
-            "Confirm incoming casts",
-            "Ask before a sender takes this screen · auto-rejects after 15 s",
-            Toggle::new(receiver.confirm_incoming).on_change(move |on| {
-                update(|r| r.confirm_incoming = on);
-                Services::get().set_confirm_incoming(on);
-            }),
-        ))
-        .child(
-            rect().margin(Gaps::new(12., 0., 0., 0.)).child(
-                Button::new("Open receiver screen")
-                    .kind(ButtonKind::Quiet)
-                    .size(Size::px(200.), 32.)
-                    .on_press(|()| Services::get().open_receiver_screen()),
-            ),
-        )
 }
 
 /// A settings row: label and hint on the left, a toggle on the right.

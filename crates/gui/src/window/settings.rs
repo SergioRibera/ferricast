@@ -17,7 +17,7 @@ mod general;
 mod gpu;
 pub(crate) mod permissions;
 pub mod protocols;
-mod receiver;
+pub(crate) mod receiver;
 
 /// Side inset of the title, the tabs and the tab content.
 const SIDE: f32 = 32.;
@@ -227,6 +227,9 @@ pub(crate) fn edit_settings(change: impl FnOnce(&mut Settings)) {
     };
     services.persist_settings();
     crate::live::apply(&services.manager, &old, &new);
+    if old.reception.sources != new.reception.sources {
+        crate::gallery::apply(&new.reception.sources);
+    }
     let name = crate::live::receiver_name(&new);
     if crate::live::receiver_name(&old) != name {
         station.write_channel(AppChannel::Receiver).receiver.host = name;

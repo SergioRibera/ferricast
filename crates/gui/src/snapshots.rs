@@ -106,7 +106,6 @@ fn full_state() -> AppState {
     };
     state.library.onboarded = true;
     state.network.interfaces = vec!["wlan0".to_owned()];
-    state.receiver.code = "7482".to_owned();
     let devices = nearby();
     let live = devices[0].id;
     for d in &devices {
@@ -174,9 +173,20 @@ fn snap(name: &str, state: AppState) {
 /// Render `app` at `size` over `state` and write `<name>.png`.
 fn snap_app<E: IntoElement>(
     name: &str,
+    size: (f32, f32),
+    state: AppState,
+    app: impl Fn() -> E + Clone + 'static,
+) {
+    snap_settled(name, size, state, app, Duration::ZERO);
+}
+
+/// [`snap_app`], running the app's tasks for `settle` before the render.
+fn snap_settled<E: IntoElement>(
+    name: &str,
     (width, height): (f32, f32),
     state: AppState,
     app: impl Fn() -> E + Clone + 'static,
+    settle: Duration,
 ) {
     let station = RadioStation::<AppState, AppChannel>::create_global(state);
     let services = Services {
@@ -200,6 +210,10 @@ fn snap_app<E: IntoElement>(
     runner.set_default_fonts(&[SANS.into()]);
     for _ in 0..4 {
         runner.sync_and_update();
+    }
+    if !settle.is_zero() {
+        // Pictures decode on tokio's blocking pool and fade in.
+        runner.poll(Duration::from_millis(50), settle);
     }
     runner.render_to_file(out_dir().join(format!("{name}.png")));
 }
@@ -300,42 +314,7 @@ fn window_snapshots() {
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     let _guard = runtime.enter();
 
-    let receiver = |state: AppState| with(state, |s| s.receiver.host = "home-office".to_owned());
-    let screen = || freya::prelude::App::render(&crate::receiver::screen::ReceiverScreen);
-    let tv = (1200., 720.);
-    snap_app("receiver-idle", tv, receiver(full_state()), screen);
-    snap_app(
-        "receiver-idle-dark",
-        tv,
-        receiver(with(full_state(), |s| s.theme = ThemeMode::Dark)),
-        screen,
-    );
-    snap_app(
-        "receiver-idle-amoled",
-        tv,
-        receiver(with(full_state(), |s| {
-            s.theme = ThemeMode::Dark;
-            if let Some(settings) = s.settings.as_mut() {
-                settings.receiver.amoled = true;
-            }
-        })),
-        screen,
-    );
-    snap_app(
-        "receiver-incoming",
-        tv,
-        receiver(with(full_state(), |s| {
-            s.theme = ThemeMode::Dark;
-            s.receiver.incoming.push(crate::state::IncomingRequest {
-                receiver_id: Uuid::new_v4(),
-                sender: "Sergio's Mac".to_owned(),
-                protocol: "airplay",
-                addr: "10.0.0.20".to_owned(),
-                confirm_within: Duration::from_secs(15),
-            });
-        })),
-        screen,
-    );
+    reception_snapshots();
 
     let popup = || crate::tray::popup::Popup {
         chrome: crate::tray::popup::Chrome::Window,
@@ -365,4 +344,217 @@ fn window_snapshots() {
         with(full_state(), |s| s.reduced_motion = true),
         picker,
     );
+}
+
+/// A 1920 × 1080 dusk gradient standing in for a wallpaper.
+fn test_photo() -> PathBuf {
+    const STOPS: [(f32, [f32; 3]); 4] = [
+        (0., [47., 74., 102.]),
+        (0.45, [124., 141., 166.]),
+        (0.72, [217., 162., 122.]),
+        (1., [59., 50., 38.]),
+    ];
+    let (cols, rows) = (1920_i32, 1080_i32);
+    let mut surface = skia_safe::surfaces::raster_n32_premul((cols, rows)).expect("raster surface");
+    let canvas = surface.canvas();
+    for y in 0..rows {
+        #[expect(clippy::cast_precision_loss, reason = "a row index fits an f32")]
+        let (at, row, width) = (y as f32 / (rows - 1) as f32, y as f32, cols as f32);
+        let band = STOPS.windows(2).position(|pair| at <= pair[1].0).unwrap_or(2);
+        let ((from, c0), (to, c1)) = (STOPS[band], STOPS[band + 1]);
+        let mix = (at - from) / (to - from);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "channels stay in 0..=255"
+        )]
+        let channel = |n: usize| (c0[n] + (c1[n] - c0[n]) * mix).round() as u8;
+        let paint = skia_safe::Paint::new(
+            skia_safe::Color4f::from(skia_safe::Color::from_rgb(channel(0), channel(1), channel(2))),
+            None,
+        );
+        canvas.draw_rect(skia_safe::Rect::from_xywh(0., row, width, 1.), &paint);
+    }
+    let png = surface
+        .image_snapshot()
+        .encode(None, skia_safe::EncodedImageFormat::PNG, None)
+        .expect("png encodes");
+    let path = out_dir().join("fixture-uyuni.png");
+    std::fs::write(&path, png.as_bytes()).expect("fixture is writable");
+    path
+}
+
+/// The sources Settings › Receiver lists in the snapshots.
+struct Sources {
+    wallpapers: crate::gallery::Source,
+    bing: crate::gallery::Source,
+    trips: crate::gallery::Source,
+    unsplash: crate::gallery::Source,
+    photo: PathBuf,
+}
+
+impl Sources {
+    fn new() -> Self {
+        use crate::gallery::{Source, SourceKind};
+        let mut trips = Source::new(
+            "Trips 2025",
+            SourceKind::Immich {
+                server: "https://photos.example".to_owned(),
+                album: "2b0a6b8e-8c1a-4d55-9d7e-6a0b0f6c1e22".to_owned(),
+            },
+        );
+        trips.enabled = false;
+        Self {
+            wallpapers: Source::new(
+                "Wallpapers",
+                SourceKind::Folder {
+                    path: out_dir(),
+                    subfolders: true,
+                    videos: false,
+                },
+            ),
+            bing: Source::new("Bing image of the day", SourceKind::Bing),
+            trips,
+            unsplash: Source::new(
+                "Mountains",
+                SourceKind::Unsplash {
+                    collection: "unsplash.com/collections/1319040".to_owned(),
+                },
+            ),
+            photo: test_photo(),
+        }
+    }
+
+    /// `state` with these sources, their statuses and one photo.
+    fn apply(&self, state: AppState) -> AppState {
+        use crate::gallery::{Item, MediaKind, Status};
+        with(state, |s| {
+            s.receiver.host = "Living room".to_owned();
+            s.gallery.set_items(
+                self.wallpapers.id,
+                vec![Item {
+                    path: self.photo.clone(),
+                    kind: MediaKind::Photo,
+                    title: "Salar de Uyuni".to_owned(),
+                }],
+            );
+            s.gallery
+                .set_status(self.wallpapers.id, Status::Ready { photos: 128, videos: 0 });
+            s.gallery.set_status(self.bing.id, Status::Ready { photos: 8, videos: 0 });
+            s.gallery.set_status(self.trips.id, Status::Ready { photos: 342, videos: 0 });
+            s.gallery.set_status(
+                self.unsplash.id,
+                Status::Failed("Couldn't reach Unsplash: the key was refused".to_owned()),
+            );
+            if let Some(settings) = s.settings.as_mut() {
+                settings.reception.shuffle = false;
+                settings.reception.sources = vec![
+                    self.wallpapers.clone(),
+                    self.bing.clone(),
+                    self.trips.clone(),
+                    self.unsplash.clone(),
+                ];
+            }
+        })
+    }
+}
+
+/// The reception screen and its settings: gallery, clock, PIN, confirm,
+/// Settings › Receiver with sources and the source dialog.
+fn reception_snapshots() {
+    use crate::window::settings::receiver::source_dialog::{Editing, SourceDialog};
+
+    let sources = Sources::new();
+    let screen = || freya::prelude::App::render(&crate::receiver::screen::ReceiverScreen);
+    let tv = (1200., 720.);
+    let settle = Duration::from_millis(2500);
+    let clock = |amoled: bool| {
+        move |s: &mut AppState| {
+            if let Some(settings) = s.settings.as_mut() {
+                settings.reception.waiting = crate::config::Waiting::Clock;
+                settings.receiver.amoled = amoled;
+            }
+        }
+    };
+
+    snap_settled("reception-gallery", tv, sources.apply(full_state()), screen, settle);
+    snap_settled(
+        "reception-gallery-1080p",
+        (1920., 1080.),
+        sources.apply(full_state()),
+        screen,
+        settle,
+    );
+    snap_app("reception-clock", tv, with(sources.apply(full_state()), clock(false)), screen);
+    snap_app(
+        "reception-clock-true-black",
+        tv,
+        with(sources.apply(full_state()), clock(true)),
+        screen,
+    );
+    snap_settled(
+        "reception-pin",
+        tv,
+        with(sources.apply(full_state()), |s| {
+            s.receiver.pin = Some(crate::state::PinRequest {
+                receiver_id: Uuid::new_v4(),
+                pin: "7482".to_owned(),
+                sender: Some("Sergio's iPhone".to_owned()),
+            });
+        }),
+        screen,
+        settle,
+    );
+    snap_settled(
+        "reception-incoming",
+        tv,
+        with(sources.apply(full_state()), |s| {
+            s.receiver.incoming.push(crate::state::IncomingRequest {
+                receiver_id: Uuid::new_v4(),
+                sender: "Sergio's Mac".to_owned(),
+                protocol: "airplay",
+                addr: "10.0.0.20".to_owned(),
+                confirm_within: Duration::from_secs(15),
+            });
+        }),
+        screen,
+        settle,
+    );
+
+    let settings_page = |s: &mut AppState| {
+        s.page = Page::Settings;
+        s.settings_tab = SettingsTab::Receiver;
+    };
+    // Tall enough for every section unscrolled.
+    snap_settled(
+        "settings-receiver-reception",
+        (WIDTH, 1900.),
+        with(sources.apply(full_state()), settings_page),
+        || crate::window::MainWindow,
+        Duration::from_millis(800),
+    );
+    for (name, source) in [
+        ("folder", sources.wallpapers.clone()),
+        ("online", sources.unsplash.clone()),
+    ] {
+        snap_settled(
+            &format!("settings-receiver-edit-{name}"),
+            (WIDTH, HEIGHT),
+            with(sources.apply(full_state()), settings_page),
+            move || {
+                let open = use_state(|| None::<Editing>);
+                rect()
+                    .expanded()
+                    .child(crate::window::MainWindow)
+                    .child(SourceDialog {
+                        editing: Editing {
+                            source: source.clone(),
+                            is_new: false,
+                        },
+                        open,
+                    })
+            },
+            Duration::from_millis(800),
+        );
+    }
 }
