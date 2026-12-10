@@ -17,7 +17,9 @@ pub struct TextField {
     monospace: bool,
     leading: Option<Cow<'static, str>>,
     on_submit: Option<EventHandler<String>>,
+    on_validate: Option<EventHandler<InputValidator>>,
     auto_focus: bool,
+    password: bool,
 }
 
 impl TextField {
@@ -30,7 +32,9 @@ impl TextField {
             monospace: false,
             leading: None,
             on_submit: None,
+            on_validate: None,
             auto_focus: false,
+            password: false,
         }
     }
 
@@ -60,6 +64,20 @@ impl TextField {
         self
     }
 
+    /// Accept or refuse each edit (`v.set_valid(..)`), e.g. digits only.
+    #[must_use]
+    pub fn on_validate(mut self, handler: impl FnMut(InputValidator) + 'static) -> Self {
+        self.on_validate = Some(EventHandler::new(handler));
+        self
+    }
+
+    /// Hide what is typed.
+    #[must_use]
+    pub fn password(mut self) -> Self {
+        self.password = true;
+        self
+    }
+
     #[must_use]
     pub fn auto_focus(mut self) -> Self {
         self.auto_focus = true;
@@ -84,6 +102,8 @@ impl Component for TextField {
             .width(Size::fill())
             .auto_focus(self.auto_focus)
             .theme_colors(colors)
+            .maybe(self.password, |input| input.mode(InputMode::new_password()))
+            .map(self.on_validate.clone(), Input::on_validate)
             .map(self.on_submit.clone(), Input::on_submit);
         rect()
             .width(self.width.clone())

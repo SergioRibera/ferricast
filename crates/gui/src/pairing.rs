@@ -2,7 +2,8 @@
 //! displays a one-time PIN on the TV, or wants its access password).
 //!
 //! Opens in its own top-level window, like the source picker, so it
-//! also appears when the main window is hidden (`--background`).
+//! also appears when the main window is hidden (`--background`), drawn
+//! as an overlay card on the theme's surface.
 //! Closing the window or pressing Esc counts as cancelling; Enter in
 //! the field answers once the input is complete. The device name sits
 //! on its own line, cut with an ellipsis when long, so the prompt under
@@ -16,6 +17,19 @@ use ferricast::PairingResponse;
 use freya::prelude::*;
 use freya::winit::window::WindowLevel;
 use tokio::sync::oneshot;
+
+use crate::services::Services;
+use crate::theme::size;
+use crate::ui::{Button, ButtonKind, TextField, mono, paragraph_text, text, use_palette};
+
+/// The prompt card's window size.
+const CARD: (f32, f32) = (420., 240.);
+/// The PIN card's window size.
+const PIN_CARD: (f32, f32) = (400., 180.);
+/// Card padding at the sides.
+const PAD: f32 = 24.;
+/// The shown PIN's size, as large as the receiver screen's code.
+const PIN_SIZE: f32 = 56.;
 
 /// The manager's one-shot answer slot from `ManagerEvent::PairingRequired`.
 pub type PairingResponder = Arc<tokio::sync::Mutex<Option<oneshot::Sender<PairingResponse>>>>;
@@ -105,11 +119,10 @@ pub fn open_pairing_dialog(
             secret,
             done: Rc::new(RefCell::new(Some(tx))),
         };
-        let config = WindowConfig::new_app(app)
-            .with_size(420., 260.)
-            .with_min_size(340., 240.)
-            .with_resizable(true)
-            .with_background((20, 20, 28))
+        let config = crate::services::app_window(WindowConfig::new_app(app))
+            .with_size(f64::from(CARD.0), f64::from(CARD.1))
+            .with_resizable(false)
+            .with_background(Color::from(Services::get().palette().bg_surface))
             .with_app_id("rs.sergioribera.ferricast.Pairing")
             .with_window_attributes(move |attrs, _| {
                 attrs
@@ -130,10 +143,10 @@ pub fn open_pairing_dialog(
 /// Show `pin`, the code a sender asks its user to type, in its
 /// own always-on-top window. The caller closes it.
 pub async fn open_pin_window(platform: &Platform, pin: String) -> freya::winit::window::WindowId {
-    let config = WindowConfig::new_app(PinDisplay { pin })
-        .with_size(360., 220.)
+    let config = crate::services::app_window(WindowConfig::new_app(PinDisplay { pin }))
+        .with_size(f64::from(PIN_CARD.0), f64::from(PIN_CARD.1))
         .with_resizable(false)
-        .with_background((20, 20, 28))
+        .with_background(Color::from(Services::get().palette().bg_surface))
         .with_app_id("rs.sergioribera.ferricast.Pin")
         .with_window_attributes(|attrs, _| {
             attrs
@@ -149,23 +162,19 @@ struct PinDisplay {
 
 impl App for PinDisplay {
     fn render(&self) -> impl IntoElement {
+        let p = use_palette();
         rect()
             .expanded()
-            .center()
+            .background(Color::from(p.bg_surface))
+            .padding(Gaps::new(20., PAD, 0., PAD))
             .vertical()
-            .spacing(12.)
+            .child(text("Enter this PIN on your device", size::H2, p.fg_default))
             .child(
-                label()
-                    .text("Enter this PIN on your device")
-                    .font_size(15.)
-                    .color((210, 210, 225)),
+                text("The sender asked to pair with this receiver.", size::BODY, p.fg_muted)
+                    .margin(Gaps::new(6., 0., 0., 0.)),
             )
             .child(
-                label()
-                    .text(self.pin.clone())
-                    .font_size(56.)
-                    .font_weight(FontWeight::BOLD)
-                    .color((240, 240, 250)),
+                mono(self.pin.clone(), PIN_SIZE, p.accent).margin(Gaps::new(16., 0., 0., 0.)),
             )
     }
 }
@@ -191,9 +200,9 @@ impl PairingDialog {
 
 impl App for PairingDialog {
     fn render(&self) -> impl IntoElement {
-        let text = use_state(String::new);
+        let text_value = use_state(String::new);
         let secret = self.secret;
-        let ready = secret.is_complete(&text.read());
+        let ready = secret.is_complete(&text_value.read());
 
         let on_submit = {
             let done = self.done.clone();
@@ -205,11 +214,11 @@ impl App for PairingDialog {
         };
         let on_pair = {
             let done = self.done.clone();
-            move |_| Self::reply(&done, secret.response(text.read().clone()))
+            move |()| Self::reply(&done, secret.response(text_value.read().clone()))
         };
         let on_cancel = {
             let done = self.done.clone();
-            move |_| Self::reply(&done, PairingResponse::Cancelled)
+            move |()| Self::reply(&done, PairingResponse::Cancelled)
         };
         let on_global_key_down = {
             let done = self.done.clone();
@@ -219,61 +228,51 @@ impl App for PairingDialog {
                 }
             }
         };
-        let (placeholder, mode, width) = match secret {
-            Secret::Pin { .. } => ("PIN", InputMode::Shown, 160.),
-            Secret::Password { .. } => ("Password", InputMode::new_password(), 240.),
+        let p = use_palette();
+        let (placeholder, width) = match secret {
+            Secret::Pin { .. } => ("PIN", 160.),
+            Secret::Password { .. } => ("Password", CARD.0 - 2. * PAD),
+        };
+        let field = TextField::new(text_value, placeholder)
+            .size(Size::px(width), 40.)
+            .auto_focus()
+            .on_validate(move |v: InputValidator| {
+                let valid = secret.accepts_partial(&v.text());
+                v.set_valid(valid);
+            })
+            .on_submit(on_submit);
+        let field = match secret {
+            Secret::Pin { .. } => field.monospace(),
+            Secret::Password { .. } => field.password(),
         };
 
         rect()
             .expanded()
-            .center()
-            .padding(20.)
+            .background(Color::from(p.bg_surface))
+            .padding(Gaps::new(20., PAD, 0., PAD))
             .vertical()
-            .spacing(14.)
             .on_global_key_down(on_global_key_down)
+            .child(text(self.device_name.clone(), size::H2, p.fg_default).width(Size::fill()))
             .child(
-                label()
-                    .text(self.device_name.clone())
-                    .width(Size::fill())
-                    .max_lines(1)
-                    .text_overflow(TextOverflow::Ellipsis)
-                    .text_align(TextAlign::Center)
-                    .font_size(16.)
-                    .font_weight(FontWeight::BOLD)
-                    .color((240, 240, 250)),
+                paragraph_text(secret.prompt(), size::BODY, p.fg_muted)
+                    .margin(Gaps::new(8., 0., 16., 0.)),
             )
-            .child(
-                label()
-                    .text(secret.prompt())
-                    .width(Size::fill())
-                    .text_align(TextAlign::Center)
-                    .font_size(14.)
-                    .color((210, 210, 225)),
-            )
-            .child(
-                Input::new(text)
-                    .placeholder(placeholder)
-                    .mode(mode)
-                    .auto_focus(true)
-                    .width(Size::px(width))
-                    .on_validate(move |v: InputValidator| {
-                        let valid = secret.accepts_partial(&v.text());
-                        v.set_valid(valid);
-                    })
-                    .on_submit(on_submit),
-            )
+            .child(field)
             .child(
                 rect()
+                    .margin(Gaps::new(24., 0., 0., 0.))
                     .horizontal()
-                    .spacing(10.)
-                    .child(Button::new().on_press(on_cancel).child("Cancel"))
+                    .spacing(12.)
                     .child(
-                        Button::new()
-                            .filled()
-                            .enabled(ready)
-                            .on_press(on_pair)
-                            .child("Pair"),
-                    ),
+                        Button::new("Pair")
+                            .kind(if ready {
+                                ButtonKind::Primary
+                            } else {
+                                ButtonKind::Disabled
+                            })
+                            .on_press(on_pair),
+                    )
+                    .child(Button::new("Cancel").on_press(on_cancel)),
             )
     }
 }
