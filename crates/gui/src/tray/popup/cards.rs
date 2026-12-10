@@ -134,7 +134,6 @@ fn pill_label(protocol: &str) -> &'static str {
         "airplay" => "AirPlay",
         "chromecast" => "Cast",
         "miracast" => "Mira",
-        "ferricast" => "ferricast",
         _ => "Other",
     }
 }
@@ -239,7 +238,6 @@ impl Component for Negotiating {
 
 fn codecs(protocol: &str) -> (&'static str, &'static str) {
     match protocol {
-        "ferricast" => ("H.264", "Opus"),
         "miracast" => ("H.264", "LPCM"),
         _ => ("H.264", "AAC-LC"),
     }
