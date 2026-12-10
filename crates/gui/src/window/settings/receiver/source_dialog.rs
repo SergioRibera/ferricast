@@ -193,11 +193,15 @@ async fn count(path: PathBuf, subfolders: bool) -> Result<(usize, usize), String
 /// What the dialog says under the key field.
 fn key_hint(provider: Provider) -> String {
     match provider {
-        Provider::Unsplash => format!("{KEPT_HINT} Get one at unsplash.com/developers."),
-        Provider::Pexels => format!("{KEPT_HINT} Get one at pexels.com/api."),
-        Provider::Immich => {
-            format!("{KEPT_HINT} Create one in Immich under Account settings › API keys.")
+        Provider::Unsplash => format!(
+            "One key for all your Unsplash sources. {KEPT_HINT} Get one at unsplash.com/developers."
+        ),
+        Provider::Pexels => {
+            format!("One key for all your Pexels sources. {KEPT_HINT} Get one at pexels.com/api.")
         }
+        Provider::Immich => format!(
+            "One key per server. {KEPT_HINT} Create one in Immich under Account settings › API keys."
+        ),
         Provider::Bing
         | Provider::Nasa
         | Provider::Wikimedia
@@ -266,10 +270,10 @@ impl Component for SourceDialog {
         let mut error = use_state(|| None::<&'static str>);
         let mut open = self.open;
 
+        // The key belongs to the provider or server, which change as the
+        // user fills the dialog: look it up for whatever is typed now.
+        let mut checked = use_state(|| None::<Option<String>>);
         use_hook(move || {
-            spawn(async move {
-                has_key.set(Some(Keys::get().load(id).await.is_some()));
-            });
             if let Some(start) = path.read().clone() {
                 let deep = *subfolders.read();
                 spawn(async move { found.set(Some(count(start, deep).await)) });
@@ -293,6 +297,26 @@ impl Component for SourceDialog {
             search: search.read().clone(),
         };
         let enabled = source.enabled;
+        let scope = fields()
+            .build(id, enabled)
+            .ok()
+            .and_then(|built| crate::gallery::keys::scope(&built.kind));
+        if checked.read().as_ref() != Some(&scope) {
+            checked.set(Some(scope.clone()));
+            has_key.set(None);
+            if let Some(scope) = scope.clone() {
+                let source = source.clone();
+                spawn(async move {
+                    let found = match Keys::get().load(&scope).await {
+                        Some(_) => true,
+                        // A key saved before keys were shared moves on read.
+                        None => Keys::get().load_for(&source).await.is_some()
+                            && crate::gallery::keys::scope(&source.kind).as_ref() == Some(&scope),
+                    };
+                    has_key.set(Some(found));
+                });
+            }
+        }
         let save = move |()| {
             let built = match fields().build(id, enabled) {
                 Ok(source) => source,
@@ -306,10 +330,11 @@ impl Component for SourceDialog {
                 .kind
                 .provider()
                 .is_some_and(|p| p.key() != KeyNeed::None);
+            let scope = crate::gallery::keys::scope(&built.kind);
             super::save_source(built);
-            if takes_key && !typed.is_empty() {
+            if let Some(scope) = scope.filter(|_| takes_key && !typed.is_empty()) {
                 spawn(async move {
-                    if Keys::get().save(id, &typed).await == Kept::Session {
+                    if Keys::get().save(&scope, &typed).await == Kept::Session {
                         super::key_not_remembered();
                     }
                     crate::gallery::refresh(id);

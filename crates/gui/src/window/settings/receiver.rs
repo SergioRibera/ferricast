@@ -164,10 +164,22 @@ fn save_source(source: crate::gallery::Source) {
     });
 }
 
-/// Remove gallery source `id` and forget its key.
+/// Remove gallery source `id`, and its key when no other source uses it.
 fn remove_source(id: uuid::Uuid) {
-    update_reception(|r| r.sources.retain(|s| s.id != id));
-    spawn(async move { crate::gallery::keys::Keys::get().delete(id).await });
+    let mut removed = None;
+    let mut remaining = Vec::new();
+    update_reception(|r| {
+        removed = r.sources.iter().find(|s| s.id == id).cloned();
+        r.sources.retain(|s| s.id != id);
+        remaining.clone_from(&r.sources);
+    });
+    if let Some(removed) = removed {
+        spawn(async move {
+            crate::gallery::keys::Keys::get()
+                .release(&removed, &remaining)
+                .await;
+        });
+    }
 }
 
 /// Tell the user a key lasts only this session: there is no keyring.
