@@ -7,6 +7,7 @@ pub mod session;
 mod wire;
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub use castv2::{
@@ -227,22 +228,42 @@ pub struct ChromecastHandler {
 }
 
 /// Set to `off` (or `0`, `false`, `no`) to send every session over HLS,
-/// even to receivers that support Cast Streaming.
+/// even to receivers that support Cast Streaming. When set, it wins over
+/// [`set_cast_streaming`].
 pub const CAST_STREAMING_VAR: &str = "FERRICAST_CAST_STREAMING";
+
+/// The process-wide Cast Streaming switch, on until [`set_cast_streaming`].
+static CAST_STREAMING: AtomicBool = AtomicBool::new(true);
+
+/// Turns Cast Streaming on or off for the sessions created from now on;
+/// running ones keep their transport. [`CAST_STREAMING_VAR`], when set,
+/// still decides.
+pub fn set_cast_streaming(enabled: bool) {
+    CAST_STREAMING.store(enabled, Ordering::Relaxed);
+}
 
 impl ChromecastHandler {
     /// Cast Streaming sends Opus audio, so it is only offered when the
     /// Opus encoder is compiled in.
     const CAST_STREAMING_AVAILABLE: bool = cfg!(feature = "opus");
 
-    /// Whether the user left Cast Streaming on (see [`CAST_STREAMING_VAR`]).
+    /// Whether the user left Cast Streaming on: [`CAST_STREAMING_VAR`]
+    /// when it is set, else [`set_cast_streaming`].
     fn cast_streaming_enabled() -> bool {
-        std::env::var(CAST_STREAMING_VAR).map_or(true, |value| {
-            !matches!(
-                value.trim().to_ascii_lowercase().as_str(),
+        Self::cast_streaming_choice(
+            std::env::var(CAST_STREAMING_VAR).ok().as_deref(),
+            CAST_STREAMING.load(Ordering::Relaxed),
+        )
+    }
+
+    fn cast_streaming_choice(variable: Option<&str>, setting: bool) -> bool {
+        match variable.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(value) => !matches!(
+                value.to_ascii_lowercase().as_str(),
                 "off" | "0" | "false" | "no"
-            )
-        })
+            ),
+            None => setting,
+        }
     }
 }
 
@@ -332,6 +353,16 @@ mod tests {
             let mirror = handler.create_session_for_device(&device(true)).unwrap();
             assert_eq!(mirror.preferred_audio_codec(), AudioCodec::Opus);
         }
+    }
+
+    #[test]
+    fn the_variable_wins_over_the_setting() {
+        let choice = ChromecastHandler::cast_streaming_choice;
+        assert!(choice(None, true));
+        assert!(!choice(None, false));
+        assert!(!choice(Some(" Off "), true));
+        assert!(choice(Some("on"), false));
+        assert!(!choice(Some(""), false));
     }
 
     #[test]
