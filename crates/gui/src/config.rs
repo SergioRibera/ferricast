@@ -22,6 +22,10 @@ use istmo_data_store::{DataStoreClient, DataStoreConfig};
 
 use crate::theme::ThemeMode;
 
+mod reception;
+
+pub use reception::{DateFormat, Interval, Reception, TimeFormat, Waiting};
+
 /// Namespace the settings live under in the data-store.
 pub const NAMESPACE: &str = "ferricast.settings";
 
@@ -279,6 +283,7 @@ pub struct Settings {
     pub gpu: Gpu,
     pub updates: Updates,
     pub diagnostics: Diagnostics,
+    pub reception: Reception,
 }
 
 // --- Store ----------------------------------------------------------------
@@ -333,6 +338,7 @@ impl SettingsStore {
             gpu: self.load_gpu(&defaults.gpu).await,
             updates: self.load_updates(&defaults.updates).await,
             diagnostics: self.load_diagnostics(&defaults.diagnostics).await,
+            reception: self.load_reception().await,
         }
     }
 
@@ -347,6 +353,7 @@ impl SettingsStore {
         self.save_gpu(&settings.gpu).await;
         self.save_updates(&settings.updates).await;
         self.save_diagnostics(&settings.diagnostics).await;
+        self.save_reception(&settings.reception).await;
     }
 
     // --- per-group load helpers ------------------------------------------
