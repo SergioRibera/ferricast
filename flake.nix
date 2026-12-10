@@ -157,23 +157,25 @@
 
         # `bundle-<format>` per format plus `bundles`, all of them in one
         # linkFarm (<format>/<artifact>) for the release to stage.
+        # `packages` replaces the bundle of the formats it names.
         mkBundles =
           {
             drv,
             formats,
             target ? null,
+            packages ? { },
           }:
           let
             built = lib.genAttrs formats (
               format:
-              bundler.bundle {
+              packages.${format} or (bundler.bundle {
                 inherit
                   drv
                   format
                   info
                   target
                   ;
-              }
+              })
             );
           in
           lib.mapAttrs' (format: value: lib.nameValuePair "bundle-${attrOf format}" value) built
@@ -189,7 +191,22 @@
         nativeBundles = lib.optionalAttrs buildable (mkBundles {
           drv = ferricast.bundled;
           inherit (nativeTarget) formats;
+          packages = linuxPackages;
         });
+
+        # .deb and .rpm with the Miracast capabilities and the firewall
+        # definitions (nix/linux-packages.nix), in place of the bundler's.
+        linuxPackages = lib.optionalAttrs (buildable && pkgs.stdenv.hostPlatform.isLinux) (
+          import ./nix/linux-packages.nix {
+            inherit
+              pkgs
+              lib
+              bundler
+              info
+              ;
+            drv = ferricast.bundled;
+          }
+        );
 
         # Windows: cross-built from Linux with LLVM against the MSVC SDK
         # (nix/windows.nix), then packaged by nix-bundle-app like any other
@@ -283,6 +300,7 @@
               inherit (ferricast) cargoArtifacts;
             }
             // nativeBundles
+            // lib.mapAttrs' (format: lib.nameValuePair "${pname}-${format}") linuxPackages
           )
           // lib.optionalAttrs (system == "x86_64-linux") (
             windowsBundles

@@ -1,5 +1,6 @@
 # The ports with a fixed number that ferricast listens on, for whatever
-# opens a firewall: the installers' rules and the NixOS module.
+# opens a firewall: the installers' rules, the NixOS module and the
+# firewalld / ufw definitions the .deb and .rpm ship.
 {
   tcp = [
     # AirPlay receiver: control and mirroring.
@@ -17,4 +18,11 @@
     6001
     7011
   ];
+  # The range the servers started per stream (HLS, Cast Streaming, the
+  # AirPlay and Miracast streams) are pinned to (FERRICAST_PORT_MIN and
+  # FERRICAST_PORT_MAX), so a firewall rule can name them.
+  streams = {
+    from = 7300;
+    to = 7331;
+  };
 }
