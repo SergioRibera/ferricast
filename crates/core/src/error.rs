@@ -70,6 +70,11 @@ pub enum FerricastError {
     #[error("{}", if *rejected { "the receiver rejected the password" } else { "the receiver requires a password" })]
     CredentialRequired { rejected: bool },
 
+    /// The protocol is registered but turned off
+    /// (`StreamManager::set_protocol_enabled`).
+    #[error("{0} is turned off")]
+    ProtocolDisabled(&'static str),
+
     #[error("Session already active for device {0}")]
     SessionAlreadyActive(String),
 

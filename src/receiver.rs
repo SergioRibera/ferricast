@@ -187,11 +187,57 @@ struct RegisteredReceiver {
     advertise_info: AdvertiseInfo,
 }
 
+impl RegisteredReceiver {
+    fn new<P>(protocol: P) -> Self
+    where
+        P: ReceiverProtocol + 'static,
+    {
+        let p = Arc::new(protocol);
+        let advertise_info = p.advertise_info();
+        let (p_adv, p_ctrl, p_pull) = (p.clone(), p.clone(), p);
+        Self {
+            protocol: P::PROTOCOL,
+            create_advertiser: Box::new(move || {
+                Box::new(p_adv.create_advertiser()) as Box<dyn ErasedAdvertiser>
+            }),
+            create_control: Arc::new(move || {
+                let c = p_ctrl.create_control()?;
+                Ok(Box::new(c) as Box<dyn ErasedControlSession>)
+            }),
+            create_puller: Arc::new(move || {
+                let p = p_pull.create_puller()?;
+                Ok(Box::new(p) as Box<dyn ErasedPuller>)
+            }),
+            advertise_info,
+        }
+    }
+}
+
 struct ActiveReceiver {
     protocol: &'static str,
     cancel_tx: mpsc::Sender<()>,
     task: JoinHandle<()>,
     advertiser: Box<dyn ErasedAdvertiser>,
+}
+
+impl ActiveReceiver {
+    /// Withdraw the advertisement and stop the supervisor, which winds
+    /// its sessions down; aborts it after [`SUPERVISOR_STOP_TIMEOUT`].
+    async fn stop(mut self) {
+        let _ = self.cancel_tx.send(()).await;
+        let _ = self.advertiser.stop().await;
+        match tokio::time::timeout(SUPERVISOR_STOP_TIMEOUT, &mut self.task).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!(?e, "receiver task panicked"),
+            Err(_) => {
+                tracing::warn!(
+                    protocol = self.protocol,
+                    "receiver task did not stop in time; aborting"
+                );
+                self.task.abort();
+            }
+        }
+    }
 }
 
 /// How long `stop_receivers` waits for a supervisor (and the
@@ -262,24 +308,52 @@ impl ReceiverHost {
     where
         P: ReceiverProtocol + 'static,
     {
-        let p = Arc::new(protocol);
-        let info = p.advertise_info();
-        let (p_adv, p_ctrl, p_pull) = (p.clone(), p.clone(), p);
-        self.receivers.push(RegisteredReceiver {
-            protocol: P::PROTOCOL,
-            create_advertiser: Box::new(move || {
-                Box::new(p_adv.create_advertiser()) as Box<dyn ErasedAdvertiser>
-            }),
-            create_control: Arc::new(move || {
-                let c = p_ctrl.create_control()?;
-                Ok(Box::new(c) as Box<dyn ErasedControlSession>)
-            }),
-            create_puller: Arc::new(move || {
-                let p = p_pull.create_puller()?;
-                Ok(Box::new(p) as Box<dyn ErasedPuller>)
-            }),
-            advertise_info: info,
-        });
+        self.receivers.push(RegisteredReceiver::new(protocol));
+    }
+
+    /// Put `protocol` in place of the registered receiver of the same
+    /// [`ReceiverProtocol::PROTOCOL`], or register it when there is none.
+    /// While receivers run, only that protocol's advertiser and accept
+    /// supervisor are stopped (ending its sessions) and the new instance
+    /// is started the way [`Self::start_receivers`] starts one.
+    pub(crate) async fn replace_receiver<P>(
+        &mut self,
+        protocol: P,
+        event_tx: &mpsc::Sender<ManagerEvent>,
+    ) where
+        P: ReceiverProtocol + 'static,
+    {
+        let replacement = RegisteredReceiver::new(protocol);
+        let name = replacement.protocol;
+        self.stop_protocol(name).await;
+        match self.receivers.iter_mut().find(|r| r.protocol == name) {
+            Some(slot) => *slot = replacement,
+            None => self.receivers.push(replacement),
+        }
+        if !self.receivers_running {
+            return;
+        }
+        // Running receivers imply a sink factory: starting them needs one.
+        let (Some(sink_factory), Some(proto)) = (
+            self.sink_factory.as_ref(),
+            self.receivers.iter().find(|r| r.protocol == name),
+        ) else {
+            return;
+        };
+        self.start_one(proto, sink_factory, event_tx).await;
+    }
+
+    /// Stop the receiver registered for `protocol` and forget it.
+    /// Returns whether one was registered.
+    pub(crate) async fn remove_receiver(&mut self, protocol: &str) -> bool {
+        self.stop_protocol(protocol).await;
+        let registered = self.receivers.len();
+        self.receivers.retain(|r| r.protocol != protocol);
+        self.receivers.len() != registered
+    }
+
+    pub(crate) fn receivers_running(&self) -> bool {
+        self.receivers_running
     }
 
     /// Register a video decoder. Pipeline picks one per session by
@@ -363,88 +437,104 @@ impl ReceiverHost {
         })?;
 
         for proto in &self.receivers {
-            let receiver_id = Uuid::new_v4();
-            let protocol = proto.protocol;
-
-            // Bind before advertising, so a taken port never ends up
-            // advertised with nothing behind it.
-            let first_control = match (proto.create_control)() {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::error!(protocol, %e, "receiver control could not start; not advertising");
-                    let _ = event_tx
-                        .send(ManagerEvent::ReceiverError {
-                            receiver_id,
-                            message: e.to_string(),
-                        })
-                        .await;
-                    continue;
-                }
-            };
-
-            let mut advertiser = (proto.create_advertiser)();
-            if let Err(e) = advertiser.start(proto.advertise_info.clone()).await {
-                tracing::warn!(protocol, %e, "receiver advertiser failed to start; skipping");
-                continue;
-            }
-            tracing::info!(
-                protocol,
-                friendly_name = %proto.advertise_info.friendly_name,
-                port = proto.advertise_info.port,
-                "receiver advertised"
-            );
-
-            let ctx = Arc::new(PipelineCtx {
-                protocol,
-                create_puller: proto.create_puller.clone(),
-                video_decoders: self.video_decoders.clone(),
-                audio_decoders: self.audio_decoders.clone(),
-                sink_factory: sink_factory.clone(),
-                event_tx: event_tx.clone(),
-                playback: session::PlaybackOwner::default(),
-                sessions: self.sessions.clone(),
-                confirm: self.confirm.clone(),
-                gpu: self.gpu.clone(),
-            });
-            let (cancel_tx, cancel_rx) = mpsc::channel::<()>(1);
-            let supervisor = Supervisor {
-                ctx,
-                create_control: proto.create_control.clone(),
-                cancel_rx,
-            };
-            let task = tokio::spawn(supervisor.run(first_control));
-
-            self.active_receivers.lock().await.insert(
-                receiver_id,
-                ActiveReceiver {
-                    protocol,
-                    cancel_tx,
-                    task,
-                    advertiser,
-                },
-            );
+            self.start_one(proto, &sink_factory, event_tx).await;
         }
 
         self.receivers_running = true;
         Ok(())
     }
 
+    /// Bind, advertise and start the accept supervisor of `proto`. A
+    /// control port that cannot be bound is reported with
+    /// [`ManagerEvent::ReceiverError`] and not advertised.
+    async fn start_one(
+        &self,
+        proto: &RegisteredReceiver,
+        sink_factory: &SinkFactory,
+        event_tx: &mpsc::Sender<ManagerEvent>,
+    ) {
+        let receiver_id = Uuid::new_v4();
+        let protocol = proto.protocol;
+
+        // Bind before advertising, so a taken port never ends up
+        // advertised with nothing behind it.
+        let first_control = match (proto.create_control)() {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::error!(protocol, %e, "receiver control could not start; not advertising");
+                let _ = event_tx
+                    .send(ManagerEvent::ReceiverError {
+                        receiver_id,
+                        message: e.to_string(),
+                    })
+                    .await;
+                return;
+            }
+        };
+
+        let mut advertiser = (proto.create_advertiser)();
+        if let Err(e) = advertiser.start(proto.advertise_info.clone()).await {
+            tracing::warn!(protocol, %e, "receiver advertiser failed to start; skipping");
+            return;
+        }
+        tracing::info!(
+            protocol,
+            friendly_name = %proto.advertise_info.friendly_name,
+            port = proto.advertise_info.port,
+            "receiver advertised"
+        );
+
+        let ctx = Arc::new(PipelineCtx {
+            protocol,
+            create_puller: proto.create_puller.clone(),
+            video_decoders: self.video_decoders.clone(),
+            audio_decoders: self.audio_decoders.clone(),
+            sink_factory: sink_factory.clone(),
+            event_tx: event_tx.clone(),
+            playback: session::PlaybackOwner::default(),
+            sessions: self.sessions.clone(),
+            confirm: self.confirm.clone(),
+            gpu: self.gpu.clone(),
+        });
+        let (cancel_tx, cancel_rx) = mpsc::channel::<()>(1);
+        let supervisor = Supervisor {
+            ctx,
+            create_control: proto.create_control.clone(),
+            cancel_rx,
+        };
+        let task = tokio::spawn(supervisor.run(first_control));
+
+        self.active_receivers.lock().await.insert(
+            receiver_id,
+            ActiveReceiver {
+                protocol,
+                cancel_tx,
+                task,
+                advertiser,
+            },
+        );
+    }
+
+    /// Stop the advertiser and accept supervisor of `protocol`, if running.
+    async fn stop_protocol(&self, protocol: &str) {
+        let stopping: Vec<ActiveReceiver> = {
+            let mut active = self.active_receivers.lock().await;
+            let ids: Vec<Uuid> = active
+                .iter()
+                .filter(|(_, r)| r.protocol == protocol)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.iter().filter_map(|id| active.remove(id)).collect()
+        };
+        for receiver in stopping {
+            receiver.stop().await;
+        }
+    }
+
     pub(crate) async fn stop_receivers(&mut self) -> Result<()> {
         let active = std::mem::take(&mut *self.active_receivers.lock().await);
-        for (_, mut r) in active {
-            let _ = r.cancel_tx.send(()).await;
-            let _ = r.advertiser.stop().await;
-            match tokio::time::timeout(SUPERVISOR_STOP_TIMEOUT, &mut r.task).await {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => tracing::warn!(?e, "receiver task panicked"),
-                Err(_) => {
-                    tracing::warn!(
-                        protocol = r.protocol,
-                        "receiver task did not stop in time; aborting"
-                    );
-                    r.task.abort();
-                }
-            }
+        for (_, receiver) in active {
+            receiver.stop().await;
         }
         self.receivers_running = false;
         Ok(())

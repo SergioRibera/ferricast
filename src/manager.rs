@@ -164,11 +164,45 @@ impl Drop for Reservation {
 
 #[derive(Default)]
 struct DiscoveryState {
-    handles: Vec<Box<dyn ErasedDiscovery>>,
-    running: bool,
+    /// Running discoveries, by protocol.
+    handles: Vec<(&'static str, Box<dyn ErasedDiscovery>)>,
+    /// Where the discoveries report while discovery runs; a protocol
+    /// turned on meanwhile starts reporting to it too.
+    events: Option<mpsc::Sender<DiscoveryEvent>>,
     /// Devices added with [`StreamManager::add_device`]; discovery
     /// stopping does not lose them.
     added: HashSet<Uuid>,
+    /// Added devices of a protocol that is turned off, given back when
+    /// it is turned on again.
+    parked: HashMap<Uuid, Device>,
+}
+
+/// The sender protocols turned off with
+/// [`StreamManager::set_protocol_enabled`]. Shared with the discovery
+/// task, which drops what a turned-off protocol still reports.
+#[derive(Clone, Default)]
+struct ProtocolSwitches(Arc<std::sync::RwLock<HashSet<&'static str>>>);
+
+impl ProtocolSwitches {
+    fn is_off(&self, protocol: &str) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(protocol)
+    }
+
+    /// Returns whether the switch changed.
+    fn set(&self, protocol: &'static str, enabled: bool) -> bool {
+        let mut off = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if enabled {
+            off.remove(protocol)
+        } else {
+            off.insert(protocol)
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -298,6 +332,7 @@ pub enum ManagerEvent {
 
 pub struct StreamManager {
     protocols: Vec<RegisteredProtocol>,
+    switches: ProtocolSwitches,
     devices: Arc<RwLock<HashMap<Uuid, Device>>>,
     streams: Arc<std::sync::Mutex<StreamRegistry>>,
     discovery: Mutex<DiscoveryState>,
@@ -309,8 +344,9 @@ pub struct StreamManager {
 
     /// Port range applied to every new stream session. `None` = OS
     /// picks an ephemeral port (default). Set via
-    /// `StreamManagerBuilder::with_port_range` so firewall rules can
-    /// target a fixed range regardless of protocol.
+    /// `StreamManagerBuilder::with_port_range` or
+    /// [`StreamManager::set_port_range`] so firewall rules can target a
+    /// fixed range regardless of protocol.
     port_range: Option<(u16, u16)>,
 
     /// Which GPU the encoders of new streams run on (the decoders'
@@ -324,6 +360,7 @@ impl Default for StreamManager {
         let (event_tx, event_rx) = mpsc::channel(256);
         Self {
             protocols: Vec::new(),
+            switches: ProtocolSwitches::default(),
             devices: Arc::new(RwLock::new(HashMap::new())),
             streams: Arc::default(),
             discovery: Mutex::default(),
@@ -362,6 +399,141 @@ impl StreamManager {
 
     pub fn registered_protocols(&self) -> Vec<&'static str> {
         self.protocols.iter().map(|p| p.protocol).collect()
+    }
+
+    /// The registered sender protocols that are turned on.
+    #[must_use]
+    pub fn enabled_protocols(&self) -> Vec<&'static str> {
+        self.protocols
+            .iter()
+            .map(|p| p.protocol)
+            .filter(|protocol| !self.switches.is_off(protocol))
+            .collect()
+    }
+
+    /// Whether `protocol` is registered and turned on.
+    #[must_use]
+    pub fn is_protocol_enabled(&self, protocol: &str) -> bool {
+        self.protocols.iter().any(|p| p.protocol == protocol) && !self.switches.is_off(protocol)
+    }
+
+    /// Turn the registered sender protocol `protocol` on or off; every
+    /// protocol starts on. Turning one off stops its discovery, stops
+    /// the streams to its devices and forgets its devices, each
+    /// reported as [`ManagerEvent::DeviceLost`]; devices added with
+    /// [`Self::add_device`] are kept aside, and [`Self::start_stream`]
+    /// to one fails with [`FerricastError::ProtocolDisabled`]. Turning
+    /// it back on starts its discovery when discovery is running and
+    /// reports the kept devices with [`ManagerEvent::DeviceFound`].
+    /// Setting the state it already has does nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`FerricastError::Protocol`] when no handler for `protocol` is
+    /// registered.
+    pub async fn set_protocol_enabled(&self, protocol: &str, enabled: bool) -> Result<()> {
+        let proto = self
+            .protocols
+            .iter()
+            .find(|p| p.protocol == protocol)
+            .ok_or_else(|| FerricastError::Protocol(format!("No handler for {protocol}")))?;
+        let protocol = proto.protocol;
+        let mut state = self.discovery.lock().await;
+        if !self.switches.set(protocol, enabled) {
+            return Ok(());
+        }
+        if enabled {
+            tracing::info!(protocol, "protocol turned on");
+            if let Some(tx) = state.events.clone() {
+                self.start_protocol_discovery(&mut state, proto, tx).await;
+            }
+            let restored: Vec<Device> = state
+                .parked
+                .extract_if(|_, device| device.protocol == protocol)
+                .map(|(_, device)| device)
+                .collect();
+            drop(state);
+            let mut devices = self.devices.write().await;
+            for device in &restored {
+                devices.insert(device.id, device.clone());
+            }
+            drop(devices);
+            for device in restored {
+                let _ = self.event_tx.send(ManagerEvent::DeviceFound(device)).await;
+            }
+            return Ok(());
+        }
+
+        tracing::info!(protocol, "protocol turned off");
+        let (stopping, running): (Vec<_>, Vec<_>) = std::mem::take(&mut state.handles)
+            .into_iter()
+            .partition(|(p, _)| *p == protocol);
+        state.handles = running;
+        for (_, mut discovery) in stopping {
+            if let Err(e) = discovery.stop().await {
+                tracing::warn!(protocol, %e, "discovery stop failed");
+            }
+        }
+        // Under the device lock, after the switch: the discovery task
+        // checks the switch under the same lock, so nothing the stopped
+        // discovery still had in flight comes back.
+        let mut devices = self.devices.write().await;
+        let lost: Vec<Device> = devices
+            .extract_if(|_, device| device.protocol == protocol)
+            .map(|(_, device)| device)
+            .collect();
+        drop(devices);
+        for device in &lost {
+            if state.added.contains(&device.id) {
+                state.parked.insert(device.id, device.clone());
+            }
+        }
+        drop(state);
+        for device in &lost {
+            let _ = self
+                .event_tx
+                .send(ManagerEvent::DeviceLost(device.id))
+                .await;
+        }
+
+        let streaming: Vec<Uuid> = lock_registry(&self.streams)
+            .devices()
+            .into_iter()
+            .filter(|device| device.protocol == protocol)
+            .map(|device| device.id)
+            .collect();
+        for device_id in streaming {
+            let _ = self.stop_stream(device_id).await;
+        }
+        Ok(())
+    }
+
+    /// Start `proto`'s discovery reporting to `tx`; a failure is
+    /// reported as [`ManagerEvent::DiscoveryError`].
+    async fn start_protocol_discovery(
+        &self,
+        state: &mut DiscoveryState,
+        proto: &RegisteredProtocol,
+        tx: mpsc::Sender<DiscoveryEvent>,
+    ) {
+        let mut discovery = (proto.create_discovery)();
+        match discovery.start(tx).await {
+            Ok(()) => state.handles.push((proto.protocol, discovery)),
+            Err(e) => {
+                tracing::warn!(
+                    protocol = proto.protocol,
+                    %e,
+                    "Failed to start discovery, skipping"
+                );
+                let _ = self
+                    .event_tx
+                    .send(ManagerEvent::DiscoveryError {
+                        protocol: proto.protocol,
+                        message: e.to_string(),
+                    })
+                    .await;
+            }
+        }
     }
 
     /// Register a receiver-side protocol (advertiser + control +
@@ -421,7 +593,8 @@ impl StreamManager {
         self.receiver.registered_receivers()
     }
 
-    /// Start discovery on every registered protocol. Idempotent.
+    /// Start discovery on every registered protocol that is turned on.
+    /// Idempotent.
     ///
     /// # Errors
     ///
@@ -429,34 +602,21 @@ impl StreamManager {
     /// skipped and reported as [`ManagerEvent::DiscoveryError`].
     pub async fn start_discovery(&self) -> Result<()> {
         let mut state = self.discovery.lock().await;
-        if state.running {
+        if state.events.is_some() {
             return Ok(());
         }
 
         let (disc_tx, mut disc_rx) = mpsc::channel::<DiscoveryEvent>(256);
 
         for proto in &self.protocols {
-            let mut discovery = (proto.create_discovery)();
-            match discovery.start(disc_tx.clone()).await {
-                Ok(()) => state.handles.push(discovery),
-                Err(e) => {
-                    tracing::warn!(
-                        protocol = proto.protocol,
-                        %e,
-                        "Failed to start discovery, skipping"
-                    );
-                    let _ = self
-                        .event_tx
-                        .send(ManagerEvent::DiscoveryError {
-                            protocol: proto.protocol,
-                            message: e.to_string(),
-                        })
-                        .await;
-                }
+            if !self.switches.is_off(proto.protocol) {
+                self.start_protocol_discovery(&mut state, proto, disc_tx.clone())
+                    .await;
             }
         }
 
         let devices = self.devices.clone();
+        let switches = self.switches.clone();
         let event_tx = self.event_tx.clone();
 
         tokio::spawn(async move {
@@ -465,7 +625,13 @@ impl StreamManager {
                     DiscoveryEvent::DeviceFound(device) => {
                         // mDNS re-resolves a device on every announcement;
                         // only a new or changed device is news.
-                        let previous = devices.write().await.insert(device.id, device.clone());
+                        let previous = {
+                            let mut devices = devices.write().await;
+                            if switches.is_off(device.protocol) {
+                                continue;
+                            }
+                            devices.insert(device.id, device.clone())
+                        };
                         if previous.as_ref() == Some(&device) {
                             tracing::trace!(name = %device.name, "Device re-announced unchanged");
                             continue;
@@ -488,7 +654,7 @@ impl StreamManager {
             }
         });
 
-        state.running = true;
+        state.events = Some(disc_tx);
         Ok(())
     }
 
@@ -502,13 +668,13 @@ impl StreamManager {
     pub async fn stop_discovery(&self) -> Result<()> {
         let mut state = self.discovery.lock().await;
         let mut first_error = None;
-        for mut discovery in state.handles.drain(..) {
+        for (_, mut discovery) in state.handles.drain(..) {
             if let Err(e) = discovery.stop().await {
                 tracing::warn!(%e, "discovery stop failed");
                 first_error.get_or_insert(e);
             }
         }
-        state.running = false;
+        state.events = None;
         let added = state.added.clone();
         drop(state);
 
@@ -549,6 +715,40 @@ impl StreamManager {
         self.receiver.stop_receivers().await
     }
 
+    /// Whether [`Self::start_receivers`] ran and [`Self::stop_receivers`]
+    /// has not since.
+    #[must_use]
+    pub fn receivers_running(&self) -> bool {
+        self.receiver.receivers_running()
+    }
+
+    /// Put `protocol` in place of the registered receiver with the same
+    /// [`ReceiverProtocol::PROTOCOL`], or register it when there is none
+    /// (to change a receiver's name, port or options at run time). While
+    /// receivers run, only that protocol is restarted: its advertisement
+    /// is withdrawn, its sessions end and the new instance binds and
+    /// advertises, a failure being reported as
+    /// [`ManagerEvent::ReceiverError`]. Other protocols are untouched.
+    ///
+    /// The decoders the new instance needs must already be registered
+    /// (see [`StreamManagerBuilder::with_airplay_decoders`] and
+    /// [`StreamManagerBuilder::with_miracast_decoders`]).
+    pub async fn replace_receiver<P>(&mut self, protocol: P)
+    where
+        P: ReceiverProtocol + 'static,
+    {
+        self.receiver
+            .replace_receiver(protocol, &self.event_tx)
+            .await;
+    }
+
+    /// Stop the receiver registered for `protocol` (its advertisement
+    /// and sessions) and unregister it. Returns whether one was
+    /// registered.
+    pub async fn remove_receiver(&mut self, protocol: &str) -> bool {
+        self.receiver.remove_receiver(protocol).await
+    }
+
     /// Receiver sessions (accepted sender connections) currently
     /// running, across every receiver protocol.
     #[must_use]
@@ -585,6 +785,8 @@ impl StreamManager {
     /// address. It is reported as [`ManagerEvent::DeviceFound`] like a
     /// discovered one and stays until [`Self::remove_device`], also
     /// across [`Self::stop_discovery`]. Adding it again replaces it.
+    /// A device of a protocol that is turned off is kept aside and
+    /// reported once the protocol is turned on.
     ///
     /// # Errors
     ///
@@ -597,7 +799,13 @@ impl StreamManager {
                 device.protocol
             )));
         }
-        self.discovery.lock().await.added.insert(device.id);
+        let mut state = self.discovery.lock().await;
+        state.added.insert(device.id);
+        if self.switches.is_off(device.protocol) {
+            state.parked.insert(device.id, device);
+            return Ok(());
+        }
+        drop(state);
         let previous = self
             .devices
             .write()
@@ -613,7 +821,13 @@ impl StreamManager {
     /// Remove a device, reporting [`ManagerEvent::DeviceLost`]. Returns
     /// whether it was known.
     pub async fn remove_device(&self, device_id: Uuid) -> bool {
-        self.discovery.lock().await.added.remove(&device_id);
+        let mut state = self.discovery.lock().await;
+        state.added.remove(&device_id);
+        if state.parked.remove(&device_id).is_some() {
+            // Reported lost when its protocol was turned off.
+            return true;
+        }
+        drop(state);
         let removed = self.devices.write().await.remove(&device_id).is_some();
         if removed {
             tracing::info!(?device_id, "Device removed");
@@ -645,8 +859,9 @@ impl StreamManager {
     ///
     /// [`FerricastError::SessionAlreadyActive`] when the device already
     /// has a stream, [`FerricastError::DeviceNotFound`] for an unknown
-    /// device, otherwise whatever capture, encoder or the receiver
-    /// handshake failed with.
+    /// device, [`FerricastError::ProtocolDisabled`] for a device whose
+    /// protocol is turned off, otherwise whatever capture, encoder or
+    /// the receiver handshake failed with.
     pub async fn start_stream(
         &self,
         device_id: Uuid,
@@ -658,13 +873,13 @@ impl StreamManager {
         if config.port_range.is_none() {
             config.port_range = self.port_range;
         }
-        let device = self
-            .devices
-            .read()
-            .await
-            .get(&device_id)
-            .cloned()
-            .ok_or_else(|| FerricastError::DeviceNotFound(device_id.to_string()))?;
+        let known = self.devices.read().await.get(&device_id).cloned();
+        let Some(device) = known else {
+            return Err(match self.discovery.lock().await.parked.get(&device_id) {
+                Some(parked) => FerricastError::ProtocolDisabled(parked.protocol),
+                None => FerricastError::DeviceNotFound(device_id.to_string()),
+            });
+        };
         let proto = self
             .protocols
             .iter()
@@ -680,6 +895,11 @@ impl StreamManager {
             generation,
             armed: true,
         };
+        // Checked once reserved: turning the protocol off from now on
+        // finds this stream and stops it.
+        if self.switches.is_off(proto.protocol) {
+            return Err(FerricastError::ProtocolDisabled(proto.protocol));
+        }
         let _ = self
             .event_tx
             .send(ManagerEvent::StreamStarting { device_id })
@@ -843,6 +1063,20 @@ impl StreamManager {
         &self.gpu
     }
 
+    /// The port range new streams' server sockets use, `None` for
+    /// ports the OS picks.
+    #[must_use]
+    pub fn port_range(&self) -> Option<(u16, u16)> {
+        self.port_range
+    }
+
+    /// Changes the port range of streams started from now on (running
+    /// ones keep their sockets). A stream whose
+    /// `StreamConfig::port_range` is set keeps its own.
+    pub fn set_port_range(&mut self, range: Option<(u16, u16)>) {
+        self.port_range = range;
+    }
+
     /// Changes the GPU preference for streams and receiver sessions
     /// started from now on (running ones keep their GPU; receivers pick it
     /// up when they are started again).
@@ -907,8 +1141,15 @@ impl StreamManagerBuilder {
     /// "Cast to" / Android Smart View.
     #[must_use]
     pub fn with_miracast_receiver(self, receiver: ferricast_miracast::MiracastReceiver) -> Self {
-        let builder = self.with_receiver(receiver);
-        builder.register_video_decoder::<ferricast_decoder::H264Decoder>()
+        self.with_receiver(receiver).with_miracast_decoders()
+    }
+
+    /// Register the decoders the Miracast receiver needs (H.264), for a
+    /// manager that registers the receiver later with
+    /// [`StreamManager::replace_receiver`].
+    #[must_use]
+    pub fn with_miracast_decoders(self) -> Self {
+        self.register_video_decoder::<ferricast_decoder::H264Decoder>()
     }
 
     /// Register the Chromecast *receiver* — advertise this process
@@ -920,6 +1161,14 @@ impl StreamManagerBuilder {
         self.register_receiver::<ferricast_chromecast::ChromecastReceiver>()
     }
 
+    /// [`Self::with_chromecast_receiver`] advertising `name` instead of
+    /// the default one.
+    #[cfg(feature = "chromecast")]
+    #[must_use]
+    pub fn with_chromecast_receiver_named(self, name: impl Into<String>) -> Self {
+        self.with_receiver(ferricast_chromecast::ChromecastReceiver::new(name))
+    }
+
     /// Register the AirPlay *receiver* — advertise this process as an
     /// AirPlay target and play the screen and audio Apple devices (and
     /// ferricast's AirPlay sender) mirror to it. Also registers the audio
@@ -929,9 +1178,19 @@ impl StreamManagerBuilder {
     #[cfg(feature = "airplay")]
     #[must_use]
     pub fn with_airplay_receiver(self, receiver: ferricast_airplay::AirPlayReceiver) -> Self {
-        let builder = self.with_receiver(receiver);
+        self.with_receiver(receiver).with_airplay_decoders()
+    }
+
+    /// Register the audio decoders the AirPlay receiver needs (AAC-ELD
+    /// with `fdk-aac`, ALAC), for a manager that registers the receiver
+    /// later with [`StreamManager::replace_receiver`].
+    #[cfg(feature = "airplay")]
+    #[must_use]
+    pub fn with_airplay_decoders(self) -> Self {
         #[cfg(feature = "fdk-aac")]
-        let builder = builder.register_audio_decoder::<ferricast_decoder::AacEldDecoder>();
+        let builder = self.register_audio_decoder::<ferricast_decoder::AacEldDecoder>();
+        #[cfg(not(feature = "fdk-aac"))]
+        let builder = self;
         builder.register_audio_decoder::<ferricast_decoder::AlacDecoder>()
     }
 
@@ -1345,10 +1604,121 @@ mod tests {
         ));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn turning_a_protocol_off_drops_its_devices_and_refuses_streams() {
+        let (mut manager, discovered) = manager_with(vec![SessionScript::default()]).await;
+        let mut events = manager.take_event_rx().unwrap();
+        let mut added = device(DeviceCapabilities::default());
+        added.name = "entered by address".into();
+        manager.add_device(added.clone()).await.unwrap();
+        manager
+            .start_stream(
+                discovered.id,
+                source(),
+                FakeCapture::new(&[(64, 36)]),
+                FakeEncoder::default(),
+                StreamConfig::default(),
+            )
+            .await
+            .unwrap();
+        drain(&mut events);
+
+        manager.set_protocol_enabled("fake", false).await.unwrap();
+        assert!(manager.active_streams().is_empty());
+        assert!(manager.devices().await.is_empty());
+        assert!(manager.enabled_protocols().is_empty());
+        assert!(!manager.is_protocol_enabled("fake"));
+        let lost: HashSet<Uuid> = drain(&mut events)
+            .into_iter()
+            .filter_map(|e| match e {
+                ManagerEvent::DeviceLost(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lost, HashSet::from([discovered.id, added.id]));
+        let start = |id| {
+            manager.start_stream(
+                id,
+                source(),
+                FakeCapture::new(&[(64, 36)]),
+                FakeEncoder::default(),
+                StreamConfig::default(),
+            )
+        };
+        assert!(matches!(
+            start(added.id).await,
+            Err(FerricastError::ProtocolDisabled("fake"))
+        ));
+        assert!(matches!(
+            start(discovered.id).await,
+            Err(FerricastError::DeviceNotFound(_))
+        ));
+
+        // Turning it back on gives back only the device added by hand.
+        manager.set_protocol_enabled("fake", true).await.unwrap();
+        assert_eq!(manager.enabled_protocols(), ["fake"]);
+        assert_eq!(manager.devices().await, [added.clone()]);
+        assert!(
+            drain(&mut events)
+                .iter()
+                .any(|e| matches!(e, ManagerEvent::DeviceFound(d) if d.id == added.id))
+        );
+        assert!(matches!(
+            manager.set_protocol_enabled("nope", false).await,
+            Err(FerricastError::Protocol(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_protocol_turned_on_while_discovering_starts_its_discovery() {
+        let mut manager = StreamManager::default();
+        let device = device(DeviceCapabilities::default());
+        let announced = device.clone();
+        manager.protocols.push(RegisteredProtocol {
+            protocol: "fake",
+            create_discovery: Box::new(move || {
+                Box::new(RepeatingDiscovery {
+                    device: announced.clone(),
+                    times: 1,
+                }) as Box<dyn ErasedDiscovery>
+            }),
+            create_session: session_factory(Vec::new()).0,
+        });
+        let mut events = manager.take_event_rx().unwrap();
+        let mut found = async || loop {
+            let ev = tokio::time::timeout(Duration::from_secs(5), events.recv())
+                .await
+                .expect("discovery events")
+                .expect("event channel open");
+            if let ManagerEvent::DeviceFound(d) = ev {
+                break d.id;
+            }
+        };
+
+        manager.set_protocol_enabled("fake", false).await.unwrap();
+        manager.start_discovery().await.unwrap();
+        assert!(manager.discovery.lock().await.handles.is_empty());
+        manager.set_protocol_enabled("fake", true).await.unwrap();
+        assert_eq!(found().await, device.id);
+        assert_eq!(manager.discovery.lock().await.handles.len(), 1);
+        manager.set_protocol_enabled("fake", false).await.unwrap();
+        assert!(manager.discovery.lock().await.handles.is_empty());
+        assert!(manager.devices().await.is_empty());
+        manager.stop_discovery().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_port_range_applies_to_streams_started_later() {
+        let (mut manager, _) = manager_with(Vec::new()).await;
+        assert_eq!(manager.port_range(), None);
+        manager.set_port_range(Some((7300, 7331)));
+        assert_eq!(manager.port_range(), Some((7300, 7331)));
+    }
+
     /// A receiver protocol whose senders are scripted by the test: each
     /// [`FakeConn`] sent on `incoming` is one sender connecting.
     mod fake_receiver {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         use ferricast_core::{
             AdvertiseInfo, Advertiser, Codec, ControlSession, MediaCommand, MediaInfo,
@@ -1363,11 +1733,13 @@ mod tests {
             pub(super) closed: Arc<AtomicBool>,
         }
 
-        pub(super) struct FakeAdvertiser;
+        /// Counts the advertisements it starts.
+        pub(super) struct FakeAdvertiser(Arc<AtomicUsize>);
 
         impl Advertiser for FakeAdvertiser {
             const PROTOCOL: &'static str = "fake";
             async fn start(&mut self, _info: AdvertiseInfo) -> Result<()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             }
             async fn stop(&mut self) -> Result<()> {
@@ -1434,6 +1806,19 @@ mod tests {
 
         pub(super) struct FakeReceiver {
             pub(super) incoming: Arc<Mutex<mpsc::Receiver<FakeConn>>>,
+            pub(super) adverts: Arc<AtomicUsize>,
+        }
+
+        impl FakeReceiver {
+            /// A receiver and the sender that connects senders to it.
+            pub(super) fn new() -> (Self, mpsc::Sender<FakeConn>) {
+                let (connect, incoming) = mpsc::channel(4);
+                let receiver = Self {
+                    incoming: Arc::new(Mutex::new(incoming)),
+                    adverts: Arc::default(),
+                };
+                (receiver, connect)
+            }
         }
 
         impl ReceiverProtocol for FakeReceiver {
@@ -1444,7 +1829,7 @@ mod tests {
             type Puller = FakePuller;
 
             fn create_advertiser(&self) -> FakeAdvertiser {
-                FakeAdvertiser
+                FakeAdvertiser(self.adverts.clone())
             }
             fn create_control(&self) -> Result<FakeControl> {
                 Ok(FakeControl {
@@ -1466,11 +1851,35 @@ mod tests {
                 }
             }
         }
+
+        /// [`FakeReceiver`] under another protocol name.
+        pub(super) struct OtherReceiver(pub(super) FakeReceiver);
+
+        impl ReceiverProtocol for OtherReceiver {
+            const PROTOCOL: &'static str = "other";
+            const SUPPORTED_CODECS: &'static [Codec] = &[Codec::H264];
+            type Advertiser = FakeAdvertiser;
+            type Control = FakeControl;
+            type Puller = FakePuller;
+
+            fn create_advertiser(&self) -> FakeAdvertiser {
+                self.0.create_advertiser()
+            }
+            fn create_control(&self) -> Result<FakeControl> {
+                self.0.create_control()
+            }
+            fn create_puller(&self) -> Result<FakePuller> {
+                self.0.create_puller()
+            }
+            fn advertise_info(&self) -> AdvertiseInfo {
+                self.0.advertise_info()
+            }
+        }
     }
 
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use fake_receiver::{FakeConn, FakeReceiver};
+    use fake_receiver::{FakeConn, FakeReceiver, OtherReceiver};
     use ferricast_core::MediaCommand;
 
     /// One connected sender: feed it commands, see whether we closed it.
@@ -1487,11 +1896,9 @@ mod tests {
 
     impl ReceiverHarness {
         async fn start(confirm: Option<Duration>) -> Self {
-            let (connect, incoming) = mpsc::channel(4);
+            let (receiver, connect) = FakeReceiver::new();
             let mut manager = StreamManager::default();
-            manager.register_receiver_instance(FakeReceiver {
-                incoming: Arc::new(Mutex::new(incoming)),
-            });
+            manager.register_receiver_instance(receiver);
             manager.set_sink_factory(|_, _| async {
                 Err::<Box<dyn FrameSink>, _>(FerricastError::Receiver("no sink".into()))
             });
@@ -1506,9 +1913,13 @@ mod tests {
         }
 
         async fn connect(&self) -> Sender {
+            Self::connect_to(&self.connect).await
+        }
+
+        async fn connect_to(connect: &mpsc::Sender<FakeConn>) -> Sender {
             let (commands, rx) = mpsc::channel(8);
             let closed = Arc::new(AtomicBool::new(false));
-            self.connect
+            connect
                 .send(FakeConn {
                     remote: RemoteSender {
                         id: Uuid::new_v4(),
@@ -1632,5 +2043,42 @@ mod tests {
         drop(sender.commands);
         assert_eq!(h.stopped().await, id);
         h.manager.stop_receivers().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn replacing_a_receiver_restarts_only_that_protocol() {
+        let mut h = ReceiverHarness::start(None).await;
+        let (other, connect_other) = FakeReceiver::new();
+        let other_adverts = other.adverts.clone();
+        h.manager.replace_receiver(OtherReceiver(other)).await;
+        assert!(h.manager.receivers_running());
+        assert_eq!(h.manager.registered_receivers(), ["fake", "other"]);
+        assert_eq!(other_adverts.load(Ordering::SeqCst), 1);
+
+        let fake_sender = h.connect().await;
+        h.incoming().await;
+        let other_sender = ReceiverHarness::connect_to(&connect_other).await;
+        h.incoming().await;
+        assert_eq!(h.manager.receiver_session_count(), 2);
+
+        let (fake, connect_fake) = FakeReceiver::new();
+        let fake_adverts = fake.adverts.clone();
+        h.manager.replace_receiver(fake).await;
+        assert_eq!(h.manager.registered_receivers(), ["fake", "other"]);
+        assert_eq!(fake_adverts.load(Ordering::SeqCst), 1);
+        assert_eq!(other_adverts.load(Ordering::SeqCst), 1);
+        assert!(fake_sender.closed.load(Ordering::SeqCst));
+        assert!(!other_sender.closed.load(Ordering::SeqCst));
+        assert_eq!(h.manager.receiver_session_count(), 1);
+        // The new instance accepts senders.
+        let _new_sender = ReceiverHarness::connect_to(&connect_fake).await;
+        h.incoming().await;
+
+        assert!(h.manager.remove_receiver("other").await);
+        assert!(!h.manager.remove_receiver("other").await);
+        assert!(other_sender.closed.load(Ordering::SeqCst));
+        assert_eq!(h.manager.registered_receivers(), ["fake"]);
+        h.manager.stop_receivers().await.unwrap();
+        assert!(!h.manager.receivers_running());
     }
 }
