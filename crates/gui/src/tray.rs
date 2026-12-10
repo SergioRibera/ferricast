@@ -19,8 +19,9 @@ use freya::winit::window::WindowId;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
+use crate::picker::Cast;
 use crate::services::Services;
-use crate::state::{AppChannel, AppState, NoticeLevel, Page};
+use crate::state::{AppChannel, AppState, CastContent, NoticeLevel, Page};
 
 mod hotkeys;
 mod icon;
@@ -295,15 +296,23 @@ impl Tray {
         }
     }
 
-    /// Cast to a device: pick the source, then start.
+    /// Cast to a device as it is set to: audio only at once, or the
+    /// screen once a source is picked.
     pub fn cast(&self, device_id: Uuid) {
+        let content = Services::get().station.peek().default_content(device_id);
+        self.cast_content(device_id, content);
+    }
+
+    /// Cast `content` to a device.
+    pub fn cast_content(&self, device_id: Uuid, content: CastContent) {
         self.close_popup();
         let services = Services::get();
         let mut station = services.station;
-        crate::picker::open_picker(
+        crate::picker::start_cast(
             Platform::get(),
             services.manager.clone(),
             device_id,
+            content,
             move |message| {
                 station.write_channel(AppChannel::Notices).notify(
                     NoticeLevel::Error,
@@ -334,7 +343,9 @@ impl Tray {
                 if let Err(e) = manager.read().await.stop_stream(device_id).await {
                     tracing::warn!(%e, ?device_id, "change source: stop");
                 }
-                if let Err(e) = crate::picker::start_stream(manager, device_id, picked).await {
+                if let Err(e) =
+                    crate::picker::start_stream(manager, device_id, Cast::Screen(picked)).await
+                {
                     tracing::warn!(%e, ?device_id, "change source: start");
                 }
             });

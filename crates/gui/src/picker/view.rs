@@ -51,9 +51,6 @@ fn monitor_viewport(hint: bool) -> f32 {
 #[derive(Clone, PartialEq)]
 pub struct SourcePicker {
     pub subtitle: String,
-    /// The device is set to cast audio only, which streams cannot do
-    /// yet: system audio starts on and the header says why.
-    pub audio_only: bool,
     pub on_reply: EventHandler<Option<PickedSource>>,
 }
 
@@ -197,21 +194,6 @@ impl From<SourceKind> for Tab {
     }
 }
 
-impl SourcePicker {
-    /// The line under the title, with why audio is on for an audio-only
-    /// device.
-    fn header_line(&self) -> String {
-        if self.audio_only {
-            format!(
-                "{} · audio-only casts are not supported yet, system audio is on",
-                self.subtitle
-            )
-        } else {
-            self.subtitle.clone()
-        }
-    }
-}
-
 impl Component for SourcePicker {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
@@ -224,13 +206,12 @@ impl Component for SourcePicker {
             .map(|s| s.capture.clone())
             .unwrap_or_default();
 
-        let audio_only = self.audio_only;
         let mut picker = Picker {
             tab: use_state(|| Tab::from(capture.source_kind)),
             entries: use_state(Entries::default),
             monitor: use_state(|| None),
             window: use_state(|| None),
-            audio: use_state(|| capture.include_audio || audio_only),
+            audio: use_state(|| capture.include_audio),
             preferred: use_state(|| capture.default_monitor.clone()),
             scroll: use_scroll_controller(ScrollConfig::default),
         };
@@ -265,7 +246,6 @@ impl Component for SourcePicker {
         let window = listing.window_choice(picker.window.read().as_deref());
         let can_share = listing.share_target(tab, monitor, window).is_some();
 
-        let subtitle = self.header_line();
         let body = tab_body(&p, tab, &listing, monitor, window, &picker);
 
         let opacity = enter.read().value();
@@ -290,7 +270,7 @@ impl Component for SourcePicker {
                     .padding(Gaps::new(20., 24., 28., 24.))
                     .vertical()
                     .spacing(GAP)
-                    .child(header(&p, &subtitle, self.on_reply.clone()))
+                    .child(header(&p, &self.subtitle, self.on_reply.clone()))
                     .child(
                         Segmented::new(
                             vec![

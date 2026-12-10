@@ -28,8 +28,9 @@ pub const FORGET_SHORTCUT: &str = "⌫";
 /// `Ctrl+R` is wider than `⌘R`; the column grows to fit it.
 const SHORTCUT_COLUMN: f32 = if MAC { 18. } else { 44. };
 
-/// The `⋯` menu of `row`: Rename…, Pin on top, Audio-only by default,
-/// Set as default, Forget.
+/// The `⋯` menu of `row`: Cast audio only (an idle device that casts its
+/// screen by default), Rename…, Pin on top, Audio-only by default, Set as
+/// default, Forget.
 pub fn menu_entries(row: &RowModel, mut rename: State<Option<RowModel>>) -> Vec<MenuEntry> {
     let (r1, r2, r3, r4, r5) = (
         row.clone(),
@@ -38,7 +39,7 @@ pub fn menu_entries(row: &RowModel, mut rename: State<Option<RowModel>>) -> Vec<
         row.clone(),
         row.clone(),
     );
-    vec![
+    let mut entries = vec![
         MenuEntry::new("Rename…", move |()| rename.set(Some(r1.clone()))).shortcut(RENAME_SHORTCUT),
         MenuEntry::new("Pin on top", move |()| actions::toggle_pinned(&r2)).checked(row.pinned),
         MenuEntry::new("Audio-only by default", move |()| {
@@ -49,7 +50,16 @@ pub fn menu_entries(row: &RowModel, mut rename: State<Option<RowModel>>) -> Vec<
             .checked(row.is_default)
             .shortcut(DEFAULT_SHORTCUT),
         MenuEntry::new("Forget", move |()| actions::forget(&r5)).shortcut(FORGET_SHORTCUT),
-    ]
+    ];
+    if let (RowState::Idle | RowState::Failed(_), Some(id)) = (&row.state, row.device)
+        && !row.audio_only
+    {
+        entries.insert(
+            0,
+            MenuEntry::new("Cast audio only", move |()| actions::cast_audio_only(id)),
+        );
+    }
+    entries
 }
 
 /// Run the primary action of `row`: cast, stop, retry or reach.

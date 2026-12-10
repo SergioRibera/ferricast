@@ -8,7 +8,7 @@ use freya::radio::use_radio;
 
 use super::{PAGE_PADDING, page_header};
 use crate::library::{self, Quality, SessionRecord, now_secs};
-use crate::picker::open_picker;
+use crate::picker::start_cast;
 use crate::services::Services;
 use crate::state::{AppChannel, AppState, DevicesTab, NoticeLevel, Page};
 use crate::theme::{Palette, Rgb, radius, size};
@@ -380,10 +380,12 @@ impl Component for EmptyCard {
             if let Some(device_id) = nearby {
                 let services = Services::get();
                 let mut station = services.station;
-                open_picker(
+                let content = station.peek().default_content(device_id);
+                start_cast(
                     Platform::get(),
                     services.manager.clone(),
                     device_id,
+                    content,
                     move |message| {
                         station.write_channel(AppChannel::Notices).notify(
                             NoticeLevel::Error,

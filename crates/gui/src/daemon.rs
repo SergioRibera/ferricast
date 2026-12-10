@@ -23,7 +23,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Value};
 
 use crate::services::SharedManager;
-use crate::picker::{PickedSource, window_identifier};
+use crate::picker::{Cast, PickedSource, window_identifier};
 
 /// Build a [`DeviceDto`] from a core [`Device`]. The `protocol_icon`
 /// is dropped — sending raw bytes over D-Bus for every signal is
@@ -216,11 +216,12 @@ pub(crate) fn window_to_dto(w: ferricast::WindowInfo) -> WindowInfoDto {
 /// A picker-pop request issued by the daemon when a D-Bus client
 /// calls `StartStream` with no concrete source. The Freya app side
 /// listens on the corresponding `mpsc::Receiver`, opens the picker
-/// window, and replies through the embedded oneshot. `None` reply
+/// window (or answers an audio-only cast at once for a device set to
+/// audio only), and replies through the embedded oneshot. `None` reply
 /// means the user cancelled.
 pub struct PickerRequest {
     pub device_id: Uuid,
-    pub reply: tokio::sync::oneshot::Sender<Option<PickedSource>>,
+    pub reply: tokio::sync::oneshot::Sender<Option<Cast>>,
 }
 
 /// Object exported on the bus. The manager is shared with the rest
@@ -263,14 +264,14 @@ fn needs_picker(s: &SourceDto) -> bool {
 
 impl ManagerService {
     /// Send a picker request to the Freya app and await the reply.
-    /// Returns the chosen source or a `zbus::fdo::Error` when
+    /// Returns the cast to start or a `zbus::fdo::Error` when
     /// the user cancelled / the picker channel collapsed.
     async fn run_picker(
         &self,
         tx: tokio::sync::mpsc::Sender<PickerRequest>,
         device_id: Uuid,
-    ) -> zbus::fdo::Result<PickedSource> {
-        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<Option<PickedSource>>();
+    ) -> zbus::fdo::Result<Cast> {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<Option<Cast>>();
         tx.send(PickerRequest {
             device_id,
             reply: reply_tx,
@@ -282,7 +283,7 @@ impl ManagerService {
             )
         })?;
         match reply_rx.await {
-            Ok(Some(picked)) => Ok(picked),
+            Ok(Some(cast)) => Ok(cast),
             Ok(None) => Err(zbus::fdo::Error::Failed("picker cancelled by user".into())),
             Err(_) => Err(zbus::fdo::Error::Failed(
                 "picker oneshot dropped without reply".into(),
@@ -338,7 +339,9 @@ impl ManagerService {
         // Without picker support (no Freya runtime) the call fails
         // explicitly so the caller knows it has to supply a source
         // itself instead of waiting on a window that won't open.
-        let picked = if needs_picker(&source) {
+        // A device set to audio only answers an audio-only cast without
+        // a window.
+        let cast = if needs_picker(&source) {
             match self.picker_req_tx.as_ref() {
                 Some(tx) => self.run_picker(tx.clone(), id).await?,
                 None => {
@@ -355,37 +358,13 @@ impl ManagerService {
             // Resolve the source *before* taking the manager lock: id
             // lookup hits the enumerator and we don't want capture-side
             // contention to back up behind a slow enumerator call.
-            PickedSource {
+            Cast::Screen(PickedSource {
                 source: resolve_source(self.enumerator.as_ref(), &source).await?,
                 audio: source.audio(),
-            }
+            })
         };
 
-        let m = self.manager.read().await;
-        let capture = NativeCapture::new();
-        let encoder = H264Encoder::default();
-        let config = if picked.audio {
-            // D-Bus client opted into audio capture. Bitrate comes
-            // from the target device's capability table — see
-            // `AudioStreamConfig::for_device`. Mute handle dropped
-            // — no D-Bus method to toggle it yet; expose one when
-            // the GUI gains a mute control.
-            let mute = AudioMuteHandle::default();
-            let audio_cfg = match m.devices().await.into_iter().find(|d| d.id == id) {
-                Some(d) => AudioStreamConfig::for_device(&d.capabilities, mute.clone()),
-                None => AudioStreamConfig {
-                    mute: mute.clone(),
-                    ..AudioStreamConfig::default()
-                },
-            };
-            StreamConfig {
-                audio: Some(audio_cfg),
-                ..StreamConfig::default()
-            }
-        } else {
-            StreamConfig::default()
-        };
-        m.start_stream(id, picked.source, capture, encoder, config)
+        crate::picker::start_stream(self.manager.clone(), id, cast)
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
         Ok(())

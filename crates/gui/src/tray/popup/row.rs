@@ -8,7 +8,7 @@ use super::model::{Entry, EntryKind, clock};
 use super::use_ticker;
 use crate::library::{DeviceKey, KnownDevice};
 use crate::services::Services;
-use crate::state::{AppChannel, Page};
+use crate::state::{AppChannel, CastContent, Page};
 use crate::theme::{radius, size};
 use crate::tray::Tray;
 use crate::ui::{Avatar, Menu, MenuEntry, TextField, stroke, text, use_interaction, use_palette};
@@ -293,7 +293,7 @@ fn menu_entries(entry: &Entry, rename: impl FnMut(()) + 'static) -> Vec<MenuEntr
     let audio = entry.clone();
     let default = entry.key.clone();
     let forget = entry.key.clone();
-    vec![
+    let mut entries = vec![
         MenuEntry::new("Rename…", rename),
         MenuEntry::new("Pin on top", move |()| {
             update_known(&pin, |known| known.pinned = !known.pinned);
@@ -326,7 +326,18 @@ fn menu_entries(entry: &Entry, rename: impl FnMut(()) + 'static) -> Vec<MenuEntr
                 .forget(&forget);
             services.persist_library();
         }),
-    ]
+    ];
+    if let (EntryKind::Nearby { .. } | EntryKind::Failed { .. }, Some(id)) = (&entry.kind, entry.id)
+        && !entry.audio_only_default
+    {
+        entries.insert(
+            0,
+            MenuEntry::new("Cast audio only", move |()| {
+                Tray::get().cast_content(id, CastContent::AudioOnly);
+            }),
+        );
+    }
+    entries
 }
 
 /// Change the library entry of `entry` (creating it) and save.

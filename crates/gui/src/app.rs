@@ -53,13 +53,23 @@ impl App for FerricastApp {
                     spawn(async move {
                         while let Some(req) = rx.recv().await {
                             tracing::debug!(device_id = ?req.device_id, "daemon picker request");
+                            let content = crate::services::Services::get()
+                                .station
+                                .peek()
+                                .default_content(req.device_id);
+                            if content == crate::state::CastContent::AudioOnly {
+                                picker::expect_audio_only(req.device_id);
+                                let _ = req.reply.send(Some(picker::Cast::AudioOnly));
+                                continue;
+                            }
                             let (picked_tx, picked_rx) = tokio::sync::oneshot::channel();
                             picker::pick_source(
                                 platform.clone(),
                                 picker::Requester::DBus(req.device_id),
                                 picked_tx,
                             );
-                            let _ = req.reply.send(picked_rx.await.ok().flatten());
+                            let picked = picked_rx.await.ok().flatten();
+                            let _ = req.reply.send(picked.map(picker::Cast::Screen));
                         }
                     });
                 }

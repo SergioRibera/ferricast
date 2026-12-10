@@ -6,8 +6,8 @@
 //! ignore; the window is still an independent toplevel.
 //!
 //! [`pick_source`] opens the window and answers with the user's choice;
-//! [`open_picker`] also starts the stream with it. The dialog itself is
-//! [`view::SourcePicker`].
+//! [`start_cast`] also starts the stream with it, or starts an audio-only
+//! cast without asking. The dialog itself is [`view::SourcePicker`].
 
 pub(crate) mod view;
 
@@ -16,6 +16,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use ferricast::capture::{STILL_FPS, StillCapture};
 use ferricast::prelude::*;
 use ferricast::{MonitorInfo, SourceEnumerator, WindowIdentifier, WindowInfo};
 use freya::prelude::*;
@@ -25,7 +26,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::services::{Services, SharedManager};
-use crate::state::AppState;
+use crate::state::{AppChannel, CastContent};
 
 /// What the user chose in the picker.
 #[derive(Debug, Clone)]
@@ -34,6 +35,20 @@ pub struct PickedSource {
     /// Send the system sound next to the picture.
     pub audio: bool,
 }
+
+/// A cast to start, its content decided.
+#[derive(Debug, Clone)]
+pub enum Cast {
+    /// The picked screen or window.
+    Screen(PickedSource),
+    /// The system sound alone: no screen is captured, receivers get a
+    /// still black picture under it.
+    AudioOnly,
+}
+
+/// Bitrate of the still picture of an audio-only cast: it never changes,
+/// so its frames after a keyframe are a few bytes each.
+const AUDIO_ONLY_VIDEO_KBPS: u32 = 250;
 
 /// A listed window id as a capture identifier: a number is an X11 XID,
 /// anything else a source id as the enumerator lists it (`toplevel:…`,
@@ -73,18 +88,6 @@ impl Requester {
             (Self::DBus(_), None) => "for a D-Bus request".to_owned(),
         }
     }
-
-    /// Whether the user set the device to cast audio only.
-    fn audio_only(self) -> bool {
-        let station = Services::get().station;
-        let state = station.peek();
-        state.devices.get(&self.device()).is_some_and(|device| {
-            state
-                .library
-                .known(&AppState::key_of(device))
-                .is_some_and(|known| known.audio_only)
-        })
-    }
 }
 
 /// Size of the dialog card.
@@ -97,7 +100,7 @@ const CARD_STROKE: f32 = 1.;
 /// with the user's choice, `None` when they cancel or close it. Returns
 /// at once; each call opens its own window.
 ///
-/// The in-app share buttons go through [`open_picker`]; the D-Bus
+/// The in-app share buttons go through [`start_cast`]; the D-Bus
 /// `StartStream` without a source awaits the reply and starts the stream
 /// itself.
 pub fn pick_source(
@@ -109,7 +112,6 @@ pub fn pick_source(
         let (tx, rx) = oneshot::channel::<Option<PickedSource>>();
         let app = PickerWindowApp {
             subtitle: requester.subtitle(),
-            audio_only: requester.audio_only(),
             sender: Rc::new(RefCell::new(Some(tx))),
         };
         let window = 2. * CARD_STROKE;
@@ -136,84 +138,144 @@ pub fn pick_source(
     });
 }
 
-/// Open the picker for `device_id` and start the stream in-process when
-/// the user shares. `on_error` gets the reason a start was refused.
-pub fn open_picker(
+/// Cast `content` to `device_id` in-process: an audio-only cast starts
+/// at once, a screen cast once the user picks a source in the picker.
+/// `on_error` gets the reason a start was refused.
+pub fn start_cast(
     platform: Platform,
     stream_manager: SharedManager,
     device_id: Uuid,
+    content: CastContent,
     on_error: impl FnOnce(String) + 'static,
 ) {
-    let (tx, rx) = oneshot::channel::<Option<PickedSource>>();
-    pick_source(platform, Requester::Device(device_id), tx);
-    spawn(async move {
-        let Ok(Some(picked)) = rx.await else {
-            return;
-        };
-        // The start runs on the Tokio runtime, not on this UI task: it
-        // captures, initialises the encoder and negotiates with the
-        // receiver for seconds, partly with blocking calls, and every
-        // window shares the UI thread. The picker is already closed;
-        // progress shows on the device card through the stream events.
-        let start = tokio::spawn(start_stream(stream_manager, device_id, picked));
-        let e = match start.await {
-            Ok(Ok(())) => return,
-            Ok(Err(e)) => e,
-            Err(join) => {
-                tracing::error!(%join, ?device_id, "start_stream task failed");
-                on_error(format!("Could not start: {join}"));
-                return;
-            }
-        };
-        tracing::error!(%e, ?device_id, "start_stream");
-        // Failures after the start was accepted arrive as
-        // StreamError events; only rejections need a notice here.
-        if matches!(
-            e,
-            FerricastError::SessionAlreadyActive(_) | FerricastError::DeviceNotFound(_)
-        ) {
-            on_error(format!("Could not start: {e}"));
+    match content {
+        CastContent::AudioOnly => {
+            spawn(launch(stream_manager, device_id, Cast::AudioOnly, on_error));
         }
-    });
+        CastContent::Screen => {
+            let (tx, rx) = oneshot::channel::<Option<PickedSource>>();
+            pick_source(platform, Requester::Device(device_id), tx);
+            spawn(async move {
+                let Ok(Some(picked)) = rx.await else {
+                    return;
+                };
+                launch(stream_manager, device_id, Cast::Screen(picked), on_error).await;
+            });
+        }
+    }
 }
 
-/// Starts the stream of `picked` to `device_id` through the local
-/// `StreamManager`.
+/// Note on the state that the next start of `device_id` is an audio-only
+/// cast, for its session record. Runs on the UI thread, before the start.
+pub(crate) fn expect_audio_only(device_id: Uuid) {
+    let mut station = Services::get().station;
+    station
+        .write_channel(AppChannel::Streaming)
+        .audio_only_starts
+        .insert(device_id);
+}
+
+/// Starts `cast` from a UI task and reports a refused start to `on_error`.
+async fn launch(
+    stream_manager: SharedManager,
+    device_id: Uuid,
+    cast: Cast,
+    on_error: impl FnOnce(String) + 'static,
+) {
+    if matches!(cast, Cast::AudioOnly) {
+        expect_audio_only(device_id);
+    }
+    // The start runs on the Tokio runtime, not on this UI task: it
+    // captures, initialises the encoder and negotiates with the
+    // receiver for seconds, partly with blocking calls, and every
+    // window shares the UI thread. Progress shows on the device card
+    // through the stream events.
+    let start = tokio::spawn(start_stream(stream_manager, device_id, cast));
+    let outcome = start.await;
+    if !matches!(outcome, Ok(Ok(()))) {
+        // A start refused before its `StreamStarting` leaves the note.
+        Services::get()
+            .station
+            .write_channel(AppChannel::Streaming)
+            .audio_only_starts
+            .remove(&device_id);
+    }
+    let e = match outcome {
+        Ok(Ok(())) => return,
+        Ok(Err(e)) => e,
+        Err(join) => {
+            tracing::error!(%join, ?device_id, "start_stream task failed");
+            on_error(format!("Could not start: {join}"));
+            return;
+        }
+    };
+    tracing::error!(%e, ?device_id, "start_stream");
+    // Failures after the start was accepted arrive as
+    // StreamError events; only rejections need a notice here.
+    if matches!(
+        e,
+        FerricastError::SessionAlreadyActive(_) | FerricastError::DeviceNotFound(_)
+    ) {
+        on_error(format!("Could not start: {e}"));
+    }
+}
+
+/// Starts `cast` to `device_id` through the local `StreamManager`.
 pub(crate) async fn start_stream(
     stream_manager: SharedManager,
     device_id: Uuid,
-    picked: PickedSource,
+    cast: Cast,
 ) -> Result<()> {
     let sm = stream_manager.read().await;
-    let capture = NativeCapture::new();
     let encoder = H264Encoder::default();
-    let config = if picked.audio {
+    let audio = match &cast {
+        Cast::Screen(picked) => picked.audio,
+        Cast::AudioOnly => true,
+    };
+    let mut config = StreamConfig::default();
+    if audio {
         // Bitrate comes from the target device's capability table. The
         // manager keeps its own clone of the mute handle for the life of
         // the audio task, so dropping ours does not disable capture.
         let mute = AudioMuteHandle::default();
-        let audio_cfg = match sm.devices().await.into_iter().find(|d| d.id == device_id) {
-            Some(d) => AudioStreamConfig::for_device(&d.capabilities, mute.clone()),
-            None => AudioStreamConfig {
-                mute: mute.clone(),
-                ..AudioStreamConfig::default()
+        config.audio = Some(
+            match sm.devices().await.into_iter().find(|d| d.id == device_id) {
+                Some(d) => AudioStreamConfig::for_device(&d.capabilities, mute),
+                None => AudioStreamConfig {
+                    mute,
+                    ..AudioStreamConfig::default()
+                },
             },
-        };
-        StreamConfig {
-            audio: Some(audio_cfg),
-            ..StreamConfig::default()
+        );
+    }
+    match cast {
+        Cast::Screen(picked) => {
+            sm.start_stream(
+                device_id,
+                picked.source,
+                NativeCapture::new(),
+                encoder,
+                config,
+            )
+            .await
         }
-    } else {
-        StreamConfig::default()
-    };
-    sm.start_stream(device_id, picked.source, capture, encoder, config)
-        .await
+        Cast::AudioOnly => {
+            let config = StreamConfig {
+                fps: STILL_FPS,
+                bitrate_kbps: AUDIO_ONLY_VIDEO_KBPS,
+                ..config
+            };
+            // The still capture shows no source; any will do.
+            let source = CaptureSource::FullScreen { monitor: None };
+            sm.start_stream(device_id, source, StillCapture::new(), encoder, config)
+                .await
+        }
+    }
 }
 
 /// The app inside the picker window.
 pub struct PickerWindowApp {
     subtitle: String,
-    audio_only: bool,
     /// `oneshot::Sender::send` takes `self` while `render` only sees
     /// `&self`; whichever of share and cancel fires first takes it.
     sender: Rc<RefCell<Option<oneshot::Sender<Option<PickedSource>>>>>,
@@ -234,7 +296,6 @@ impl App for PickerWindowApp {
     fn render(&self) -> impl IntoElement {
         view::SourcePicker {
             subtitle: self.subtitle.clone(),
-            audio_only: self.audio_only,
             on_reply: self.reply(),
         }
     }

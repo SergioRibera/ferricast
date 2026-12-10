@@ -128,10 +128,21 @@ impl StreamStatus {
     }
 }
 
+/// What a cast sends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CastContent {
+    /// A picked screen or window, with the system sound when asked.
+    #[default]
+    Screen,
+    /// The system sound alone, under a still black picture.
+    AudioOnly,
+}
+
 /// A device's stream and what the Activity log needs from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamInfo {
     pub status: StreamStatus,
+    pub content: CastContent,
     /// When frames started flowing; drives the `Casting · 02:14` clock.
     pub since: Option<Instant>,
     /// Unix seconds the cast started, for the log.
@@ -146,6 +157,7 @@ impl StreamInfo {
     fn starting() -> Self {
         Self {
             status: StreamStatus::Starting,
+            content: CastContent::Screen,
             since: None,
             started_at: now_secs(),
             degraded: false,
@@ -276,6 +288,9 @@ pub struct AppState {
     /// Hand-added devices being looked up and probed right now.
     pub connecting: HashSet<Uuid>,
     pub streams: HashMap<Uuid, StreamInfo>,
+    /// Devices whose next stream start is an audio-only cast; taken by
+    /// that start's `StreamStarting`, since manager events do not say.
+    pub audio_only_starts: HashSet<Uuid>,
     pub notices: Vec<Notice>,
     pub library: Library,
     pub settings: Option<Settings>,
@@ -361,6 +376,22 @@ impl AppState {
             .unwrap_or_else(|| device.name.clone())
     }
 
+    /// What casting to `device_id` sends unless asked otherwise: audio
+    /// only when the device is set to `Audio-only by default`.
+    #[must_use]
+    pub fn default_content(&self, device_id: Uuid) -> CastContent {
+        let audio_only = self.devices.get(&device_id).is_some_and(|device| {
+            self.library
+                .known(&Self::key_of(device))
+                .is_some_and(|known| known.audio_only)
+        });
+        if audio_only {
+            CastContent::AudioOnly
+        } else {
+            CastContent::Screen
+        }
+    }
+
     fn device_name(&self, id: Uuid) -> String {
         self.devices
             .get(&id)
@@ -441,7 +472,18 @@ impl AppState {
                 false
             }
             ManagerEvent::StreamStarting { device_id } => {
-                self.streams.insert(*device_id, StreamInfo::starting());
+                let content = if self.audio_only_starts.remove(device_id) {
+                    CastContent::AudioOnly
+                } else {
+                    CastContent::Screen
+                };
+                self.streams.insert(
+                    *device_id,
+                    StreamInfo {
+                        content,
+                        ..StreamInfo::starting()
+                    },
+                );
                 false
             }
             ManagerEvent::StreamStarted { device_id, .. } => {
@@ -601,6 +643,9 @@ impl AppState {
     /// Log the session of `device_id` if one ran. Returns whether one
     /// was recorded.
     fn close_session(&mut self, device_id: Uuid, quality: Quality) -> bool {
+        // A start refused because this stream was running never got its
+        // `StreamStarting`.
+        self.audio_only_starts.remove(&device_id);
         let Some(info) = self.streams.get(&device_id) else {
             return false;
         };
@@ -614,7 +659,7 @@ impl AppState {
             started: info.started_at,
             device: self.display_name(device),
             protocol: protocol_label(device.protocol).to_owned(),
-            codec: session_codec(device),
+            codec: session_codec(device, info.content),
             duration_secs: since.elapsed().as_secs(),
             quality,
         };
@@ -674,12 +719,15 @@ pub fn protocol_code(protocol: &str) -> &'static str {
 }
 
 /// Codec pair a session to `device` runs with, as the log shows it.
-fn session_codec(device: &Device) -> String {
-    match device.protocol {
-        "miracast" => "H.264 · LPCM",
-        _ => "H.264 · AAC",
+fn session_codec(device: &Device, content: CastContent) -> String {
+    let audio = match device.protocol {
+        "miracast" => "LPCM",
+        _ => "AAC",
+    };
+    match content {
+        CastContent::Screen => format!("H.264 · {audio}"),
+        CastContent::AudioOnly => format!("Audio only · {audio}"),
     }
-    .to_owned()
 }
 
 #[cfg(test)]
@@ -757,6 +805,62 @@ mod tests {
         assert_eq!(state.channels_for(&paused), vec![AppChannel::Receiver]);
         state.apply(&paused);
         assert!(!state.receiver.playing.contains(&id));
+    }
+
+    fn chromecast() -> Device {
+        Device {
+            id: Uuid::new_v4(),
+            name: "Living room".to_owned(),
+            protocol: "chromecast",
+            protocol_icon: bytes::Bytes::new(),
+            addresses: std::net::SocketAddr::from(([10, 0, 0, 2], 8009)).into(),
+            model: None,
+            capabilities: DeviceCapabilities::default(),
+            metadata: HashMap::new(),
+        }
+    }
+
+    /// Runs one stream of `device` start to stop.
+    fn cast_once(state: &mut AppState, device: &Device) {
+        let device_id = device.id;
+        state.apply(&ManagerEvent::StreamStarting { device_id });
+        state.apply(&ManagerEvent::StreamStarted {
+            device_id,
+            device_name: device.name.clone(),
+        });
+        state.apply(&ManagerEvent::StreamStopped {
+            device_id,
+            reason: None,
+        });
+    }
+
+    #[test]
+    fn audio_only_casts_are_logged_as_audio_only() {
+        let mut state = AppState::default();
+        let device = chromecast();
+        state.apply(&ManagerEvent::DeviceFound(device.clone()));
+
+        state.audio_only_starts.insert(device.id);
+        cast_once(&mut state, &device);
+        assert!(state.audio_only_starts.is_empty());
+        assert_eq!(state.library.sessions[0].codec, "Audio only · AAC");
+
+        cast_once(&mut state, &device);
+        assert_eq!(state.library.sessions[0].codec, "H.264 · AAC");
+    }
+
+    #[test]
+    fn the_library_sets_what_a_cast_sends_by_default() {
+        let mut state = AppState::default();
+        let device = chromecast();
+        state.apply(&ManagerEvent::DeviceFound(device.clone()));
+        assert_eq!(state.default_content(device.id), CastContent::Screen);
+        state
+            .library
+            .known_mut(&AppState::key_of(&device), &device.name, device.protocol)
+            .audio_only = true;
+        assert_eq!(state.default_content(device.id), CastContent::AudioOnly);
+        assert_eq!(state.default_content(Uuid::new_v4()), CastContent::Screen);
     }
 
     #[test]

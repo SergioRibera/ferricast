@@ -8,20 +8,31 @@ use super::manual;
 use super::model::RowModel;
 use crate::library::{DeviceKey, ManualDevice};
 use crate::services::Services;
-use crate::state::{AppChannel, NoticeLevel};
+use crate::state::{AppChannel, CastContent, NoticeLevel};
 
-/// Open the source picker for `device_id`; the cast starts once a
-/// source is picked.
+/// Cast to `device_id` as it is set to: audio only right away, or the
+/// screen once a source is picked.
 pub fn cast(device_id: Uuid) {
+    let content = Services::get().station.peek().default_content(device_id);
+    start_cast(device_id, content);
+}
+
+/// Cast only the system sound to `device_id`, whatever it is set to.
+pub fn cast_audio_only(device_id: Uuid) {
+    start_cast(device_id, CastContent::AudioOnly);
+}
+
+fn start_cast(device_id: Uuid, content: CastContent) {
     let services = Services::get();
     // Rooted in the window so the picker's wait outlives the row that
     // asked (the row can unmount while the picker is open).
     spawn_in_window(async move {
         let mut station = services.station;
-        crate::picker::open_picker(
+        crate::picker::start_cast(
             Platform::get(),
             services.manager.clone(),
             device_id,
+            content,
             move |message| {
                 station.write_channel(AppChannel::Notices).notify(
                     NoticeLevel::Error,

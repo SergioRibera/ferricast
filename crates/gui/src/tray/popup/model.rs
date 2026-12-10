@@ -6,7 +6,7 @@ use ferricast::prelude::Device;
 use uuid::Uuid;
 
 use crate::library::{DeviceKey, KnownDevice};
-use crate::state::{AppState, StreamStatus, protocol_code, protocol_label};
+use crate::state::{AppState, CastContent, StreamStatus, protocol_code, protocol_label};
 
 /// One device line of the popup.
 #[derive(Clone, Debug, PartialEq)]
@@ -94,7 +94,10 @@ impl PopupModel {
                             _ => None,
                         },
                         warning: stream.and_then(|s| s.warning.clone()),
-                        video: "H.264",
+                        video: match stream.map(|s| s.content) {
+                            Some(CastContent::AudioOnly) => "Audio only",
+                            Some(CastContent::Screen) | None => "H.264",
+                        },
                         audio: audio_codec(device.protocol),
                         resolution: resolution(device),
                         stats: stats(device),

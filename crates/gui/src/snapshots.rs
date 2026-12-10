@@ -18,7 +18,9 @@ use crate::library::{
     DeviceKey, Library, ManualDevice, ManualProtocol, Quality, SessionRecord, now_secs,
 };
 use crate::services::Services;
-use crate::state::{AppChannel, AppState, DevicesTab, Page, SettingsTab, StreamInfo, StreamStatus};
+use crate::state::{
+    AppChannel, AppState, CastContent, DevicesTab, Page, SettingsTab, StreamInfo, StreamStatus,
+};
 use crate::theme::{MONO, MONO_BYTES, SANS, SANS_BYTES, ThemeMode};
 
 /// Content area of the 1280×800 window under a native title bar.
@@ -80,7 +82,7 @@ fn sessions() -> Vec<SessionRecord> {
             90_000,
             "Apple TV · Bedroom",
             "AirPlay 2",
-            "HEVC · AAC",
+            "Audio only · AAC",
             760,
             Quality::Ok,
         ),
@@ -117,6 +119,7 @@ fn full_state() -> AppState {
         live,
         StreamInfo {
             status: StreamStatus::Streaming,
+            content: CastContent::Screen,
             since: Instant::now().checked_sub(Duration::from_secs(134)),
             started_at: now_secs() - 134,
             degraded: false,
@@ -330,7 +333,6 @@ fn window_snapshots() {
 
     let picker = || crate::picker::view::SourcePicker {
         subtitle: "for Living-room Chromecast".to_owned(),
-        audio_only: false,
         on_reply: EventHandler::new(|_| {}),
     };
     // Reduced motion shows the dialog without its fade-in.

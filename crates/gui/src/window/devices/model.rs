@@ -351,7 +351,7 @@ mod tests {
 
     use super::*;
     use crate::library::now_secs;
-    use crate::state::StreamInfo;
+    use crate::state::{CastContent, StreamInfo};
 
     fn device(name: &str, protocol: &'static str) -> Device {
         Device {
@@ -440,6 +440,7 @@ mod tests {
         let mut state = state_with(&devices);
         let info = |status| StreamInfo {
             status,
+            content: CastContent::Screen,
             since: None,
             started_at: 0,
             degraded: false,
