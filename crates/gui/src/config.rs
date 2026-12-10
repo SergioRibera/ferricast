@@ -39,6 +39,8 @@ pub struct General {
     pub start_minimized: bool,
     pub keep_running: bool,
     pub reduced_motion: bool,
+    /// Advertise this host as a receiver when ferricast starts.
+    pub start_receiver: bool,
 }
 
 impl Default for General {
@@ -49,6 +51,7 @@ impl Default for General {
             start_minimized: false,
             keep_running: true,
             reduced_motion: false,
+            start_receiver: false,
         }
     }
 }
@@ -231,6 +234,7 @@ impl SettingsStore {
             start_minimized: self.read_bool("general.start_minimized", defaults.start_minimized).await,
             keep_running:    self.read_bool("general.keep_running",    defaults.keep_running).await,
             reduced_motion:  self.read_bool("general.reduced_motion",  defaults.reduced_motion).await,
+            start_receiver:  self.read_bool("general.start_receiver",  defaults.start_receiver).await,
         }
     }
 
@@ -293,6 +297,7 @@ impl SettingsStore {
         self.write_bool("general.start_minimized", g.start_minimized).await;
         self.write_bool("general.keep_running", g.keep_running).await;
         self.write_bool("general.reduced_motion", g.reduced_motion).await;
+        self.write_bool("general.start_receiver", g.start_receiver).await;
     }
 
     async fn save_receiver(&self, r: &Receiver) {

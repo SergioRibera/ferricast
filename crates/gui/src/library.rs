@@ -8,6 +8,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use chrono::{Datelike, Local, NaiveDateTime, TimeZone};
 use istmo_core::{IstmoError, Runtime};
 use istmo_data_store::{DataStoreClient, DataStoreConfig};
 use serde::{Deserialize, Serialize};
@@ -189,6 +190,15 @@ impl Library {
         self.sessions.truncate(MAX_SESSIONS);
     }
 
+    /// Drop one logged session. Returns whether it was there.
+    pub fn remove_session(&mut self, session: &SessionRecord) -> bool {
+        let Some(index) = self.sessions.iter().position(|s| s == session) else {
+            return false;
+        };
+        self.sessions.remove(index);
+        true
+    }
+
     /// Sessions of the last seven days and their total duration.
     #[must_use]
     pub fn this_week(&self, now: u64) -> (usize, u64) {
@@ -296,6 +306,40 @@ pub fn ago(then: u64, now: u64) -> String {
     }
 }
 
+/// When a session started, for the Activity table, in the local time
+/// zone: `now`, `2 min ago`, `1 h ago`, `yesterday`, `Mon 09:12` within
+/// the week, `3 Nov` this year, `3 Nov 2025` before.
+#[must_use]
+pub fn when(then: u64, now: u64) -> String {
+    match (local_time(then), local_time(now)) {
+        (Some(then), Some(now)) => when_local(then, now),
+        _ => ago(then, now),
+    }
+}
+
+fn local_time(secs: u64) -> Option<NaiveDateTime> {
+    let secs = i64::try_from(secs).ok()?;
+    Local
+        .timestamp_opt(secs, 0)
+        .earliest()
+        .map(|t| t.naive_local())
+}
+
+fn when_local(then: NaiveDateTime, now: NaiveDateTime) -> String {
+    let delta = (now - then).num_seconds().max(0);
+    let days = (now.date() - then.date()).num_days();
+    match delta {
+        0..60 => "now".to_owned(),
+        60..3600 => format!("{} min ago", delta / 60),
+        // Late-night sessions read better as hours than as `yesterday`.
+        _ if days == 0 || delta < 3 * 3600 => format!("{} h ago", delta / 3600),
+        _ if days == 1 => "yesterday".to_owned(),
+        _ if days < 7 => then.format("%a %H:%M").to_string(),
+        _ if then.year() == now.year() => then.format("%-d %b").to_string(),
+        _ => then.format("%-d %b %Y").to_string(),
+    }
+}
+
 /// `02:14` (minutes:seconds) or `1:02:14` past an hour.
 #[must_use]
 pub fn clock(secs: u64) -> String {
@@ -329,6 +373,50 @@ mod tests {
         assert_eq!(ago(0, 7200), "2 h ago");
         assert_eq!(ago(0, 2 * 86_400), "2 d ago");
         assert_eq!(ago(0, 604_800), "1 w ago");
+    }
+
+    fn at(day: u32, hour: u32, minute: u32) -> NaiveDateTime {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, day)
+            .and_then(|d| d.and_hms_opt(hour, minute, 0))
+            .expect("valid test date")
+    }
+
+    #[test]
+    fn session_times_read_like_the_design() {
+        // 2026-12-09 is a Wednesday.
+        let now = at(9, 14, 0);
+        assert_eq!(when_local(now, now), "now");
+        assert_eq!(when_local(at(9, 13, 59), now), "1 min ago");
+        assert_eq!(when_local(at(9, 13, 58), now), "2 min ago");
+        assert_eq!(when_local(at(9, 13, 0), now), "1 h ago");
+        assert_eq!(when_local(at(9, 0, 5), now), "13 h ago");
+        assert_eq!(when_local(at(8, 9, 0), now), "yesterday");
+        assert_eq!(when_local(at(7, 9, 12), now), "Mon 09:12");
+        assert_eq!(when_local(at(1, 8, 0), now), "1 Dec");
+        assert_eq!(when_local(at(8, 23, 30), at(9, 0, 40)), "1 h ago");
+        let last_year = chrono::NaiveDate::from_ymd_opt(2025, 11, 3)
+            .and_then(|d| d.and_hms_opt(10, 0, 0))
+            .expect("valid test date");
+        assert_eq!(when_local(last_year, now), "3 Nov 2025");
+        assert_eq!(when_local(now, at(9, 13, 0)), "now");
+    }
+
+    #[test]
+    fn removing_a_session_drops_only_that_one() {
+        let mut lib = Library::default();
+        let record = |started| SessionRecord {
+            started,
+            device: "TV".into(),
+            protocol: "Chromecast".into(),
+            codec: "H.264 · AAC".into(),
+            duration_secs: 10,
+            quality: Quality::Ok,
+        };
+        lib.record(record(1));
+        lib.record(record(2));
+        assert!(lib.remove_session(&record(1)));
+        assert!(!lib.remove_session(&record(1)));
+        assert_eq!(lib.sessions, [record(2)]);
     }
 
     #[test]
