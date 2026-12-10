@@ -112,6 +112,8 @@ pub mod protocols {
     pub use ferricast_chromecast::{CAST_STREAMING_VAR, set_cast_streaming};
     #[cfg(feature = "chromecast")]
     pub use ferricast_chromecast::ChromecastHandler as Chromecast;
+    #[cfg(feature = "chromecast")]
+    pub use ferricast_chromecast::ChromecastReceiver;
 
     pub use ferricast_miracast::MiracastHandler as Miracast;
 }

@@ -6,7 +6,7 @@ use freya::radio::use_radio;
 
 use crate::config::Settings;
 use crate::services::Services;
-use crate::state::{AppChannel, AppState, NoticeLevel, SettingsTab};
+use crate::state::{AppChannel, AppState, SettingsTab};
 use crate::theme::{Palette, radius, size};
 use crate::ui::{mono, stroke, text, use_interaction, use_palette};
 
@@ -213,28 +213,24 @@ impl Component for TabPill {
 
 // --- Shared pieces of the tabs -------------------------------------------
 
-/// Change the persisted settings and save them.
+/// Change the persisted settings, save them and apply the change to the
+/// running process.
 pub(crate) fn edit_settings(change: impl FnOnce(&mut Settings)) {
     let services = Services::get();
     let mut station = services.station;
-    {
+    let (old, new) = {
         let mut state = station.write_channel(AppChannel::Settings);
         let settings = state.settings.get_or_insert_with(Settings::default);
+        let old = settings.clone();
         change(settings);
-    }
+        (old, settings.clone())
+    };
     services.persist_settings();
-}
-
-/// Tell the user a change only takes effect on the next start.
-pub(crate) fn notify_restart(what: &str) {
-    let mut station = Services::get().station;
-    station
-        .write_channel(AppChannel::Notices)
-        .notify(
-            NoticeLevel::Info,
-            format!("{what} takes effect the next time ferricast starts"),
-            None,
-        );
+    crate::live::apply(&services.manager, &old, &new);
+    let name = crate::live::receiver_name(&new);
+    if crate::live::receiver_name(&old) != name {
+        station.write_channel(AppChannel::Receiver).receiver.host = name;
+    }
 }
 
 /// The settings as stored now, defaults if the store is unavailable.

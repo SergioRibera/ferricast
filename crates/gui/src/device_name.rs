@@ -21,20 +21,22 @@ use istmo_plugins::device_info::{DeviceInfo, rust_fallback};
 pub const PREFIX: &str = "Ferricast";
 
 /// The name this process's receivers advertise, fixed at start-up.
-static ADVERTISED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static ADVERTISED: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 
-/// Record the name the receivers were built with. Only the first call
-/// counts: the receivers keep that name until the next launch.
+/// Record the name the receivers advertise under.
 pub fn set_advertised(name: &str) {
-    if ADVERTISED.set(name.to_owned()).is_err() {
-        tracing::debug!("advertised receiver name already recorded");
-    }
+    *ADVERTISED
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name.to_owned());
 }
 
 /// The name peers see right now, once start-up recorded it.
 #[must_use]
-pub fn advertised() -> Option<&'static str> {
-    ADVERTISED.get().map(String::as_str)
+pub fn advertised() -> Option<String> {
+    ADVERTISED
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// The default `AdvertiseInfo.friendly_name` for this host.

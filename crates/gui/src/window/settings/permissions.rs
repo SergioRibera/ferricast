@@ -58,7 +58,7 @@ impl Component for PermissionsTab {
             devices_seen: devices.read().devices.len(),
             interfaces: network.read().network.interfaces.clone(),
             receivers: Vec::new(),
-            name: device_name::advertised().map_or_else(
+            name: device_name::advertised().unwrap_or_else(
                 || {
                     let custom = settings
                         .read()
@@ -68,7 +68,6 @@ impl Component for PermissionsTab {
                         .unwrap_or_default();
                     device_name::effective(&custom)
                 },
-                str::to_owned,
             ),
         };
         use_hook(move || refresh(reports, known()));

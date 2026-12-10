@@ -27,6 +27,7 @@ mod client;
 #[cfg(target_os = "linux")]
 mod daemon;
 mod local;
+mod live;
 mod log_file;
 mod notify;
 mod pairing;
@@ -214,6 +215,8 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     // When the user left the CLI default in place, fall back to the
     // persisted override (or the istmo-backed default). An explicit
     // `--receiver-name X` always wins over the file.
+    let receiver_name_flag =
+        (args.receiver_name != cli::DEFAULT_RECEIVER_NAME).then(|| args.receiver_name.clone());
     if args.receiver_name == cli::DEFAULT_RECEIVER_NAME {
         let effective = device_name::effective(&persisted.receiver.display_name);
         if effective != args.receiver_name {
@@ -254,75 +257,29 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     let (receiver_window_tx, receiver_window_rx) = mpsc::channel::<ReceiverWindowReq>(16);
     let receiver_window_tx_factory = receiver_window_tx.clone();
 
-    // SAFETY: nothing has been spawned yet that reads the environment:
-    // the tokio workers are idle and no codec, receiver or discovery
-    // task exists before the manager below is built.
-    unsafe { config::apply_environment(&persisted) };
-    let enabled = &persisted.protocols;
+    live::set_flags(live::Flags {
+        receiver_name: receiver_name_flag,
+        airplay_pin: args.airplay_pin,
+        no_airplay_receiver: args.no_airplay_receiver,
+        no_airplay_video: args.no_airplay_video,
+        #[cfg(target_os = "linux")]
+        miracast_release_wifi: args.miracast_release_wifi,
+        #[cfg(not(target_os = "linux"))]
+        miracast_release_wifi: false,
+        port_range: args.port_range()?,
+    });
+    live::apply_process(&persisted);
+    device_name::set_advertised(&live::receiver_name(&persisted));
 
-    // Settings · Receiver advertise toggles pick which receivers exist.
-    device_name::set_advertised(&args.receiver_name);
-    let advertise = persisted.receiver.clone();
+    // Every sender protocol and every receiver decoder of this build is
+    // registered; `live::configure` switches off what the settings leave
+    // out, so Settings can turn them back on without a restart.
     let manager_builder = StreamManager::builder();
     #[cfg(feature = "chromecast")]
-    let manager_builder = if enabled.chromecast {
-        let manager_builder = manager_builder.with_chromecast();
-        if advertise.advertise_chromecast {
-            manager_builder.with_chromecast_receiver()
-        } else {
-            manager_builder
-        }
-    } else {
-        manager_builder
-    };
+    let manager_builder = manager_builder.with_chromecast();
     #[cfg(feature = "airplay")]
-    let manager_builder = if enabled.airplay {
-        manager_builder.with_airplay()
-    } else {
-        manager_builder
-    };
-    let manager_builder = if enabled.miracast {
-        let manager_builder = manager_builder.with_miracast();
-        if advertise.advertise_miracast {
-            let miracast_sink = ferricast::miracast::MiracastReceiver::new(
-                args.receiver_name.clone(),
-                uuid::Uuid::new_v4().to_string(),
-            );
-            #[cfg(target_os = "linux")]
-            let miracast_sink =
-                if args.miracast_release_wifi || persisted.protocols.miracast_release_wifi {
-                    miracast_sink.with_station_link(ferricast::miracast::StationLink::Release)
-                } else {
-                    miracast_sink
-                };
-            let miracast_sink = match args.port_range()? {
-                Some((min, max)) => miracast_sink.with_media_ports(min, max),
-                None => miracast_sink,
-            };
-            manager_builder.with_miracast_receiver(miracast_sink)
-        } else {
-            manager_builder
-        }
-    } else {
-        manager_builder
-    };
-    #[cfg(feature = "airplay")]
-    let manager_builder = if args.no_airplay_receiver
-        || !enabled.airplay
-        || !advertise.advertise_airplay
-    {
-        manager_builder
-    } else {
-        let receiver =
-            ferricast::airplay::AirPlayReceiver::new(ferricast::airplay::AirPlayReceiverConfig {
-                name: args.receiver_name.clone(),
-                require_pin: args.airplay_pin || persisted.receiver.airplay_pin,
-                video: !args.no_airplay_video && persisted.receiver.advertise_video,
-                ..Default::default()
-            })
-            .await;
-        manager_builder.with_airplay_receiver(receiver)
-    };
+    let manager_builder = manager_builder.with_airplay().with_airplay_decoders();
+    let manager_builder = manager_builder.with_miracast().with_miracast_decoders();
     let manager_builder = manager_builder.with_h264_decoder();
     #[cfg(feature = "aac")]
     let manager_builder = manager_builder.with_aac_decoder();
@@ -347,10 +304,6 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
         manager_builder.register_audio_decoder::<ferricast::decoder::PcmDecoder>();
     let mut manager_builder = manager_builder;
 
-    if let Some((min, max)) = args.port_range()? {
-        manager_builder = manager_builder.with_port_range(min, max);
-        tracing::info!(port_min = min, port_max = max, "protocol port range set");
-    }
     if let Some(gpu) = args.gpu.clone() {
         tracing::info!(%gpu, "GPU preference set");
         manager_builder = manager_builder.with_gpu(gpu);
@@ -419,6 +372,8 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
             }
         })
         .build_with_events();
+    let mut manager = manager;
+    live::configure(&mut manager, &persisted).await;
     let manager: SharedManager = Arc::new(tokio::sync::RwLock::new(manager));
 
     // Source enumerator: the screen-capture plugin's listing, or the stub

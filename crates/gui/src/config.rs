@@ -579,7 +579,7 @@ impl SettingsStore {
     }
 }
 
-// --- Start-up overrides -----------------------------------------------
+// --- Codec orders --------------------------------------------------------
 
 /// Codec jobs whose backend order Settings · Codecs persists, with the
 /// order stored for each.
@@ -594,66 +594,6 @@ pub fn codec_orders(codecs: &Codecs) -> [(ferricast::CodecTarget, Option<&str>);
         (CodecTarget::decode(AudioCodec::Aac), codecs.aac_decoder.as_deref()),
         (CodecTarget::encode(AudioCodec::Opus), codecs.opus_encode_order.as_deref()),
     ]
-}
-
-/// The variable the AirPlay receiver's advertiser reads to pin its mDNS
-/// announcements to one interface.
-pub const AIRPLAY_INTERFACE_VAR: &str = "FERRICAST_AIRPLAY_INTERFACE";
-
-/// The process environment variables the persisted settings stand for,
-/// skipping every variable the user already set: the environment wins
-/// over the store, like the CLI flags do.
-#[must_use]
-pub fn environment(settings: &Settings) -> Vec<(String, String)> {
-    let set = |name: &str| std::env::var_os(name).is_some();
-    let mut vars = Vec::new();
-    for (target, order) in codec_orders(&settings.codecs) {
-        let Some(order) = order.map(str::trim).filter(|o| !o.is_empty()) else {
-            continue;
-        };
-        let canonical = target.env_var();
-        if set(&canonical) || target.legacy_env_vars().iter().any(|name| set(name)) {
-            continue;
-        }
-        vars.push((canonical, order.to_owned()));
-    }
-    if let Some(interface) = settings
-        .protocols
-        .airplay_interface
-        .as_deref()
-        .filter(|i| !i.is_empty())
-        && !set(AIRPLAY_INTERFACE_VAR)
-    {
-        vars.push((AIRPLAY_INTERFACE_VAR.to_owned(), interface.to_owned()));
-    }
-    #[cfg(feature = "chromecast")]
-    if !settings.protocols.cast_streaming && !set(ferricast::protocols::CAST_STREAMING_VAR) {
-        vars.push((
-            ferricast::protocols::CAST_STREAMING_VAR.to_owned(),
-            "off".to_owned(),
-        ));
-    }
-    vars
-}
-
-/// Apply the settings the codec and protocol crates read from the
-/// environment, and the codec selection-cache switch.
-///
-/// # Safety
-/// Writes the process environment: no other thread may read or write it
-/// while this runs. Call it during start-up, before any task that opens
-/// a codec or a receiver is spawned.
-pub unsafe fn apply_environment(settings: &Settings) {
-    for (name, value) in environment(settings) {
-        tracing::debug!(%name, %value, "applying persisted setting");
-        // SAFETY: the caller guarantees no concurrent environment access.
-        unsafe { std::env::set_var(name, value) };
-    }
-    if !settings.codecs.selection_cache
-        && std::env::var_os(ferricast::codec::cache::CACHE_ENV_VAR).is_none()
-    {
-        ferricast::codec::cache::install(Arc::new(ferricast::codec::NoCache));
-    }
 }
 
 // --- ThemeMode <-> store key ---------------------------------------------

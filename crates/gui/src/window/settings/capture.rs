@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use freya::prelude::*;
 use freya::radio::use_radio;
 
-use super::{Control, current, edit_settings, notify_restart, setting_row};
+use super::{Control, current, edit_settings, setting_row};
 use crate::config::SourceKind;
 use crate::state::{AppChannel, AppState};
 use crate::theme::{Palette, size};
@@ -113,8 +113,9 @@ impl Component for CaptureTab {
             .on_change(|on| edit_settings(|s| s.capture.include_audio = on));
         let release = Toggle::new(release_wifi).on_change(|on| {
             edit_settings(|s| s.protocols.miracast_release_wifi = on);
-            notify_restart("Releasing WiFi for Miracast");
         });
+
+        let ports = ports_select(settings_ports(&current(&settings_radio.read())));
 
         rect()
             .width(Size::fill())
@@ -154,6 +155,7 @@ impl Component for CaptureTab {
                 rect()
                     .width(Size::fill())
                     .horizontal()
+                    .content(Content::Flex)
                     .spacing(16.)
                     .child(SourceCard {
                         kind: SourceKind::Screen,
@@ -192,7 +194,54 @@ impl Component for CaptureTab {
                     56.,
                 )
             }))
+            .child(setting_row(
+                &p,
+                "Stream ports",
+                "Where casts and the Miracast receiver listen · `--port-min/--port-max` win",
+                (Control::Select, ports.into_element()),
+                56.,
+            ))
     }
+}
+
+/// The range the firewall rules ferricast ships open (`nix/ports.nix`).
+const PINNED_PORTS: (u16, u16) = (7300, 7331);
+
+/// The stored range, when both ends are set.
+fn settings_ports(settings: &crate::config::Settings) -> Option<(u16, u16)> {
+    settings.protocols.port_min.zip(settings.protocols.port_max)
+}
+
+/// Any free port, the shipped firewall range, or a range set elsewhere.
+fn ports_select(stored: Option<(u16, u16)>) -> Select<String> {
+    let key = |range: Option<(u16, u16)>| {
+        range.map_or_else(String::new, |(min, max)| format!("{min}-{max}"))
+    };
+    let mut options = vec![
+        (String::new(), Cow::Borrowed("Any free port")),
+        (
+            key(Some(PINNED_PORTS)),
+            Cow::Owned(format!(
+                "{}–{} (firewall rules)",
+                PINNED_PORTS.0, PINNED_PORTS.1
+            )),
+        ),
+    ];
+    if let Some((min, max)) = stored
+        && (min, max) != PINNED_PORTS
+    {
+        options.push((key(stored), Cow::Owned(format!("{min}–{max}"))));
+    }
+    Select::new(options, key(stored), |picked: String| {
+        let range = picked
+            .split_once('-')
+            .and_then(|(min, max)| Some((min.parse().ok()?, max.parse().ok()?)));
+        edit_settings(|s| {
+            s.protocols.port_min = range.map(|(min, _)| min);
+            s.protocols.port_max = range.map(|(_, max)| max);
+        });
+    })
+    .width(240.)
 }
 
 /// One of the two source-kind cards; the selected one has a 2 px

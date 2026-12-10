@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use freya::prelude::*;
-use freya::radio::{Radio, use_radio};
+use freya::radio::use_radio;
 
 use super::gpu::use_debounced_commit;
 use crate::config;
@@ -113,9 +113,8 @@ impl Advert {
     }
 }
 
-/// The receivers start-up builds (see `main.rs`): a protocol switched on
-/// in Settings · Protocols whose advertise toggle is on, by the manager's
-/// protocol names.
+/// The receivers that run: a protocol switched on in Settings · Protocols
+/// whose advertise toggle is on, by the manager's protocol names.
 fn wanted_receivers(
     receiver: &config::Receiver,
     protocols: &config::Protocols,
@@ -152,9 +151,8 @@ fn service_types(receivers: &[&str]) -> String {
 }
 
 /// Change the receiver settings and save them.
-fn update(mut radio: Radio<AppState, AppChannel>, change: impl FnOnce(&mut config::Receiver)) {
-    change(&mut radio.write().settings.get_or_insert_default().receiver);
-    Services::get().persist_settings();
+fn update(change: impl FnOnce(&mut config::Receiver)) {
+    super::edit_settings(|s| change(&mut s.receiver));
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -173,12 +171,12 @@ impl Component for ReceiverTab {
             .unwrap_or_default();
         let name_text = use_state(|| receiver.display_name.clone());
         let default_name = use_hook(device_name::default_display_name);
-        let mut running = use_state(|| None::<Vec<&'static str>>);
+        let mut running = use_state(|| None::<bool>);
         use_hook(move || {
             let manager = Services::get().manager;
             spawn(async move {
-                let registered = manager.read().await.registered_receivers();
-                running.set(Some(registered));
+                let started = manager.read().await.receivers_running();
+                running.set(Some(started));
             });
         });
         use_debounced_commit(
@@ -193,7 +191,7 @@ impl Component for ReceiverTab {
                     .as_ref()
                     .is_some_and(|s| s.receiver.display_name == stored);
                 if !unchanged {
-                    update(radio, |r| r.display_name = stored);
+                    update(|r| r.display_name = stored);
                 }
             }),
         );
@@ -205,23 +203,20 @@ impl Component for ReceiverTab {
                 device_name::effective(&receiver.display_name)
             }
         };
-        let today = device_name::advertised().map_or_else(
+        let today = device_name::advertised().unwrap_or_else(
             || device_name::effective(&receiver.display_name),
-            str::to_owned,
         );
         let wanted = wanted_receivers(&receiver, &protocols);
         let interfaces = network.read().network.interfaces.join(", ");
-        let status = match running.read().as_ref() {
+        let status = match *running.read() {
             None => "Reading the running receivers…".to_owned(),
-            Some(running) if *running != wanted || preview != today => {
-                "Restart ferricast to apply: receivers keep the name and records they started with."
-                    .to_owned()
-            }
-            Some(running) if running.is_empty() => "No receiver is running.".to_owned(),
-            Some(_) if interfaces.is_empty() => {
+            Some(_) if wanted.is_empty() => "No receiver is on.".to_owned(),
+            Some(false) => "Receivers are off · turn on Start receiver too in General.".to_owned(),
+            Some(true) if preview != today => "Announcing the new name…".to_owned(),
+            Some(true) if interfaces.is_empty() => {
                 "Advertised now · no network interface is up.".to_owned()
             }
-            Some(_) => format!("Advertised now on {interfaces}."),
+            Some(true) => format!("Advertised now on {interfaces}."),
         };
 
         ScrollView::new()
@@ -245,7 +240,7 @@ impl Component for ReceiverTab {
                             .child(caption("PEERS WILL SEE", &p)),
                     )
                     .child(peers_card(&p, preview, &wanted, status))
-                    .child(advertise_section(&p, &receiver, radio)),
+                    .child(advertise_section(&p, &receiver)),
             )
     }
 }
@@ -272,11 +267,7 @@ fn peers_card(p: &Palette, name: String, wanted: &[&str], status: String) -> Rec
 }
 
 /// The advertise toggles and the idle-screen toggle.
-fn advertise_section(
-    p: &Palette,
-    receiver: &config::Receiver,
-    radio: Radio<AppState, AppChannel>,
-) -> Rect {
+fn advertise_section(p: &Palette, receiver: &config::Receiver) -> Rect {
     rect()
         .width(Size::fill())
         .child(rect().margin(Gaps::new(20., 0., 6., 0.)).child(text(
@@ -296,7 +287,7 @@ fn advertise_section(
                 },
                 Toggle::new(compiled && advert.get(receiver))
                     .enabled(compiled)
-                    .on_change(move |on| update(radio, |r| advert.set(r, on))),
+                    .on_change(move |on| update(|r| advert.set(r, on))),
             )
             .into_element()
         }))
@@ -309,14 +300,14 @@ fn advertise_section(
             p,
             "AMOLED idle screen",
             "True black for OLED panels",
-            Toggle::new(receiver.amoled).on_change(move |on| update(radio, |r| r.amoled = on)),
+            Toggle::new(receiver.amoled).on_change(move |on| update(|r| r.amoled = on)),
         ))
         .child(toggle_row(
             p,
             "Confirm incoming casts",
             "Ask before a sender takes this screen · auto-rejects after 15 s",
             Toggle::new(receiver.confirm_incoming).on_change(move |on| {
-                update(radio, |r| r.confirm_incoming = on);
+                update(|r| r.confirm_incoming = on);
                 Services::get().set_confirm_incoming(on);
             }),
         ))

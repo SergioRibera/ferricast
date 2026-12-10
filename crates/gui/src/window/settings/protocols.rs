@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use freya::prelude::*;
 use freya::radio::use_radio;
 
-use super::{current, edit_settings, notify_restart};
+use super::{current, edit_settings};
 use crate::config::Settings;
 use crate::state::{AppChannel, AppState, StreamStatus};
 use crate::system_sources;
@@ -239,16 +239,9 @@ fn item_view(p: &Palette, item: &Item) -> Rect {
         .child(control)
 }
 
-/// Switch for a value that applies when ferricast next starts.
-fn restart_switch(
-    on: bool,
-    what: &'static str,
-    change: impl Fn(&mut Settings, bool) + Copy + 'static,
-) -> Switch {
-    Switch::new(on, move |on| {
-        edit_settings(|s| change(s, on));
-        notify_restart(what);
-    })
+/// Switch for a setting, applied as soon as it flips.
+fn setting_switch(on: bool, change: impl Fn(&mut Settings, bool) + Copy + 'static) -> Switch {
+    Switch::new(on, move |on| edit_settings(|s| change(s, on)))
 }
 
 fn not_compiled(feature: &str) -> String {
@@ -285,7 +278,7 @@ fn airplay_card(
         } else {
             AIRPLAY.then_some(Badge::Gpl3)
         },
-        master: restart_switch(settings.protocols.airplay && AIRPLAY, "AirPlay", |s, on| {
+        master: setting_switch(settings.protocols.airplay && AIRPLAY, |s, on| {
             s.protocols.airplay = on;
         })
         .enabled(AIRPLAY),
@@ -303,7 +296,7 @@ fn airplay_card(
                 label: "4-digit PIN gate",
                 value: Cow::Borrowed("--airplay-pin"),
                 control: ItemControl::Switch(
-                    restart_switch(receiver.airplay_pin, "The AirPlay PIN gate", |s, on| {
+                    setting_switch(receiver.airplay_pin, |s, on| {
                         s.receiver.airplay_pin = on;
                     })
                     .enabled(AIRPLAY),
@@ -317,7 +310,7 @@ fn airplay_card(
                     "--no-airplay-video on"
                 }),
                 control: ItemControl::Switch(
-                    restart_switch(receiver.advertise_video, "AirPlay video", |s, on| {
+                    setting_switch(receiver.advertise_video, |s, on| {
                         s.receiver.advertise_video = on;
                     })
                     .enabled(AIRPLAY),
@@ -325,7 +318,7 @@ fn airplay_card(
             },
             Item {
                 label: "Interface override",
-                value: Cow::Borrowed(crate::config::AIRPLAY_INTERFACE_VAR),
+                value: Cow::Borrowed("FERRICAST_AIRPLAY_INTERFACE"),
                 control: ItemControl::Select {
                     options,
                     selected: interface,
@@ -333,7 +326,6 @@ fn airplay_card(
                         edit_settings(|s| {
                             s.protocols.airplay_interface = (!key.is_empty()).then_some(key);
                         });
-                        notify_restart("The AirPlay interface");
                     }),
                 },
             },
@@ -365,11 +357,9 @@ fn chromecast_card(settings: &Settings, live: bool) -> ProtocolCard {
             not_compiled("chromecast")
         },
         badge: live.then_some(Badge::Live),
-        master: restart_switch(
-            settings.protocols.chromecast && CHROMECAST,
-            "Chromecast",
-            |s, on| s.protocols.chromecast = on,
-        )
+        master: setting_switch(settings.protocols.chromecast && CHROMECAST, |s, on| {
+            s.protocols.chromecast = on;
+        })
         .enabled(CHROMECAST),
         items: vec![
             Item {
@@ -380,11 +370,9 @@ fn chromecast_card(settings: &Settings, live: bool) -> ProtocolCard {
                     "needs the libopus or opus-rs feature"
                 }),
                 control: ItemControl::Switch(
-                    restart_switch(
-                        settings.protocols.cast_streaming && CAST_STREAMING,
-                        "Cast Streaming",
-                        |s, on| s.protocols.cast_streaming = on,
-                    )
+                    setting_switch(settings.protocols.cast_streaming && CAST_STREAMING, |s, on| {
+                        s.protocols.cast_streaming = on;
+                    })
                     .enabled(CAST_STREAMING),
                 ),
             },
@@ -403,7 +391,7 @@ fn miracast_card(settings: &Settings, live: bool) -> ProtocolCard {
         description: "WiFi-Direct + MS-MICE · Linux wpa_supplicant D-Bus · Windows WinRT · macOS MS-MICE-only · TCP 7236/7250.",
         tag: "crate: ferricast-miracast · unconditional dep".to_owned(),
         badge: live.then_some(Badge::Live),
-        master: restart_switch(settings.protocols.miracast, "Miracast", |s, on| {
+        master: setting_switch(settings.protocols.miracast, |s, on| {
             s.protocols.miracast = on;
         }),
         items: vec![
@@ -415,11 +403,9 @@ fn miracast_card(settings: &Settings, live: bool) -> ProtocolCard {
                     "Linux only"
                 }),
                 control: ItemControl::Switch(
-                    restart_switch(
-                        settings.protocols.miracast_release_wifi && LINUX,
-                        "Releasing WiFi for Miracast",
-                        |s, on| s.protocols.miracast_release_wifi = on,
-                    )
+                    setting_switch(settings.protocols.miracast_release_wifi && LINUX, |s, on| {
+                        s.protocols.miracast_release_wifi = on;
+                    })
                     .enabled(LINUX),
                 ),
             },

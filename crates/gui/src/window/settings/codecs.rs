@@ -11,7 +11,7 @@ use ferricast::{Acceleration, AudioCodec, BackendId, Codec, CodecTarget};
 use freya::prelude::*;
 use freya::radio::use_radio;
 
-use super::{current, edit_settings, notify_restart};
+use super::{current, edit_settings};
 use crate::config::{Codecs, codec_orders};
 use crate::state::{AppChannel, AppState};
 use crate::theme::{Palette, Rgb, size};
@@ -377,7 +377,6 @@ fn rows(job: &Job, section: &Section, order: &[BackendId]) -> Vec<Element> {
                 };
                 let value = persisted_order(&job, &next);
                 edit_settings(|s| set_order(&mut s.codecs, job_index, value));
-                notify_restart("The new codec order");
             })
         });
         Some(row(job, report, Some(rank + 1), rank > 0, rank + 1 < ranked_count, on_move))
@@ -499,7 +498,6 @@ impl Component for IstmoCard {
         let p = use_palette();
         let cache = Toggle::new(self.cache).on_change(|on| {
             edit_settings(|s| s.codecs.selection_cache = on);
-            notify_restart("The backend-selection cache");
         });
         let publish = Toggle::new(PLUGIN && self.publish)
             .enabled(PLUGIN)
