@@ -10,7 +10,9 @@ use std::fmt;
 
 pub use backend::{Acceleration, BackendId, CodecKind, CodecTarget, Direction, UnknownBackend};
 pub use error::{BackendAttempt, CodecError, CodecResult, Operation};
-pub use selection::{AccelerationPolicy, AutoSelect, BackendSelection, RuntimeFallback};
+pub use selection::{
+    AccelerationPolicy, AutoSelect, BackendSelection, InvalidSelectionText, RuntimeFallback,
+};
 
 use crate::frame::AudioCodec;
 

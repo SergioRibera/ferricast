@@ -33,8 +33,8 @@ pub use capture::{
 };
 pub use codec::{
     Acceleration, AccelerationPolicy, AutoSelect, BackendAttempt, BackendId, BackendSelection,
-    Codec, CodecError, CodecKind, CodecResult, CodecTarget, Direction, Operation, RuntimeFallback,
-    UnknownBackend,
+    Codec, CodecError, CodecKind, CodecResult, CodecTarget, Direction, InvalidSelectionText,
+    Operation, RuntimeFallback, UnknownBackend,
 };
 pub use colour::{
     ChromaLocation, Chromaticity, ColourDescription, ColourPrimaries, ColourRange,

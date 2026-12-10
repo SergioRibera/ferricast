@@ -22,9 +22,9 @@
 //!
 //! The cache a registry uses is, in order: the one given with
 //! [`crate::Registry::with_cache`] (or a facade's / `CodecService`'s
-//! builder), else the process-wide one ([`global`], replaceable with
-//! [`install`]), which the `FERRICAST_CODEC_CACHE` environment variable
-//! picks on first use:
+//! builder), else the process-wide one ([`global`], replaceable at any
+//! time with [`install`] and restored with [`install_default`]), which
+//! the `FERRICAST_CODEC_CACHE` environment variable picks on first use:
 //!
 //! | Value | Cache |
 //! |---|---|
@@ -393,8 +393,12 @@ pub fn from_env() -> Arc<dyn SelectionCache> {
     }
 }
 
+/// The cache `FERRICAST_CODEC_CACHE` picks, created once so that
+/// reinstalling it keeps what it remembered.
+static DEFAULT: LazyLock<Arc<dyn SelectionCache>> = LazyLock::new(from_env);
+
 static GLOBAL: LazyLock<RwLock<Arc<dyn SelectionCache>>> =
-    LazyLock::new(|| RwLock::new(from_env()));
+    LazyLock::new(|| RwLock::new(Arc::clone(&DEFAULT)));
 
 /// The process-wide cache: the one [`install`]ed, else the one
 /// `FERRICAST_CODEC_CACHE` picked on first use.
@@ -403,9 +407,17 @@ pub fn global() -> Arc<dyn SelectionCache> {
     Arc::clone(&GLOBAL.read().unwrap_or_else(PoisonError::into_inner))
 }
 
-/// Replaces the process-wide cache for every registry without its own.
+/// Replaces the process-wide cache for every registry without its own,
+/// from the next selection on.
 pub fn install(cache: Arc<dyn SelectionCache>) {
     *GLOBAL.write().unwrap_or_else(PoisonError::into_inner) = cache;
+}
+
+/// Puts back the cache `FERRICAST_CODEC_CACHE` picks, after another one
+/// was [`install`]ed: the same instance every time, with the winners it
+/// remembered before it was replaced.
+pub fn install_default() {
+    install(Arc::clone(&DEFAULT));
 }
 
 /// A probe verdict per backend, acceleration and job: one backend can have

@@ -4,13 +4,21 @@
 //! backend in preference order and keep the first that opens; the other
 //! variants pin the choice. Users override `Auto` without recompiling
 //! through the job's environment variable ([`CodecTarget::env_var`]),
-//! which takes the same text [`BackendSelection`] parses.
+//! which takes the same text [`BackendSelection`] parses, or at run time
+//! through [`BackendSelection::set_override`].
 
+use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
+use std::sync::{LazyLock, PoisonError, RwLock};
 
 use super::backend::{BackendId, CodecTarget};
 use super::error::CodecError;
+
+/// Selections that replace `Auto` per job when the environment does not
+/// name one. The map holds plain values a panic cannot leave half-written.
+static OVERRIDES: LazyLock<RwLock<HashMap<CodecTarget, BackendSelection>>> =
+    LazyLock::new(RwLock::default);
 
 /// Which kinds of backend automatic selection may pick, and in what order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -138,8 +146,9 @@ impl From<AutoSelect> for BackendSelection {
 
 impl BackendSelection {
     /// What the codec for `target` actually uses: `self`, unless it is
-    /// [`Self::Auto`] and the job's environment variable (or one of its
-    /// legacy names) is set, which then wins.
+    /// [`Self::Auto`] and either the job's environment variable (or one
+    /// of its legacy names) is set, which then wins, or a process-wide
+    /// override is set for the job ([`Self::set_override`]).
     ///
     /// # Errors
     /// [`CodecError::InvalidSelection`] when the variable is set to
@@ -166,7 +175,46 @@ impl BackendSelection {
                 }
             });
         }
-        Ok(self.clone())
+        Ok(Self::override_for(target).unwrap_or_else(|| self.clone()))
+    }
+
+    /// Replaces automatic selection for `target` in this process, from
+    /// the next codec opened for the job on; `None` removes the override.
+    /// The job's environment variable, when set, still wins over it.
+    pub fn set_override(target: CodecTarget, selection: Option<Self>) {
+        let mut overrides = OVERRIDES.write().unwrap_or_else(PoisonError::into_inner);
+        match selection {
+            Some(selection) => overrides.insert(target, selection),
+            None => overrides.remove(&target),
+        };
+    }
+
+    /// [`Self::set_override`] from the text the job's environment
+    /// variable takes; `None`, or blank text, removes the override.
+    ///
+    /// # Errors
+    /// [`InvalidSelectionText`] when `text` is not a selection; the
+    /// override is then left as it was.
+    pub fn set_override_text(
+        target: CodecTarget,
+        text: Option<&str>,
+    ) -> Result<(), InvalidSelectionText> {
+        let selection = text
+            .filter(|text| !text.trim().is_empty())
+            .map(str::parse)
+            .transpose()?;
+        Self::set_override(target, selection);
+        Ok(())
+    }
+
+    /// The process-wide override for `target`, if one is set.
+    #[must_use]
+    pub fn override_for(target: CodecTarget) -> Option<Self> {
+        OVERRIDES
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&target)
+            .cloned()
     }
 
     /// The runtime fallback this selection asks for.
@@ -306,6 +354,34 @@ mod tests {
             Err(CodecError::InvalidSelection { origin, value, .. })
                 if origin.contains("FERRICAST_PCM_DECODE_BACKEND") && value == "ffmpeg"
         ));
+    }
+
+    #[test]
+    fn an_override_replaces_automatic_selection_below_the_environment() {
+        let target = CodecTarget::decode(crate::AudioCodec::Alac);
+        let var = target.env_var();
+        assert!(BackendSelection::set_override_text(target, Some("vaapi,ffmpeg")).is_err());
+        assert_eq!(BackendSelection::override_for(target), None);
+
+        BackendSelection::set_override_text(target, Some("symphonia")).unwrap();
+        let overridden = BackendSelection::default().resolve_env(target);
+        let pinned = BackendSelection::Fixed(BackendId::Pcm).resolve_env(target);
+        // SAFETY: no other test reads or writes FERRICAST_ALAC_DECODE_BACKEND,
+        // and the process spawns no thread that reads the environment.
+        unsafe { std::env::set_var(&var, "pcm") };
+        let from_env = BackendSelection::default().resolve_env(target);
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(&var) };
+        BackendSelection::set_override_text(target, Some("  ")).unwrap();
+        let cleared = BackendSelection::default().resolve_env(target);
+
+        assert_eq!(
+            overridden,
+            Ok(BackendSelection::Fixed(BackendId::Symphonia))
+        );
+        assert_eq!(pinned, Ok(BackendSelection::Fixed(BackendId::Pcm)));
+        assert_eq!(from_env, Ok(BackendSelection::Fixed(BackendId::Pcm)));
+        assert_eq!(cleared, Ok(BackendSelection::default()));
     }
 
     #[test]
