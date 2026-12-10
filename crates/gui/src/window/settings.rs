@@ -15,7 +15,7 @@ mod capture;
 mod codecs;
 mod general;
 mod gpu;
-mod permissions;
+pub(crate) mod permissions;
 pub mod protocols;
 mod receiver;
 
