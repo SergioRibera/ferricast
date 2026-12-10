@@ -120,6 +120,14 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # System-wide cast and stop shortcuts (X11, Windows, macOS; Wayland has
 # no global grab for clients).
 global-hotkey = "0.11"
+# Settings · About and Permissions: open the log folder, URLs and the
+# OS settings pages with the desktop's own handler.
+open = "5.3"
+# Settings · About "Check for update": one GitHub releases request, on
+# demand only. rustls like the rest of the workspace (no system OpenSSL).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# Settings · About "Copy diagnostics": the CRC of each stored zip entry.
+crc32fast = "1.5"
 
 # The D-Bus service and its client subcommands: there is no session bus
 # off Linux.
