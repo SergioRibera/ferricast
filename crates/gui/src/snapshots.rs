@@ -216,7 +216,7 @@ fn with(mut state: AppState, edit: impl FnOnce(&mut AppState)) -> AppState {
 
 #[test]
 #[ignore = "writes PNGs for visual review"]
-fn snapshots() {
+fn main_window_snapshots() {
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     let _guard = runtime.enter();
 
@@ -267,6 +267,13 @@ fn snapshots() {
             with(full_state(), |s| s.theme = theme),
         );
     }
+}
+
+#[test]
+#[ignore = "writes PNGs for visual review"]
+fn window_snapshots() {
+    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let _guard = runtime.enter();
 
     let receiver = |state: AppState| with(state, |s| s.receiver.host = "home-office".to_owned());
     let screen = || freya::prelude::App::render(&crate::receiver::screen::ReceiverScreen);
