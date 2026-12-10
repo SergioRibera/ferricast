@@ -51,6 +51,12 @@ impl Component for GeneralTab {
             .on_change(move |on| set_launch_at_login(on, login));
         let start_receiver =
             Toggle::new(general.start_receiver).on_change(set_start_receiver);
+        let start_minimized = Toggle::new(general.start_minimized)
+            .on_change(|on| edit_settings(|s| s.general.start_minimized = on));
+        let keep_running = Toggle::new(general.keep_running)
+            .on_change(|on| edit_settings(|s| s.general.keep_running = on));
+        let notifications = Toggle::new(general.notifications)
+            .on_change(|on| edit_settings(|s| s.general.notifications = on));
 
         let theme = Select::new(
             ThemeMode::ALL
@@ -95,9 +101,30 @@ impl Component for GeneralTab {
                     ))
                     .child(setting_row(
                         &p,
+                        "Start minimized",
+                        "Open to the tray, without the window",
+                        (Control::Toggle, start_minimized.into_element()),
+                        ROW,
+                    ))
+                    .child(setting_row(
+                        &p,
+                        "Keep running in the tray",
+                        "Closing the window leaves casts and the receiver running",
+                        (Control::Toggle, keep_running.into_element()),
+                        ROW,
+                    ))
+                    .child(setting_row(
+                        &p,
                         "Start receiver too",
                         "Advertise this host under the chosen name",
                         (Control::Toggle, start_receiver.into_element()),
+                        ROW,
+                    ))
+                    .child(setting_row(
+                        &p,
+                        "Notifications",
+                        "Incoming and failed casts while the window is hidden",
+                        (Control::Toggle, notifications.into_element()),
                         ROW,
                     )),
             )

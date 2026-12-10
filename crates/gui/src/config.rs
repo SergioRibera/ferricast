@@ -41,6 +41,9 @@ pub struct General {
     pub reduced_motion: bool,
     /// Advertise this host as a receiver when ferricast starts.
     pub start_receiver: bool,
+    /// System notifications for incoming and failed casts while the
+    /// window is hidden.
+    pub notifications: bool,
     /// Global shortcut that casts to the default device, `Ctrl+Shift+C`
     /// form (`Ctrl` is Command on macOS).
     pub hotkey_cast: String,
@@ -62,6 +65,7 @@ impl Default for General {
             keep_running: true,
             reduced_motion: false,
             start_receiver: false,
+            notifications: true,
             hotkey_cast: DEFAULT_HOTKEY_CAST.to_owned(),
             hotkey_stop: DEFAULT_HOTKEY_STOP.to_owned(),
         }
@@ -347,6 +351,7 @@ impl SettingsStore {
             keep_running:    self.read_bool("general.keep_running",    defaults.keep_running).await,
             reduced_motion:  self.read_bool("general.reduced_motion",  defaults.reduced_motion).await,
             start_receiver:  self.read_bool("general.start_receiver",  defaults.start_receiver).await,
+            notifications:   self.read_bool("general.notifications",   defaults.notifications).await,
             hotkey_cast: self.read_string("general.hotkey_cast").await.unwrap_or_else(|| defaults.hotkey_cast.clone()),
             hotkey_stop: self.read_string("general.hotkey_stop").await.unwrap_or_else(|| defaults.hotkey_stop.clone()),
         }
@@ -430,6 +435,7 @@ impl SettingsStore {
         self.write_bool("general.keep_running", g.keep_running).await;
         self.write_bool("general.reduced_motion", g.reduced_motion).await;
         self.write_bool("general.start_receiver", g.start_receiver).await;
+        self.write_bool("general.notifications", g.notifications).await;
         self.write_string("general.hotkey_cast", g.hotkey_cast.clone()).await;
         self.write_string("general.hotkey_stop", g.hotkey_stop.clone()).await;
     }

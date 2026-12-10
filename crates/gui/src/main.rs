@@ -26,6 +26,7 @@ mod client;
 mod daemon;
 mod local;
 mod log_file;
+mod notify;
 mod pairing;
 mod picker;
 mod receiver_window;
@@ -161,6 +162,15 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
 
     init_tracing_for_daemon();
     tracing::info!("Ferricast starting");
+
+    // Toasts need the app registered (AUMID, icon, the activator a click
+    // starts) before the runtime: a click may be what launched ferricast.
+    #[cfg(windows)]
+    if let Err(err) = istmo_notifications::DesktopNotifications::install(
+        &istmo_notifications::windows_app!(),
+    ) {
+        tracing::warn!("notifications unavailable: {err}");
+    }
 
     // Bring up the istmo runtime first so the autostart publisher can
     // read the login state and the data-store plugin is available to
@@ -548,6 +558,7 @@ fn run_window(daemon: &mut Daemon) {
     state.network.discovery_since = Some(std::time::Instant::now());
     state.receiver.code = pairing::idle_code();
     state.receiver.host = std::mem::take(&mut daemon.receiver_name);
+    state.main_visible = !daemon.hidden;
     let receive = daemon.receive;
     let theme_mode = state.theme;
     let station = RadioStation::create_global(state);
@@ -615,8 +626,10 @@ fn run_window(daemon: &mut Daemon) {
                     )]
                     let _ = proxy.post_callback(|ctx| ctx.exit()).await;
                 };
+                let clicks = notify::follow_clicks(proxy.clone(), pump_services.clone());
                 let pump = async {
                     while let Some(event) = ui_rx.recv().await {
+                        notify::on_event(&event, &pump_station.peek());
                         let command = match &event {
                             ManagerEvent::PairingRequired {
                                 device_id,
@@ -671,7 +684,7 @@ fn run_window(daemon: &mut Daemon) {
                         }
                     }
                 };
-                tokio::join!(ctrl_c, pump);
+                tokio::join!(ctrl_c, pump, clicks);
             })
             .with_window(window_config),
     );

@@ -137,7 +137,7 @@ impl Tray {
     /// can bring it back and the user asked to keep running.
     pub fn on_main_close(
         &self,
-        station: RadioStation<AppState, AppChannel>,
+        mut station: RadioStation<AppState, AppChannel>,
         mut ctx: RendererContext,
         id: WindowId,
     ) -> CloseDecision {
@@ -152,6 +152,7 @@ impl Tray {
         if let Some(window) = ctx.windows_mut().get_mut(&id) {
             window.window_mut().set_visible(false);
         }
+        station.write_channel(AppChannel::Settings).main_visible = false;
         CloseDecision::KeepOpen
     }
 
@@ -233,6 +234,10 @@ impl Tray {
             window.set_minimized(false);
             window.focus_window();
         });
+        Services::get()
+            .station
+            .write_channel(AppChannel::Settings)
+            .main_visible = true;
     }
 
     /// Open the main window on `page`.

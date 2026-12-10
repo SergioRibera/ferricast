@@ -106,6 +106,9 @@ istmo-core = "=0.1.1-alpha.8"
 istmo-autostart = "=0.1.1-alpha.8"
 istmo-data-store = "=0.1.1-alpha.8"
 istmo-plugins = "=0.1.1-alpha.8"
+# System notifications: incoming casts to answer and failed casts while
+# the window is hidden.
+istmo-notifications = "=0.1.1-alpha.8"
 # istmo's outbound channel; version matches istmo-core.
 flume = "0.11"
 # Platform-neutral hostname read for the device-name default. Same

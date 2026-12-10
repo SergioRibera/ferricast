@@ -24,6 +24,7 @@ use istmo_autostart::{
 };
 use istmo_core::{Runtime, RuntimeConfig, RuntimeInit};
 use istmo_data_store::{DataStoreHost, DesktopDataStoreFactory};
+use istmo_notifications::{DesktopNotifications, NotificationsHost};
 
 /// `[app] id` in `istmo.toml`: the autostart plugin reads it to name the
 /// desktop entry, `LaunchAgent` or Run-key value it writes.
@@ -74,6 +75,11 @@ pub fn start() -> Result<Started, StartError> {
 
     runtime.register_host(DataStoreHost::new(DesktopDataStoreFactory));
     runtime.register_host(AutostartHost::new(DesktopAutostart::new(config)));
+    let notifications = notifications();
+    runtime.register_host(NotificationsHost::new(notifications.clone()));
+    // Now, not on the first call: a click that started the app is
+    // delivered before the UI subscribes.
+    notifications.attach(&runtime);
 
     let at_login = LaunchReasonClient::from_runtime(&runtime)
         .map_err(StartError::Launch)?
@@ -95,6 +101,24 @@ pub fn start() -> Result<Started, StartError> {
 #[must_use]
 pub fn current() -> Option<Arc<Runtime>> {
     RUNTIME.get().cloned()
+}
+
+/// The notification host, under ferricast's app id: the default is the
+/// executable name, which matches no desktop entry.
+#[cfg(target_os = "linux")]
+fn notifications() -> DesktopNotifications {
+    DesktopNotifications::builder(
+        istmo_notifications::desktop::linux::LinuxOptions::new()
+            .with_app_id(APP_ID)
+            .start(),
+    )
+    .build()
+}
+
+/// The notification host. Windows takes the registration `main` made.
+#[cfg(not(target_os = "linux"))]
+fn notifications() -> DesktopNotifications {
+    DesktopNotifications::default()
 }
 
 /// Build the autostart config from `istmo.toml` via `istmo_build::emit()`.

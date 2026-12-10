@@ -283,6 +283,8 @@ pub struct AppState {
     pub network: NetworkState,
     /// The newest release, once a check found one newer than this build.
     pub update: Option<Release>,
+    /// Whether the main window is on screen (not hidden to the tray).
+    pub main_visible: bool,
     pub(crate) next_notice: u64,
 }
 
