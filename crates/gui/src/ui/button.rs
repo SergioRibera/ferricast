@@ -186,6 +186,7 @@ impl Component for Button {
             .corner_radius(self.radius)
             .background(Color::from(bg))
             .map(border, Rect::border)
+            .horizontal()
             .main_align(if self.align_start {
                 Alignment::Start
             } else {

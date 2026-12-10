@@ -11,9 +11,9 @@ use crate::config;
 use crate::device_name;
 use crate::services::Services;
 use crate::state::{AppChannel, AppState};
-use crate::theme::{Palette, radius, size};
+use crate::theme::{Palette, size};
 use crate::ui::{
-    Button, ButtonKind, TextField, Toggle, caption, mono, paragraph_text, text, use_palette,
+    Button, ButtonKind, TextField, Toggle, text, use_palette,
 };
 
 /// The longest mDNS label: 63 bytes.
@@ -37,12 +37,12 @@ impl NameInput {
             return Self::Default;
         }
         if trimmed.chars().any(char::is_control) {
-            return Self::Invalid("Control characters are not allowed.".to_owned());
+            return Self::Invalid("Tabs and line breaks are not allowed.".to_owned());
         }
         let bytes = trimmed.len();
         if bytes > MAX_NAME_BYTES {
             return Self::Invalid(format!(
-                "{bytes} bytes: an mDNS label holds {MAX_NAME_BYTES} at most."
+                "Too long: {bytes} bytes, {MAX_NAME_BYTES} at most."
             ));
         }
         Self::Name(trimmed.to_owned())
@@ -77,13 +77,12 @@ impl Advert {
         }
     }
 
+    /// Who casts through it.
     const fn hint(self) -> &'static str {
         match self {
-            Self::AirPlay => "_airplay._tcp + _raop._tcp · TCP 7000/7100 + UDP 6000/6001/7011",
-            Self::Chromecast => "_googlecast._tcp · castv2 with Google CA",
-            Self::Miracast => {
-                "_display._tcp · TCP 7236/7250 · requires WiFi-Direct on Linux/Windows · macOS = MS-MICE only"
-            }
+            Self::AirPlay => "iPhone, iPad and Mac",
+            Self::Chromecast => "Android phones and Chrome",
+            Self::Miracast => "Windows and Android · needs Wi-Fi Direct",
         }
     }
 
@@ -130,24 +129,6 @@ fn wanted_receivers(
         wanted.push("miracast");
     }
     wanted
-}
-
-/// The mDNS service types those receivers publish.
-fn service_types(receivers: &[&str]) -> String {
-    let types: Vec<&str> = receivers
-        .iter()
-        .map(|protocol| match *protocol {
-            "airplay" => "_airplay._tcp / _raop._tcp",
-            "chromecast" => "_googlecast._tcp",
-            "miracast" => "_display._tcp",
-            other => other,
-        })
-        .collect();
-    if types.is_empty() {
-        "nothing advertised".to_owned()
-    } else {
-        types.join(" · ")
-    }
 }
 
 /// Change the receiver settings and save them.
@@ -197,26 +178,14 @@ impl Component for ReceiverTab {
         );
 
         let input = NameInput::parse(&name_text.read());
-        let preview = match &input {
-            NameInput::Name(name) => name.clone(),
-            NameInput::Default | NameInput::Invalid(_) => {
-                device_name::effective(&receiver.display_name)
-            }
-        };
-        let today = device_name::advertised().unwrap_or_else(
-            || device_name::effective(&receiver.display_name),
-        );
         let wanted = wanted_receivers(&receiver, &protocols);
         let interfaces = network.read().network.interfaces.join(", ");
         let status = match *running.read() {
-            None => "Reading the running receivers…".to_owned(),
-            Some(_) if wanted.is_empty() => "No receiver is on.".to_owned(),
-            Some(false) => "Receivers are off · turn on Start receiver too in General.".to_owned(),
-            Some(true) if preview != today => "Announcing the new name…".to_owned(),
-            Some(true) if interfaces.is_empty() => {
-                "Advertised now · no network interface is up.".to_owned()
-            }
-            Some(true) => format!("Advertised now on {interfaces}."),
+            None => String::new(),
+            Some(_) if wanted.is_empty() => "Nothing can cast to this computer.".to_owned(),
+            Some(false) => "Off · turn on Start receiver too in General.".to_owned(),
+            Some(true) if interfaces.is_empty() => "On · no network connection.".to_owned(),
+            Some(true) => format!("On · visible on {interfaces}."),
         };
 
         ScrollView::new()
@@ -225,56 +194,45 @@ impl Component for ReceiverTab {
             .child(
                 rect()
                     .width(Size::fill())
-                    .padding(Gaps::new(0., 0., 24., 0.))
-                    .child(text("Display name", size::H2, p.fg_default))
-                    .child(rect().margin(Gaps::new(6., 0., 0., 0.)).child(text(
-                        "What sender pickers show when they discover this host on the LAN.",
-                        size::BODY,
-                        p.fg_muted,
-                    )))
-                    .child(name_columns(&p, &today, &default_name))
-                    .child(override_row(&p, name_text, &input))
-                    .child(
-                        rect()
-                            .margin(Gaps::new(24., 0., 6., 0.))
-                            .child(caption("PEERS WILL SEE", &p)),
-                    )
-                    .child(peers_card(&p, preview, &wanted, status))
-                    .child(advertise_section(&p, &receiver)),
+                    .padding(Gaps::new(0., 16., 24., 0.))
+                    .child(name_section(&p, name_text, &input, &default_name))
+                    .child(advertise_section(&p, &receiver, status)),
             )
     }
 }
 
-/// The muted card previewing the name and records peers will see.
-fn peers_card(p: &Palette, name: String, wanted: &[&str], status: String) -> Rect {
-    rect()
-        .width(Size::fill())
-        .height(Size::px(72.))
-        .corner_radius(radius::ROW)
-        .background(Color::from(p.bg_surface_alt))
-        .padding(Gaps::new(10., 16., 0., 16.))
-        .child(text(name, size::BODY_LG, p.fg_default))
-        .child(rect().margin(Gaps::new(8., 0., 0., 0.)).child(mono(
-            service_types(wanted),
+/// The name other devices list this computer under.
+fn name_section(p: &Palette, value: State<String>, input: &NameInput, default_name: &str) -> Rect {
+    let hint = match input {
+        NameInput::Invalid(reason) => text(reason.clone(), size::CAPTION, p.signal_error),
+        NameInput::Default | NameInput::Name(_) => text(
+            format!("What phones and computers show when they look for a screen. Empty uses \"{default_name}\"."),
             size::CAPTION,
             p.fg_muted,
-        )))
-        .child(rect().margin(Gaps::new(4., 0., 0., 0.)).child(text(
-            status,
-            size::CAPTION,
-            p.fg_subtle,
-        )))
+        ),
+    };
+    rect()
+        .width(Size::fill())
+        .spacing(8.)
+        .child(text("Name", size::H2, p.fg_default))
+        .child(TextField::new(value, default_name.to_owned()).size(Size::px(480.), 40.))
+        .child(hint)
 }
 
 /// The advertise toggles and the idle-screen toggle.
-fn advertise_section(p: &Palette, receiver: &config::Receiver) -> Rect {
+fn advertise_section(p: &Palette, receiver: &config::Receiver, status: String) -> Rect {
     rect()
         .width(Size::fill())
-        .child(rect().margin(Gaps::new(20., 0., 6., 0.)).child(text(
-            "Advertise",
+        .child(rect().margin(Gaps::new(28., 0., 4., 0.)).child(text(
+            "Receive from",
             size::H2,
             p.fg_default,
         )))
+        .child(
+            rect()
+                .margin(Gaps::new(0., 0., 8., 0.))
+                .child(text(status, size::CAPTION, p.fg_muted)),
+        )
         .children(Advert::ALL.into_iter().map(|advert| {
             let compiled = advert.compiled();
             toggle_row(
@@ -318,69 +276,6 @@ fn advertise_section(p: &Palette, receiver: &config::Receiver) -> Rect {
                     .size(Size::px(200.), 32.)
                     .on_press(|()| Services::get().open_receiver_screen()),
             ),
-        )
-}
-
-/// TODAY and DEFAULT side by side.
-fn name_columns(p: &Palette, today: &str, default_name: &str) -> Rect {
-    let column = |key: &'static str, key_color, value: String, value_color, hint: &'static str| {
-        rect()
-            .width(Size::px(506.))
-            .spacing(4.)
-            .child(text(key, size::CAPTION, key_color))
-            .child(mono(value, size::BODY, value_color))
-            .child(paragraph_text(hint, size::CAPTION, p.fg_muted))
-    };
-    rect()
-        .width(Size::fill())
-        .margin(Gaps::new(20., 0., 0., 0.))
-        .horizontal()
-        .spacing(22.)
-        .child(column(
-            "TODAY",
-            p.fg_muted,
-            format!("\"{today}\""),
-            p.fg_default,
-            "What every receiver advertises in this session.",
-        ))
-        .child(column(
-            "DEFAULT",
-            p.accent,
-            format!("\"{default_name}\""),
-            p.accent,
-            "This device's model name, else its host name. Used while the override is empty.",
-        ))
-}
-
-/// The override field with its label, hint and validation line.
-fn override_row(p: &Palette, value: State<String>, input: &NameInput) -> Rect {
-    rect()
-        .width(Size::fill())
-        .margin(Gaps::new(20., 0., 0., 0.))
-        .horizontal()
-        .content(Content::Flex)
-        .child(
-            rect()
-                .width(Size::px(288.))
-                .spacing(4.)
-                .child(text("Device name (override)", size::BODY, p.fg_default))
-                .child(text(
-                    "mDNS label · 1–63 bytes · trimmed · no control chars.",
-                    size::CAPTION,
-                    p.fg_muted,
-                )),
-        )
-        .child(
-            rect()
-                .width(Size::px(600.))
-                .spacing(6.)
-                .child(TextField::new(value, "Empty uses the default name").size(Size::fill(), 40.))
-                .maybe_child(match input {
-                    NameInput::Invalid(reason) => {
-                        Some(text(reason.clone(), size::CAPTION, p.signal_error))
-                    }
-                    NameInput::Default | NameInput::Name(_) => None,
-                }),
         )
 }
 
@@ -455,14 +350,5 @@ mod tests {
             ..config::Protocols::default()
         };
         assert!(!wanted_receivers(&receiver, &off).contains(&"chromecast"));
-    }
-
-    #[test]
-    fn service_types_name_the_real_records() {
-        assert_eq!(service_types(&[]), "nothing advertised");
-        assert_eq!(
-            service_types(&["chromecast", "miracast"]),
-            "_googlecast._tcp · _display._tcp"
-        );
     }
 }

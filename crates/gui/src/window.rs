@@ -7,7 +7,6 @@ use std::time::Duration;
 use freya::prelude::*;
 use freya::radio::use_radio;
 
-use crate::services::Services;
 use crate::state::{AppChannel, AppState, NoticeAction, NoticeLevel, Page, StreamStatus};
 use crate::theme::{Palette, size};
 use crate::ui::{Toast, ToastTone, text, use_interaction, use_palette};
@@ -100,15 +99,12 @@ impl Component for Sidebar {
         let streams = use_radio::<AppState, AppChannel>(AppChannel::Streaming);
         let receiver = use_radio::<AppState, AppChannel>(AppChannel::Receiver);
         let network = use_radio::<AppState, AppChannel>(AppChannel::Network);
-        let services = use_consume::<Services>();
-        let mut protocols = use_state(|| None::<usize>);
-        use_hook(move || {
-            let manager = services.manager.clone();
-            spawn(async move {
-                let n = manager.read().await.registered_protocols().len();
-                protocols.set(Some(n));
-            });
-        });
+        let settings = use_radio::<AppState, AppChannel>(AppChannel::Settings);
+        let protocols = settings
+            .read()
+            .settings
+            .as_ref()
+            .map_or(0, crate::live::enabled_senders);
 
         let page = nav.read().page;
         let device_count = devices.read().devices.len();
@@ -131,7 +127,7 @@ impl Component for Sidebar {
                 rect()
                     .width(Size::flex(1.))
                     .height(Size::fill())
-                    .padding(Gaps::new(20., 12., 1., 12.))
+                    .padding(Gaps::new(20., 12., 20., 12.))
                     .content(Content::Flex)
                     .child(
                         rect()
@@ -147,7 +143,7 @@ impl Component for Sidebar {
                             .children(Page::ALL.into_iter().map(|target| {
                                 let count = match target {
                                     Page::Devices => Some(device_count),
-                                    Page::Protocols => *protocols.read(),
+                                    Page::Protocols => Some(protocols),
                                     Page::Activity | Page::Settings => None,
                                 };
                                 NavRow {

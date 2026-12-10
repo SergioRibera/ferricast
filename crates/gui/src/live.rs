@@ -98,6 +98,12 @@ fn senders(settings: &Settings) -> Vec<(&'static str, bool)> {
     senders
 }
 
+/// How many sender protocols `settings` keeps on.
+#[must_use]
+pub fn enabled_senders(settings: &Settings) -> usize {
+    senders(settings).iter().filter(|(_, on)| *on).count()
+}
+
 /// How one receiver is built; `None` when it should not run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ReceiverSpec {
