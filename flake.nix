@@ -311,6 +311,63 @@
             }
           );
 
+        # A NixOS system with the module, the firewall and the Miracast
+        # capabilities on: evaluating it runs the module's assertions, and
+        # the check looks at the wrapper and the desktop entry it installs
+        # without building the system.
+        checks = lib.optionalAttrs (buildable && pkgs.stdenv.hostPlatform.isLinux) {
+          nixos-module =
+            let
+              nixos = nixpkgs.lib.nixosSystem {
+                inherit system;
+                modules = [
+                  self.nixosModules.default
+                  {
+                    programs.ferricast = {
+                      enable = true;
+                      openFirewall = true;
+                      miracast.capabilities = true;
+                    };
+                    boot.loader.grub.enable = false;
+                    fileSystems."/" = {
+                      device = "none";
+                      fsType = "tmpfs";
+                    };
+                    system.stateVersion = "26.05";
+                  }
+                ];
+              };
+              inherit (nixos) config;
+              wrapper = config.security.wrappers.${pname};
+              installed = lib.findFirst (
+                p: p.name == ferricast.wrapped.name
+              ) (throw "ferricast is not in environment.systemPackages") config.environment.systemPackages;
+              firewall = config.networking.firewall;
+            in
+            assert lib.assertMsg (
+              wrapper.capabilities == "cap_net_admin,cap_net_raw,cap_net_bind_service+ep" && !wrapper.setuid
+            ) "the wrapper grants the wrong capabilities";
+            assert lib.assertMsg (
+              config.environment.sessionVariables.FERRICAST_PORT_MIN == "7300"
+            ) "the stream ports do not reach the session";
+            assert lib.assertMsg (lib.elem 7236 firewall.allowedTCPPorts) "the firewall misses Miracast";
+            pkgs.runCommand "${pname}-nixos-module-check"
+              {
+                nativeBuildInputs = [ pkgs.patchelf ];
+                # Forces the whole system's evaluation, assertions included.
+                toplevel = builtins.unsafeDiscardStringContext config.system.build.toplevel.drvPath;
+              }
+              ''
+                test ! -e ${installed}/bin
+                grep -qx 'Exec=${config.security.wrapperDir}/${pname} %U' ${installed}/share/applications/${pname}.desktop
+                test -L ${installed}/share/icons
+                # The wrapper clears LD_LIBRARY_PATH: the binary finds the
+                # driver and the window system's libraries by RPATH.
+                patchelf --print-rpath ${wrapper.source} | grep -q '^/run/opengl-driver/lib:.*vulkan-loader'
+                echo "$toplevel" > $out
+              '';
+        };
+
         apps.matrix = {
           type = "app";
           program = toString (pkgs.writeShellScript "${pname}-matrix" "echo '${matrix}'");

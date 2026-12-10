@@ -139,6 +139,23 @@ let
     startupWMClass = pname;
   };
 
+  # The binary the NixOS module grants network capabilities to (Miracast
+  # builds its Wi-Fi Direct group: addresses, DHCP). The capability wrapper
+  # drops LD_LIBRARY_PATH before it runs the program, so what the shell
+  # wrapper below puts there goes into the RPATH instead, in the same order
+  # and ahead of the build's.
+  capable =
+    pkgs.runCommand "${pname}-capable-${version}"
+      {
+        nativeBuildInputs = [ pkgs.patchelf ];
+        inherit (unwrapped) meta;
+      }
+      ''
+        install -Dm755 ${unwrapped}/bin/${pname} $out/bin/${pname}
+        bin=$out/bin/${pname}
+        patchelf --set-rpath "/run/opengl-driver/lib:${lib.makeLibraryPath dlopenLibs}:$(patchelf --print-rpath "$bin")" "$bin"
+      '';
+
   # `/run/opengl-driver/lib` first: on NixOS it holds the proprietary
   # driver's libcuda / libnvidia-encode, which NVENC and NVDEC dlopen.
   wrapped =
@@ -147,7 +164,7 @@ let
         {
           nativeBuildInputs = [ pkgs.makeWrapper ];
           inherit (unwrapped) meta;
-          passthru = { inherit unwrapped; };
+          passthru = { inherit unwrapped capable; };
         }
         ''
           makeWrapper ${unwrapped}/bin/${pname} $out/bin/${pname} \
@@ -227,6 +244,7 @@ in
     version
     cargoArtifacts
     unwrapped
+    capable
     wrapped
     bundled
     hostLibs
