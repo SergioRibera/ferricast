@@ -96,10 +96,6 @@ impl Services {
 
     /// Whether new senders wait for the user's Accept/Reject (Settings ·
     /// Receiver). Applies to the next sender.
-    #[allow(
-        dead_code,
-        reason = "called from the Settings, onboarding and tray surfaces built alongside"
-    )]
     pub fn set_confirm_incoming(&self, confirm: bool) {
         let window = confirm.then_some(crate::receiver::CONFIRM_WINDOW);
         let manager = self.manager.clone();
@@ -107,10 +103,6 @@ impl Services {
     }
 
     /// Open (or bring back) the fullscreen receiver screen.
-    #[allow(
-        dead_code,
-        reason = "called from the Settings, onboarding and tray surfaces built alongside"
-    )]
     pub fn open_receiver_screen(&self) {
         crate::receiver::show_screen(&self.station);
     }

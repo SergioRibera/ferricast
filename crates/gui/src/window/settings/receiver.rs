@@ -12,7 +12,9 @@ use crate::device_name;
 use crate::services::Services;
 use crate::state::{AppChannel, AppState};
 use crate::theme::{Palette, radius, size};
-use crate::ui::{TextField, Toggle, caption, mono, paragraph_text, text, use_palette};
+use crate::ui::{
+    Button, ButtonKind, TextField, Toggle, caption, mono, paragraph_text, text, use_palette,
+};
 
 /// The longest mDNS label: 63 bytes.
 const MAX_NAME_BYTES: usize = 63;
@@ -116,18 +118,21 @@ impl Advert {
     }
 }
 
-/// The receivers start-up builds from `receiver` (see `main.rs`), by the
-/// manager's protocol names.
-fn wanted_receivers(receiver: &config::Receiver) -> Vec<&'static str> {
+/// The receivers start-up builds (see `main.rs`): a protocol switched on
+/// in Settings · Protocols whose advertise toggle is on, by the manager's
+/// protocol names.
+fn wanted_receivers(receiver: &config::Receiver, protocols: &config::Protocols) -> Vec<&'static str> {
     let mut wanted = Vec::new();
-    if Advert::AirPlay.compiled() && receiver.advertise_airplay {
+    if Advert::AirPlay.compiled() && protocols.airplay && receiver.advertise_airplay {
         wanted.push("airplay");
     }
-    if Advert::Chromecast.compiled() && (receiver.advertise_chromecast || receiver.advertise_ferricast)
+    if Advert::Chromecast.compiled()
+        && protocols.chromecast
+        && (receiver.advertise_chromecast || receiver.advertise_ferricast)
     {
         wanted.push("chromecast");
     }
-    if receiver.advertise_miracast {
+    if protocols.miracast && receiver.advertise_miracast {
         wanted.push("miracast");
     }
     wanted
@@ -165,11 +170,11 @@ impl Component for ReceiverTab {
         let p = use_palette();
         let radio = use_radio::<AppState, AppChannel>(AppChannel::Settings);
         let network = use_radio::<AppState, AppChannel>(AppChannel::Network);
-        let receiver = radio
+        let (receiver, protocols) = radio
             .read()
             .settings
             .as_ref()
-            .map(|s| s.receiver.clone())
+            .map(|s| (s.receiver.clone(), s.protocols.clone()))
             .unwrap_or_default();
         let name_text = use_state(|| receiver.display_name.clone());
         let default_name = use_hook(device_name::default_display_name);
@@ -207,7 +212,7 @@ impl Component for ReceiverTab {
         };
         let today = device_name::advertised()
             .map_or_else(|| device_name::effective(&receiver.display_name), str::to_owned);
-        let wanted = wanted_receivers(&receiver);
+        let wanted = wanted_receivers(&receiver, &protocols);
         let interfaces = network.read().network.interfaces.join(", ");
         let status = match running.read().as_ref() {
             None => "Reading the running receivers…".to_owned(),
@@ -307,6 +312,23 @@ fn advertise_section(
             "True black for OLED panels",
             Toggle::new(receiver.amoled).on_change(move |on| update(radio, |r| r.amoled = on)),
         ))
+        .child(toggle_row(
+            p,
+            "Confirm incoming casts",
+            "Ask before a sender takes this screen · auto-rejects after 15 s",
+            Toggle::new(receiver.confirm_incoming).on_change(move |on| {
+                update(radio, |r| r.confirm_incoming = on);
+                Services::get().set_confirm_incoming(on);
+            }),
+        ))
+        .child(
+            rect().margin(Gaps::new(12., 0., 0., 0.)).child(
+                Button::new("Open receiver screen")
+                    .kind(ButtonKind::Quiet)
+                    .size(Size::px(200.), 32.)
+                    .on_press(|()| Services::get().open_receiver_screen()),
+            ),
+        )
 }
 
 /// TODAY and DEFAULT side by side.
@@ -420,9 +442,15 @@ mod tests {
             advertise_miracast: false,
             ..config::Receiver::default()
         };
-        let wanted = wanted_receivers(&receiver);
+        let protocols = config::Protocols::default();
+        let wanted = wanted_receivers(&receiver, &protocols);
         assert_eq!(wanted.contains(&"chromecast"), cfg!(feature = "chromecast"));
         assert!(!wanted.contains(&"miracast"));
+        let off = config::Protocols {
+            chromecast: false,
+            ..config::Protocols::default()
+        };
+        assert!(!wanted_receivers(&receiver, &off).contains(&"chromecast"));
     }
 
     #[test]
