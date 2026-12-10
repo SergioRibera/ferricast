@@ -160,9 +160,6 @@ pub struct Codecs {
     /// Remember the backend that opened for a configuration and try it
     /// first next time.
     pub selection_cache: bool,
-    /// Answer calls to the istmo plugin `ferricast.codec` on the app's
-    /// runtime.
-    pub publish_plugin: bool,
 }
 
 impl Default for Codecs {
@@ -175,7 +172,6 @@ impl Default for Codecs {
             aac_decoder: None,
             opus_encode_order: None,
             selection_cache: true,
-            publish_plugin: false,
         }
     }
 }
@@ -397,7 +393,6 @@ impl SettingsStore {
             h265_encode_order:   self.read_optional_string("codecs.h265_encode_order").await.or_else(|| defaults.h265_encode_order.clone()),
             h265_decode_order:   self.read_optional_string("codecs.h265_decode_order").await.or_else(|| defaults.h265_decode_order.clone()),
             selection_cache:     self.read_bool("codecs.selection_cache", defaults.selection_cache).await,
-            publish_plugin:      self.read_bool("codecs.publish_plugin",  defaults.publish_plugin).await,
         }
     }
 
@@ -475,7 +470,6 @@ impl SettingsStore {
         self.write_optional_string("codecs.h265_encode_order",   c.h265_encode_order.as_deref()).await;
         self.write_optional_string("codecs.h265_decode_order",   c.h265_decode_order.as_deref()).await;
         self.write_bool("codecs.selection_cache", c.selection_cache).await;
-        self.write_bool("codecs.publish_plugin", c.publish_plugin).await;
     }
 
     async fn save_capture(&self, c: &Capture) {

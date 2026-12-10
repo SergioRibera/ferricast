@@ -214,6 +214,8 @@ fn with(mut state: AppState, edit: impl FnOnce(&mut AppState)) -> AppState {
 fn main_window_snapshots() {
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     let _guard = runtime.enter();
+    // The Codecs tab shows the probe's result instead of its spinner.
+    runtime.block_on(crate::window::codecs_inventory());
 
     snap("devices-nearby", full_state());
     snap("devices-nearby-empty", empty_state());

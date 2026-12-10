@@ -1,4 +1,4 @@
-//! Settings page: title, the mono subtitle slot, the pill tab bar and the
+//! Settings page: title, the subtitle slot, the pill tab bar and the
 //! selected tab, scrolling when it is taller than the window.
 
 use freya::prelude::*;
@@ -8,11 +8,11 @@ use crate::config::Settings;
 use crate::services::Services;
 use crate::state::{AppChannel, AppState, SettingsTab};
 use crate::theme::{Palette, radius, size};
-use crate::ui::{mono, stroke, text, use_interaction, use_palette};
+use crate::ui::{stroke, text, use_interaction, use_palette};
 
 mod about;
 mod capture;
-mod codecs;
+pub(crate) mod codecs;
 mod general;
 mod gpu;
 pub(crate) mod permissions;
@@ -46,7 +46,7 @@ impl Component for SettingsPage {
                         rect()
                             .width(Size::fill())
                             .height(Size::px(19.))
-                            .maybe_child(subtitle.map(|s| mono(s, size::LABEL, p.fg_muted))),
+                            .maybe_child(subtitle.map(|s| text(s, size::LABEL, p.fg_muted))),
                     )
                     .child(TabBar { active: tab }),
             )
@@ -82,7 +82,7 @@ impl Component for SettingsPage {
     }
 }
 
-/// The mono line under the title, per tab, from what this build and
+/// The line under the title, per tab, from what this build and
 /// this machine have.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Subtitles {
@@ -100,9 +100,9 @@ impl Subtitles {
             .map(|g| g.len())
             .unwrap_or_default();
         let gpu = match gpus {
-            0 => "GPU · none detected · software codecs only".to_owned(),
-            1 => "GPU · 1 detected · mirrors CLI --gpu and --list-gpus".to_owned(),
-            n => format!("GPU · {n} detected · mirrors CLI --gpu and --list-gpus"),
+            0 => "No GPU found; codecs run on the processor.".to_owned(),
+            1 => "1 GPU found.".to_owned(),
+            n => format!("{n} GPUs found. Pick the one casts encode and decode on."),
         };
         Self {
             protocols: protocols::subtitle(),

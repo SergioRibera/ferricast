@@ -15,9 +15,11 @@ mod activity;
 mod devices;
 mod onboarding;
 mod protocols;
-mod settings;
+pub(crate) mod settings;
 
 pub use devices::DevicesPage;
+#[cfg(test)]
+pub(crate) use settings::codecs::inventory as codecs_inventory;
 pub use devices::manual::restore as restore_manual_devices;
 
 /// Width of the sidebar, its right rule included.

@@ -1,5 +1,5 @@
-//! Settings · Capture: the capture provider, the default source kind and
-//! the capture defaults a cast starts with.
+//! Settings · Capture: the default source kind and the capture defaults
+//! a cast starts with.
 
 use std::borrow::Cow;
 
@@ -10,44 +10,12 @@ use super::{Control, current, edit_settings, setting_row};
 use crate::config::SourceKind;
 use crate::state::{AppChannel, AppState};
 use crate::theme::{Palette, size};
-use crate::ui::{Select, Toggle, caption, card, mono, stroke, text, use_interaction, use_palette};
-
-/// The crate every capture goes through.
-const PROVIDER: &str = "istmo-screen-capture";
-/// Its version as the workspace lockfile resolved it.
-const PROVIDER_VERSION: &str = match option_env!("FERRICAST_CAPTURE_PROVIDER_VERSION") {
-    Some(version) => version,
-    None => "",
-};
-
-/// The platform backends the provider picks from on this OS, in its
-/// order of preference.
-const fn platform_backends() -> &'static str {
-    if cfg!(target_os = "linux") {
-        "ext-image-copy · wlr-screencopy · X11 (XShm) · Portal (xdg-desktop-portal + PipeWire)"
-    } else if cfg!(target_os = "windows") {
-        "Windows.Graphics.Capture · DXGI Desktop Duplication"
-    } else if cfg!(target_os = "macos") {
-        "ScreenCaptureKit"
-    } else if cfg!(target_os = "android") {
-        "MediaProjection"
-    } else {
-        "no capture backend on this platform"
-    }
-}
-
-fn provider_label() -> String {
-    if PROVIDER_VERSION.is_empty() {
-        PROVIDER.to_owned()
-    } else {
-        format!("{PROVIDER} {PROVIDER_VERSION}")
-    }
-}
+use crate::ui::{Select, Toggle, caption, mono, stroke, text, use_interaction, use_palette};
 
 /// The subtitle of the tab.
 #[must_use]
 pub fn subtitle() -> String {
-    format!("Capture · provider = {}", provider_label())
+    "What a cast sends when you don't pick each time.".to_owned()
 }
 
 /// The monitors the default can be chosen from, as `(id, label)`.
@@ -61,10 +29,6 @@ enum Monitors {
 pub struct CaptureTab;
 
 impl Component for CaptureTab {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the column reads top to bottom: provider, source kind, defaults"
-    )]
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let settings_radio = use_radio::<AppState, AppChannel>(AppChannel::Settings);
@@ -75,14 +39,6 @@ impl Component for CaptureTab {
                 monitors.set(Monitors::Ready(crate::system_sources::monitors().await));
             });
         });
-        let enumerated = crate::local::sources()
-            .map(|s| {
-                s.capabilities()
-                    .iter()
-                    .map(|c| format!("{c:?}").to_lowercase())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
 
         let selected_monitor = capture.default_monitor.clone().unwrap_or_default();
         let monitor_options: Vec<(String, Cow<'static, str>)> = match &*monitors.read() {
@@ -116,35 +72,8 @@ impl Component for CaptureTab {
         rect()
             .width(Size::fill())
             .child(
-                card(&p)
-                    .height(Size::px(128.))
-                    .padding(Gaps::new(14., 24., 0., 24.))
-                    .child(text("Capture provider", size::BODY_LG, p.fg_default))
-                    .child(
-                        rect()
-                            .margin(Gaps::new(6., 0., 0., 0.))
-                            .child(mono(provider_label(), size::BODY_LG, p.accent)),
-                    )
-                    .child(
-                        rect()
-                            .margin(Gaps::new(4., 0., 0., 0.))
-                            .child(text(platform_backends(), size::LABEL, p.fg_muted)),
-                    )
-                    .child(
-                        rect().margin(Gaps::new(7., 0., 0., 0.)).child(text(
-                            if enumerated.is_empty() {
-                                "This session lists no sources up front: the system picker chooses at cast time.".to_owned()
-                            } else {
-                                format!("This session lists: {}.", enumerated.join(", "))
-                            },
-                            size::CAPTION,
-                            p.fg_subtle,
-                        )),
-                    ),
-            )
-            .child(
                 rect()
-                    .margin(Gaps::new(20., 0., 8., 0.))
+                    .margin(Gaps::new(0., 0., 8., 0.))
                     .child(caption("SOURCE KIND · at cast time", &p)),
             )
             .child(
