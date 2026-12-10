@@ -94,6 +94,10 @@ struct Daemon {
     picker_rx: Option<mpsc::Receiver<PickerRequest>>,
     receiver_window_rx: Option<mpsc::Receiver<ReceiverWindowReq>>,
     hidden: bool,
+    /// Open the receiver screen once the window is up.
+    receive: bool,
+    /// Name this machine advertises as a receiver.
+    receiver_name: String,
     /// Persisted preferences, read before the window opens so the first
     /// paint already uses the user's theme.
     settings: config::Settings,
@@ -316,6 +320,12 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
         tracing::info!(%gpu, "GPU preference set");
         manager_builder = manager_builder.with_gpu(gpu);
     }
+    // A sender waits for the user's Accept only when someone is there to
+    // answer; `--background` keeps accepting every sender.
+    if !args.background && persisted.receiver.confirm_incoming {
+        manager_builder = manager_builder.with_incoming_confirmation(receiver::CONFIRM_WINDOW);
+    }
+    let receive = args.receive || persisted.general.start_receiver;
 
     let (manager, manager_events) = manager_builder
         // Sink factory: per-session, allocate video+audio channels
@@ -466,6 +476,8 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
         picker_rx: Some(picker_rx),
         receiver_window_rx: Some(receiver_window_rx),
         hidden: args.background,
+        receive,
+        receiver_name: args.receiver_name.clone(),
         settings: persisted,
         settings_store,
         library,
@@ -512,6 +524,8 @@ fn run_window(daemon: &mut Daemon) {
     };
     state.network.interfaces = system_sources::listening_interfaces();
     state.receiver.code = pairing::idle_code();
+    state.receiver.host = std::mem::take(&mut daemon.receiver_name);
+    let receive = daemon.receive;
     let theme_mode = state.theme;
     let station = RadioStation::create_global(state);
     let mut pump_station = station;
@@ -553,6 +567,16 @@ fn run_window(daemon: &mut Daemon) {
             .with_global_context(services)
             .with_global_context(station)
             .with_task(move |proxy| async move {
+                if receive {
+                    let mut station = station;
+                    let _ = proxy
+                        .post_callback(move |ctx| {
+                            let window = ctx.launch_window(receiver::screen_config(station));
+                            station.write_channel(state::AppChannel::Receiver).receiver.screen =
+                                Some(window);
+                        })
+                        .await;
+                }
                 // Drain manager events into the state, and exit cleanly
                 // on Ctrl-C so `--background` can still be stopped from
                 // the launching terminal.

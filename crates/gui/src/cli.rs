@@ -64,6 +64,11 @@ pub struct Cli {
     #[arg(long, global = true, requires = "port_min", env = "FERRICAST_PORT_MAX")]
     pub port_max: Option<u16>,
 
+    /// Open the fullscreen receiver screen (name, pairing code, incoming
+    /// casts) at start, as Settings · General "Start as receiver" does.
+    #[arg(long)]
+    pub receive: bool,
+
     /// Name this machine shows in `AirPlay` menus.
     #[arg(long, default_value = DEFAULT_RECEIVER_NAME)]
     pub receiver_name: String,

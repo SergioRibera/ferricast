@@ -579,27 +579,6 @@ impl App for ReceiverWindowApp {
         let video_n = counters.video_frames.load(Ordering::Relaxed);
         let audio_n = counters.audio_frames.load(Ordering::Relaxed);
 
-        let raw_title = receiver_title(&remote, &info);
-        let title = if ended_now {
-            format!("● Stream ended — {raw_title}")
-        } else {
-            raw_title
-        };
-        let codec_line = if ended_now {
-            "sender disconnected — last frame frozen".to_string()
-        } else {
-            codec_line(&info)
-        };
-        let title_color = if ended_now {
-            (200, 140, 140)
-        } else {
-            (230, 230, 240)
-        };
-        let meta_color = if ended_now {
-            (120, 120, 130)
-        } else {
-            (200, 200, 220)
-        };
         let video_meta = info.video.as_ref().map_or_else(
             || "no video".to_string(),
             |v| format!("{} — {} frames", codec_label_video(v.codec), video_n),
@@ -616,6 +595,16 @@ impl App for ReceiverWindowApp {
                 )
             },
         );
+        let debug = vec![
+            format!(
+                "{} · from {}{}",
+                codec_line(&info),
+                remote.addr,
+                if ended_now { " · stream ended" } else { "" }
+            ),
+            video_meta,
+            audio_meta,
+        ];
 
         let audio_only = info.video.is_none();
         let render_slot = video_slot.clone();
@@ -635,54 +624,19 @@ impl App for ReceiverWindowApp {
         });
         rect()
             .expanded()
-            .background((10, 10, 14))
-            .vertical()
-            .child(
-                // Video region — fills as much height as possible.
-                rect()
-                    .width(Size::fill())
-                    .height(Size::flex(1.))
-                    .background((0, 0, 0))
-                    .center()
-                    // Audio-only media: no picture will come, say so
-                    // instead of leaving the region blank.
-                    .maybe_child(audio_only.then(|| {
-                        label()
-                            .text("Audio only")
-                            .font_size(20.)
-                            .color((150, 150, 170))
-                    }))
-                    .maybe_child((!audio_only).then(|| rect().expanded().background(on_render))),
-            )
-            .child(
-                // Metadata strip across the bottom.
-                rect()
-                    .width(Size::fill())
-                    .background((18, 18, 24))
-                    .padding(Gaps::new(12., 16., 12., 16.))
-                    .vertical()
-                    .spacing(4.)
-                    .child(label().text(title).font_size(16.).color(title_color))
-                    .child(
-                        label()
-                            .text(codec_line)
-                            .font_size(11.)
-                            .color((160, 160, 180)),
-                    )
-                    .child(
-                        rect()
-                            .horizontal()
-                            .spacing(16.)
-                            .child(label().text(video_meta).font_size(11.).color(meta_color))
-                            .child(label().text(audio_meta).font_size(11.).color(meta_color)),
-                    )
-                    .child(
-                        label()
-                            .text(format!("from {}", remote.addr))
-                            .font_size(10.)
-                            .color((130, 130, 150)),
-                    ),
-            )
+            .background(Color::BLACK)
+            .maybe_child((!audio_only).then(|| rect().expanded().background(on_render)))
+            .child(crate::receiver::LiveOverlay {
+                remote_id: remote.id,
+                sender: remote
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| remote.addr.to_string()),
+                audio_only,
+                watch_silence: !info.is_live,
+                counters,
+                debug,
+            })
     }
 }
 
@@ -697,15 +651,20 @@ pub async fn open_receiver_window(
     audio_rx: mpsc::Receiver<AudioBuf>,
 ) -> freya::winit::window::WindowId {
     let title = receiver_title(&remote, &info);
+    // Over the receiver screen the cast takes the whole display, like
+    // the idle screen it replaces.
+    let fullscreen = crate::receiver::fullscreen_live(&crate::services::Services::get().station)
+        .then_some(freya::winit::monitor::Fullscreen::Borderless(None));
     let app = ReceiverWindowApp::new(remote, info, counters, video_rx, audio_rx);
-    let mut config = WindowConfig::new_app(app)
+    let mut config = crate::services::app_window(WindowConfig::new_app(app))
         .with_size(720., 480.)
-        .with_background((10, 10, 14))
+        .with_background(Color::BLACK)
         .with_app_id("rs.sergioribera.ferricast.Receiver")
         .with_window_attributes(move |attrs, _| {
             attrs
                 .with_title(title.clone())
                 .with_window_level(WindowLevel::Normal)
+                .with_fullscreen(fullscreen)
         });
     if let Some(renderer) = VideoReceiver::preferred_renderer() {
         config = config.with_renderer(renderer);

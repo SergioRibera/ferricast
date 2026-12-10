@@ -2,10 +2,10 @@
 //! event only re-renders what it touches.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ferricast::prelude::*;
-use ferricast::{ManagerEvent, PairingChallenge, PairingResponse};
+use ferricast::{ManagerEvent, PairingChallenge, PairingResponse, PlaybackState};
 use freya::radio::RadioChannel;
 use uuid::Uuid;
 
@@ -182,6 +182,8 @@ pub struct IncomingRequest {
     pub sender: String,
     pub protocol: &'static str,
     pub addr: String,
+    /// How long the manager holds the sender for an answer.
+    pub confirm_within: Duration,
 }
 
 /// What the receiver side shows.
@@ -195,6 +197,15 @@ pub struct ReceiverState {
     pub incoming: Vec<IncomingRequest>,
     /// Protocol of every receiver session a sender opened, until it ends.
     pub protocols: HashMap<Uuid, &'static str>,
+    /// Name this machine advertises, shown top-left on the idle screen.
+    pub host: String,
+    /// Remote sender id of every connected session, by receiver id; a
+    /// receiver window knows its remote, the manager wants the session.
+    pub remotes: HashMap<Uuid, Uuid>,
+    /// Sessions whose sender last reported them playing.
+    pub playing: HashSet<Uuid>,
+    /// The fullscreen receiver screen, while it is open.
+    pub screen: Option<freya::winit::window::WindowId>,
 }
 
 impl ReceiverState {
@@ -204,6 +215,22 @@ impl ReceiverState {
         self.live
             .keys()
             .any(|id| self.protocols.get(id).is_some_and(|p| *p == protocol))
+    }
+
+    /// Session of the remote sender `remote_id`, while connected.
+    #[must_use]
+    pub fn session_of(&self, remote_id: Uuid) -> Option<Uuid> {
+        self.remotes
+            .iter()
+            .find_map(|(session, remote)| (*remote == remote_id).then_some(*session))
+    }
+
+    fn forget(&mut self, receiver_id: Uuid) {
+        self.incoming.retain(|r| r.receiver_id != receiver_id);
+        self.live.remove(&receiver_id);
+        self.remotes.remove(&receiver_id);
+        self.playing.remove(&receiver_id);
+        self.protocols.remove(&receiver_id);
     }
 }
 
@@ -333,9 +360,15 @@ impl AppState {
             | ManagerEvent::ReceiverStarted { .. }
             | ManagerEvent::ReceiverStopped { .. } => vec![AppChannel::Receiver],
             ManagerEvent::ReceiverError { .. } => vec![AppChannel::Receiver, AppChannel::Notices],
-            ManagerEvent::PairingRequired { .. }
-            | ManagerEvent::ReceiverPin { .. }
-            | ManagerEvent::ReceiverStateChanged { .. } => vec![],
+            ManagerEvent::ReceiverStateChanged { receiver_id, state } => {
+                let playing = matches!(state, PlaybackState::Playing);
+                if self.receiver.playing.contains(receiver_id) == playing {
+                    vec![]
+                } else {
+                    vec![AppChannel::Receiver]
+                }
+            }
+            ManagerEvent::PairingRequired { .. } | ManagerEvent::ReceiverPin { .. } => vec![],
         }
     }
 
@@ -468,15 +501,19 @@ impl AppState {
                 receiver_id,
                 protocol,
                 remote,
-                ..
+                confirm_within,
             } => {
                 self.receiver.protocols.insert(*receiver_id, protocol);
-                self.receiver.incoming.push(IncomingRequest {
-                    receiver_id: *receiver_id,
-                    sender: remote.name.clone().unwrap_or_else(|| remote.addr.to_string()),
-                    protocol,
-                    addr: remote.addr.to_string(),
-                });
+                self.receiver.remotes.insert(*receiver_id, remote.id);
+                if let Some(confirm_within) = confirm_within {
+                    self.receiver.incoming.push(IncomingRequest {
+                        receiver_id: *receiver_id,
+                        sender: remote.name.clone().unwrap_or_else(|| remote.addr.to_string()),
+                        protocol,
+                        addr: remote.addr.to_string(),
+                        confirm_within: *confirm_within,
+                    });
+                }
                 false
             }
             ManagerEvent::ReceiverStarted {
@@ -492,18 +529,22 @@ impl AppState {
                 false
             }
             ManagerEvent::ReceiverStopped { receiver_id } => {
-                self.receiver.incoming.retain(|r| r.receiver_id != *receiver_id);
-                self.receiver.live.remove(receiver_id);
-                self.receiver.protocols.remove(receiver_id);
+                self.receiver.forget(*receiver_id);
+                false
+            }
+            ManagerEvent::ReceiverStateChanged { receiver_id, state } => {
+                if matches!(state, PlaybackState::Playing) {
+                    self.receiver.playing.insert(*receiver_id);
+                } else {
+                    self.receiver.playing.remove(receiver_id);
+                }
                 false
             }
             ManagerEvent::ReceiverError {
                 receiver_id,
                 message,
             } => {
-                self.receiver.incoming.retain(|r| r.receiver_id != *receiver_id);
-                self.receiver.live.remove(receiver_id);
-                self.receiver.protocols.remove(receiver_id);
+                self.receiver.forget(*receiver_id);
                 self.notify(
                     NoticeLevel::Error,
                     format!("Incoming cast failed: {message}"),
@@ -511,9 +552,7 @@ impl AppState {
                 );
                 false
             }
-            ManagerEvent::PairingRequired { .. }
-            | ManagerEvent::ReceiverPin { .. }
-            | ManagerEvent::ReceiverStateChanged { .. } => false,
+            ManagerEvent::PairingRequired { .. } | ManagerEvent::ReceiverPin { .. } => false,
         }
     }
 
@@ -625,6 +664,60 @@ mod tests {
         }
         assert_eq!(state.notices.len(), MAX_NOTICES);
         assert_eq!(state.notices[0].text, "n2");
+    }
+
+    fn incoming(confirm_within: Option<Duration>) -> (ManagerEvent, Uuid, Uuid) {
+        let receiver_id = Uuid::new_v4();
+        let remote_id = Uuid::new_v4();
+        let event = ManagerEvent::ReceiverIncoming {
+            receiver_id,
+            protocol: "airplay",
+            remote: ferricast::RemoteSender {
+                id: remote_id,
+                addr: std::net::IpAddr::from([192, 168, 1, 20]),
+                name: Some("Sergio's Mac".into()),
+            },
+            confirm_within,
+        };
+        (event, receiver_id, remote_id)
+    }
+
+    #[test]
+    fn only_senders_waiting_for_an_answer_raise_the_confirm_card() {
+        let mut state = AppState::default();
+        let (accepted, _, remote) = incoming(None);
+        state.apply(&accepted);
+        assert!(state.receiver.incoming.is_empty());
+        assert!(state.receiver.session_of(remote).is_some());
+
+        let (waiting, id, _) = incoming(Some(Duration::from_secs(15)));
+        state.apply(&waiting);
+        assert_eq!(state.receiver.incoming.len(), 1);
+        assert_eq!(state.receiver.incoming[0].sender, "Sergio's Mac");
+        state.apply(&ManagerEvent::ReceiverStopped { receiver_id: id });
+        assert!(state.receiver.incoming.is_empty());
+        assert!(!state.receiver.remotes.contains_key(&id));
+    }
+
+    #[test]
+    fn playing_state_rerenders_only_when_it_flips() {
+        let mut state = AppState::default();
+        let (event, id, _) = incoming(None);
+        state.apply(&event);
+        let playing = ManagerEvent::ReceiverStateChanged {
+            receiver_id: id,
+            state: PlaybackState::Playing,
+        };
+        assert_eq!(state.channels_for(&playing), vec![AppChannel::Receiver]);
+        state.apply(&playing);
+        assert!(state.channels_for(&playing).is_empty());
+        let paused = ManagerEvent::ReceiverStateChanged {
+            receiver_id: id,
+            state: PlaybackState::Paused,
+        };
+        assert_eq!(state.channels_for(&paused), vec![AppChannel::Receiver]);
+        state.apply(&paused);
+        assert!(!state.receiver.playing.contains(&id));
     }
 
     #[test]

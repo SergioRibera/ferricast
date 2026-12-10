@@ -84,6 +84,11 @@ pub struct Receiver {
     pub advertise_miracast: bool,
     pub airplay_pin: bool,
     pub advertise_video: bool,
+    /// True-black receiver screen for OLED panels.
+    pub amoled: bool,
+    /// Ask before a sender may cast to this machine (desktop app only;
+    /// `--background` always accepts).
+    pub confirm_incoming: bool,
 }
 
 impl Default for Receiver {
@@ -96,6 +101,8 @@ impl Default for Receiver {
             advertise_miracast: true,
             airplay_pin: false,
             advertise_video: true,
+            amoled: false,
+            confirm_incoming: true,
         }
     }
 }
@@ -339,6 +346,8 @@ impl SettingsStore {
             advertise_miracast:   self.read_bool("receiver.advertise_miracast",   defaults.advertise_miracast).await,
             airplay_pin:          self.read_bool("receiver.airplay_pin",          defaults.airplay_pin).await,
             advertise_video:      self.read_bool("receiver.advertise_video",      defaults.advertise_video).await,
+            amoled:               self.read_bool("receiver.amoled",               defaults.amoled).await,
+            confirm_incoming:     self.read_bool("receiver.confirm_incoming",     defaults.confirm_incoming).await,
         }
     }
 
@@ -411,6 +420,8 @@ impl SettingsStore {
         self.write_bool("receiver.advertise_miracast",   r.advertise_miracast).await;
         self.write_bool("receiver.airplay_pin",          r.airplay_pin).await;
         self.write_bool("receiver.advertise_video",      r.advertise_video).await;
+        self.write_bool("receiver.amoled",               r.amoled).await;
+        self.write_bool("receiver.confirm_incoming",     r.confirm_incoming).await;
     }
 
     async fn save_protocols(&self, p: &Protocols) {

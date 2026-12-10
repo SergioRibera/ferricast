@@ -66,6 +66,54 @@ impl Services {
         let manager = self.manager.clone();
         tokio::spawn(async move { manager.read().await.stop_all_streams().await });
     }
+
+    /// Accept or reject a sender waiting on the receiver screen. The card
+    /// goes at once; the manager confirms with its own events.
+    pub fn answer_incoming(&self, receiver_id: Uuid, decision: ferricast::IncomingDecision) {
+        let mut station = self.station;
+        station
+            .write_channel(AppChannel::Receiver)
+            .receiver
+            .incoming
+            .retain(|r| r.receiver_id != receiver_id);
+        let manager = self.manager.clone();
+        tokio::spawn(async move {
+            if !manager.read().await.answer_incoming(receiver_id, decision) {
+                tracing::debug!(%receiver_id, "incoming cast already gone");
+            }
+        });
+    }
+
+    /// End a receiver session from this side (the live screen's Stop).
+    pub fn stop_receiver_session(&self, receiver_id: Uuid) {
+        let manager = self.manager.clone();
+        tokio::spawn(async move {
+            if !manager.read().await.stop_receiver_session(receiver_id) {
+                tracing::debug!(%receiver_id, "receiver session already gone");
+            }
+        });
+    }
+
+    /// Whether new senders wait for the user's Accept/Reject (Settings ·
+    /// Receiver). Applies to the next sender.
+    #[allow(
+        dead_code,
+        reason = "called from the Settings, onboarding and tray surfaces built alongside"
+    )]
+    pub fn set_confirm_incoming(&self, confirm: bool) {
+        let window = confirm.then_some(crate::receiver::CONFIRM_WINDOW);
+        let manager = self.manager.clone();
+        tokio::spawn(async move { manager.read().await.set_incoming_confirmation(window) });
+    }
+
+    /// Open (or bring back) the fullscreen receiver screen.
+    #[allow(
+        dead_code,
+        reason = "called from the Settings, onboarding and tray surfaces built alongside"
+    )]
+    pub fn open_receiver_screen(&self) {
+        crate::receiver::show_screen(&self.station);
+    }
 }
 
 /// Give a new top-level window the shared state and services, so its
@@ -91,5 +139,15 @@ impl Services {
     #[must_use]
     pub fn palette(&self) -> crate::theme::Palette {
         crate::theme::resolve(self.station.peek().theme, false).palette()
+    }
+
+    /// Background of the receiver screen (the AMOLED override included),
+    /// for the window before it renders.
+    #[must_use]
+    pub fn receiver_canvas(&self) -> crate::theme::Rgb {
+        let state = self.station.peek();
+        let amoled = state.settings.as_ref().is_some_and(|s| s.receiver.amoled);
+        crate::theme::ReceiverPalette::for_theme(crate::theme::resolve(state.theme, false), amoled)
+            .canvas
     }
 }

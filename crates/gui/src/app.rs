@@ -120,6 +120,7 @@ async fn run_window_listener(
                 }
                 Some(UiCommand::ReceiverSession { receiver_id, remote_id }) => {
                     sessions.insert(receiver_id, remote_id);
+                    crate::receiver::on_session(&crate::services::Services::get().station, receiver_id);
                 }
                 Some(UiCommand::ReceiverPin { receiver_id, pin }) => {
                     if let Some(old) = pins.remove(&receiver_id) {
