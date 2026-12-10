@@ -63,6 +63,99 @@ impl From<Rgb> for Color {
     }
 }
 
+/// 8-bit RGB with alpha, stored as `#RRGGBBAA` (a user-picked colour).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Rgba {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl Rgba {
+    #[must_use]
+    pub const fn new(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self { r, g, b, a }
+    }
+
+    /// The colour without its alpha.
+    #[must_use]
+    pub const fn rgb(self) -> Rgb {
+        Rgb(self.r, self.g, self.b)
+    }
+
+    /// `#RRGGBB`, upper case.
+    #[must_use]
+    pub fn hex(self) -> String {
+        format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+    }
+
+    /// `#RRGGBB` or `#RRGGBBAA`, the `#` optional; `None` for anything
+    /// else.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let digits = text.trim().trim_start_matches('#');
+        if !digits.is_ascii() || !matches!(digits.len(), 6 | 8) {
+            return None;
+        }
+        let byte = |at: usize| {
+            digits
+                .get(at..at + 2)
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+        };
+        Some(Self {
+            r: byte(0)?,
+            g: byte(2)?,
+            b: byte(4)?,
+            a: if digits.len() == 8 { byte(6)? } else { 255 },
+        })
+    }
+
+    /// This colour with its alpha scaled by `opacity` (0 to 1).
+    #[must_use]
+    pub fn faded(self, opacity: f32) -> Color {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 0..=255 first"
+        )]
+        let a = (f32::from(self.a) * opacity.clamp(0., 1.)).round().clamp(0., 255.) as u8;
+        Color::from_argb(a, self.r, self.g, self.b)
+    }
+}
+
+impl From<Rgb> for Rgba {
+    fn from(Rgb(r, g, b): Rgb) -> Self {
+        Self { r, g, b, a: 255 }
+    }
+}
+
+impl From<Rgba> for Color {
+    fn from(c: Rgba) -> Self {
+        Self::from_argb(c.a, c.r, c.g, c.b)
+    }
+}
+
+impl std::fmt::Display for Rgba {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "#{:02X}{:02X}{:02X}{:02X}", self.r, self.g, self.b, self.a)
+    }
+}
+
+impl serde::Serialize for Rgba {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Rgba {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("not a #RRGGBBAA colour: {text}")))
+    }
+}
+
 /// Semantic colour tokens. Component code reads these, never a hex value.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {

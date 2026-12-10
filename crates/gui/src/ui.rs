@@ -14,6 +14,7 @@ use crate::theme::{MONO, Palette, ResolvedTheme, Rgb, SANS, resolve};
 mod avatar;
 mod button;
 mod chip;
+mod color_picker;
 mod field;
 mod menu;
 mod progress;
@@ -25,6 +26,7 @@ mod toggle;
 pub use avatar::Avatar;
 pub use button::{Button, ButtonKind};
 pub use chip::{Chip, ChipTone};
+pub use color_picker::{ColorPicker, PickerColors};
 pub use field::TextField;
 pub use menu::{Menu, MenuEntry};
 pub use progress::progress_bar;
@@ -71,6 +73,27 @@ fn single_line(
         .font_size(size)
         .line_height(1.2)
         .color(Color::from(color))
+        .max_lines(1)
+        .text_overflow(TextOverflow::Ellipsis)
+}
+
+/// Single-line text in a family the user chose, falling back to Inter
+/// for what that family lacks (or when it is not installed).
+pub fn styled_text(
+    content: impl Into<Cow<'static, str>>,
+    family: &str,
+    size: f32,
+    weight: u16,
+    color: impl Into<Color>,
+) -> Label {
+    label()
+        .text(content)
+        .maybe(family != SANS, |l| l.font_family(family.to_owned()))
+        .font_family(SANS)
+        .font_size(size)
+        .font_weight(i32::from(weight))
+        .line_height(1.2)
+        .color(color.into())
         .max_lines(1)
         .text_overflow(TextOverflow::Ellipsis)
 }
