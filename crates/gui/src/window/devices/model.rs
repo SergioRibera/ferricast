@@ -38,6 +38,17 @@ pub enum RowState {
     Connecting,
 }
 
+impl RowState {
+    /// A stream runs or is starting on this row; such rows sort first.
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        matches!(
+            self,
+            Self::Negotiating | Self::Live { .. } | Self::Reconnecting { .. }
+        )
+    }
+}
+
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowModel {
@@ -339,8 +350,10 @@ fn failure_line(message: &str) -> String {
 }
 
 fn order(a: &RowModel, b: &RowModel) -> Ordering {
-    b.pinned
-        .cmp(&a.pinned)
+    b.state
+        .is_active()
+        .cmp(&a.state.is_active())
+        .then(b.pinned.cmp(&a.pinned))
         .then(b.is_default.cmp(&a.is_default))
         .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
         .then_with(|| a.id.cmp(&b.id))

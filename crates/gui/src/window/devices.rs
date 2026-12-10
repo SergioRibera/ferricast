@@ -151,25 +151,26 @@ impl Component for DevicesPage {
                     .into_element()
             }
         } else {
-            ScrollView::new()
+            rect()
                 .width(Size::fill())
                 .height(Size::flex(1.))
-                .margin(Gaps::new(16., 0., 0., 0.))
-                .spacing(ROW_GAP)
-                .children(rows.into_iter().map(|model| {
-                    rect()
-                        .key(model.id.clone())
-                        .width(Size::fill())
-                        .child(DeviceRow {
-                            model,
-                            menu,
-                            hovered,
-                            focused,
-                            rename,
-                            reasons: reasons.clone(),
-                        })
-                        .into_element()
-                }))
+                .padding(Gaps::new(16., 0., 0., 0.))
+                .child(ScrollView::new().expanded().spacing(ROW_GAP).children(
+                    rows.into_iter().map(|model| {
+                        rect()
+                            .key(model.id.clone())
+                            .width(Size::fill())
+                            .child(DeviceRow {
+                                model,
+                                menu,
+                                hovered,
+                                focused,
+                                rename,
+                                reasons: reasons.clone(),
+                            })
+                            .into_element()
+                    }),
+                ))
                 .into_element()
         };
 

@@ -245,6 +245,7 @@ impl Component for DeviceRow {
             .child(
                 rect()
                     .position(Position::new_absolute().top(27.).right(16.))
+                    .layer(Layer::Relative(1))
                     .child(MoreGlyph {
                         on_press: EventHandler::new(move |()| {
                             let open = menu.peek().as_deref() == Some(menu_id.as_str());

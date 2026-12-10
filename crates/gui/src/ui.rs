@@ -49,22 +49,33 @@ pub fn use_palette() -> Palette {
     use_theme().palette()
 }
 
-/// Single-line Inter text at the file's 1.2 line height, ellipsised when
-/// it does not fit.
+/// Single-line Inter text at a 1.2 line height, ellipsised when it does
+/// not fit.
 pub fn text(content: impl Into<Cow<'static, str>>, size: f32, color: Rgb) -> Label {
+    single_line(content, SANS, size, color)
+}
+
+/// Single-line `JetBrains Mono` text.
+pub fn mono(content: impl Into<Cow<'static, str>>, size: f32, color: Rgb) -> Label {
+    single_line(content, MONO, size, color)
+}
+
+/// `font_family` appends to a fallback list, so each family gets its own
+/// builder instead of overriding another.
+fn single_line(
+    content: impl Into<Cow<'static, str>>,
+    family: &'static str,
+    size: f32,
+    color: Rgb,
+) -> Label {
     label()
         .text(content)
-        .font_family(SANS)
+        .font_family(family)
         .font_size(size)
         .line_height(1.2)
         .color(Color::from(color))
         .max_lines(1)
         .text_overflow(TextOverflow::Ellipsis)
-}
-
-/// Single-line `JetBrains Mono` text.
-pub fn mono(content: impl Into<Cow<'static, str>>, size: f32, color: Rgb) -> Label {
-    text(content, size, color).font_family(MONO)
 }
 
 /// Wrapping Inter text for hints and body copy.
