@@ -333,6 +333,17 @@ fn window_snapshots() {
     snap_app("tray-popup", (360., 540.), full_state(), popup);
     snap_app("tray-popup-empty", (360., 540.), empty_state(), popup);
 
+    let cards = || {
+        use crate::window::settings::permissions::matrix::{CardCopy, Grant, MatrixCard, Platform};
+        rect()
+            .expanded()
+            .padding(16.)
+            .spacing(16.)
+            .child(MatrixCard::new(CardCopy::matrix(Platform::Linux, Grant::Granted)))
+            .child(MatrixCard::new(CardCopy::matrix(Platform::Linux, Grant::Needs)))
+    };
+    snap_app("permission-cards", (420., 640.), full_state(), cards);
+
     let picker = || crate::picker::view::SourcePicker {
         subtitle: "for Living-room Chromecast".to_owned(),
         on_reply: EventHandler::new(|_| {}),
