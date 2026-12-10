@@ -319,3 +319,40 @@ impl Fetcher {
         Ok(remotes)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads the live providers that need no key:
+    /// `cargo test -p ferricast-gui -- --ignored live_providers`.
+    #[tokio::test]
+    #[ignore = "talks to bing.com, api.nasa.gov and wikipedia.org"]
+    async fn live_providers() {
+        let fetcher = Fetcher::new().expect("client builds");
+        let bing = fetcher
+            .list(&SourceKind::Bing, None)
+            .await
+            .expect("Bing answers");
+        let picture = fetcher
+            .picture(&bing[0], 40 << 20)
+            .await
+            .expect("Bing image downloads");
+        assert!(super::super::picture::dimensions(&picture).is_some_and(|(w, _)| w >= 1280));
+        let page = SourceKind::WebPage {
+            url: "en.wikipedia.org/wiki/Salar_de_Uyuni".to_owned(),
+        };
+        assert!(
+            !fetcher
+                .list(&page, None)
+                .await
+                .expect("the page answers")
+                .is_empty()
+        );
+        // APOD is often down; this one only reports.
+        match fetcher.list(&SourceKind::Nasa, None).await {
+            Ok(days) => assert!(!days.is_empty()),
+            Err(e) => tracing::warn!("APOD: {e}"),
+        }
+    }
+}
