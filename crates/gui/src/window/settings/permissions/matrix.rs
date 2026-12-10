@@ -11,7 +11,7 @@ use freya::radio::use_radio;
 
 use crate::state::{AppChannel, AppState, Page, SettingsTab};
 use crate::theme::{Palette, Rgb, radius, size};
-use crate::ui::{Button, ButtonKind, text};
+use crate::ui::{Button, ButtonKind, Chip, ChipTone, text};
 
 /// Screen Recording in System Settings.
 pub const MACOS_SCREEN_RECORDING: &str =
@@ -53,10 +53,11 @@ impl Grant {
         }
     }
 
-    const fn badge_label(self, p: &Palette) -> Rgb {
+    const fn tone(self) -> ChipTone {
         match self {
-            Self::Granted | Self::Denied => p.fg_on_accent,
-            Self::Needs => p.fg_default,
+            Self::Granted => ChipTone::Ready,
+            Self::Needs => ChipTone::Warn,
+            Self::Denied => ChipTone::Error,
         }
     }
 }
@@ -266,14 +267,7 @@ impl Component for MatrixCard {
             )
             .padding(Gaps::new(24., 24., 0., 24.))
             .child(
-                rect()
-                    .width(Size::px(140.))
-                    .height(Size::px(28.))
-                    .corner_radius(radius::PILL)
-                    .background(Color::from(grant.color(&p)))
-                    .padding(Gaps::new(0., 14., 0., 14.))
-                    .main_align(Alignment::Center)
-                    .child(text(grant.badge(), size::CAPTION, grant.badge_label(&p))),
+                Chip::badge(&p, grant.tone(), grant.badge(), 140., 28., size::CAPTION),
             )
             .child(rect().margin(Gaps::new(12., 0., 0., 0.)).child(text(
                 copy.os.clone(),

@@ -11,8 +11,8 @@ use super::{current, edit_settings, notify_restart};
 use crate::config::Settings;
 use crate::state::{AppChannel, AppState, StreamStatus};
 use crate::system_sources;
-use crate::theme::{Palette, radius, size};
-use crate::ui::{Select, Toggle, card, mono, text, use_palette};
+use crate::theme::{Palette, size};
+use crate::ui::{Chip, ChipTone, Select, Toggle, card, mono, text, use_palette};
 
 const AIRPLAY: bool = cfg!(feature = "airplay");
 const CHROMECAST: bool = cfg!(feature = "chromecast");
@@ -200,17 +200,11 @@ impl Component for ProtocolCard {
 }
 
 fn badge(p: &Palette, badge: Badge) -> Rect {
-    let (fill, fg, label) = match badge {
-        Badge::Gpl3 => (p.signal_warn, p.fg_default, "GPL-3"),
-        Badge::Live => (p.signal_ready, p.fg_on_accent, "LIVE"),
+    let (tone, label) = match badge {
+        Badge::Gpl3 => (ChipTone::Warn, "GPL-3"),
+        Badge::Live => (ChipTone::Ready, "LIVE"),
     };
-    rect()
-        .width(Size::px(80.))
-        .height(Size::px(20.))
-        .corner_radius(radius::PILL)
-        .background(Color::from(fill))
-        .center()
-        .child(text(label, size::MICRO, fg))
+    Chip::badge(p, tone, label, 80., 20., size::MICRO)
 }
 
 fn item_view(p: &Palette, item: &Item) -> Rect {

@@ -563,9 +563,9 @@ fn run_window(daemon: &mut Daemon) {
     let close_tray = tray.clone();
     let mut window_config = WindowConfig::new_app(FerricastApp {
         #[cfg(target_os = "linux")]
-        picker_req_rx: Rc::new(RefCell::new(daemon.picker_rx.take())),
-        receiver_req_rx: Rc::new(RefCell::new(daemon.receiver_window_rx.take())),
-        ui_cmd_rx: Rc::new(RefCell::new(Some(ui_cmd_rx))),
+        picker_requests: Rc::new(RefCell::new(daemon.picker_rx.take())),
+        receiver_windows: Rc::new(RefCell::new(daemon.receiver_window_rx.take())),
+        ui_commands: Rc::new(RefCell::new(Some(ui_cmd_rx))),
     })
     .with_title("ferricast")
     .with_app_id("rs.sergioribera.ferricast")

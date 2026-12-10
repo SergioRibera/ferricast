@@ -33,9 +33,9 @@ type Once<T> = Rc<RefCell<Option<T>>>;
 
 pub struct FerricastApp {
     #[cfg(target_os = "linux")]
-    pub picker_req_rx: Once<mpsc::Receiver<PickerRequest>>,
-    pub receiver_req_rx: Once<mpsc::Receiver<ReceiverWindowReq>>,
-    pub ui_cmd_rx: Once<mpsc::Receiver<UiCommand>>,
+    pub picker_requests: Once<mpsc::Receiver<PickerRequest>>,
+    pub receiver_windows: Once<mpsc::Receiver<ReceiverWindowReq>>,
+    pub ui_commands: Once<mpsc::Receiver<UiCommand>>,
 }
 
 impl App for FerricastApp {
@@ -46,7 +46,7 @@ impl App for FerricastApp {
         // user's pick.
         #[cfg(target_os = "linux")]
         {
-            let picker_req_rx = self.picker_req_rx.clone();
+            let picker_req_rx = self.picker_requests.clone();
             let platform = platform.clone();
             use_hook(move || {
                 if let Some(mut rx) = picker_req_rx.borrow_mut().take() {
@@ -66,8 +66,8 @@ impl App for FerricastApp {
             });
         }
 
-        let receiver_req_rx = self.receiver_req_rx.clone();
-        let ui_cmd_rx = self.ui_cmd_rx.clone();
+        let receiver_req_rx = self.receiver_windows.clone();
+        let ui_cmd_rx = self.ui_commands.clone();
         use_hook(move || {
             let windows_rx = receiver_req_rx.borrow_mut().take();
             let cmd_rx = ui_cmd_rx.borrow_mut().take();

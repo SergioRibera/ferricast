@@ -13,7 +13,7 @@ use crate::services::Services;
 use crate::state::Page;
 use crate::theme::{MONO, radius, size};
 use crate::tray::Tray;
-use crate::ui::{
+use crate::ui::{Chip, ChipTone, 
     Button, ButtonKind, Toast, ToastTone, mono, paragraph_text, progress_bar, stroke, text,
     use_interaction, use_palette,
 };
@@ -297,13 +297,7 @@ impl Component for LiveCard {
                     .spacing(29.)
                     .margin(Gaps::new(11., 0., 0., 0.))
                     .children(chips.map(|label| {
-                        rect()
-                            .height(Size::px(22.))
-                            .corner_radius(11.)
-                            .background(Color::from(p.bg_surface_alt))
-                            .padding(Gaps::new(0., 8., 0., 8.))
-                            .main_align(Alignment::Center)
-                            .child(text(label, size::CAPTION, p.fg_default))
+                        Chip::sized(&p, ChipTone::Neutral, label, 22., size::CAPTION)
                             .into_element()
                     })),
             )

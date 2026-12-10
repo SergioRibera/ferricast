@@ -3,13 +3,11 @@ use std::borrow::Cow;
 use freya::prelude::*;
 
 use super::text;
-use crate::theme::{Palette, Rgb, radius, size};
+use crate::theme::{Palette, Rgb, radius};
 
-/// What a chip says: the live `CAST` badge, a neutral codec or protocol
-/// tag, or a state.
+/// What a chip says: a neutral codec or protocol tag, or a state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChipTone {
-    Accent,
     Neutral,
     Warn,
     Error,
@@ -19,9 +17,9 @@ pub enum ChipTone {
 impl ChipTone {
     const fn colors(self, p: &Palette) -> (Rgb, Rgb) {
         match self {
-            Self::Accent => (p.accent, p.fg_on_accent),
             Self::Neutral => (p.bg_surface_alt, p.fg_default),
-            Self::Warn => (p.signal_warn, p.fg_on_accent),
+            // White on the amber fails contrast; ink passes in every theme.
+            Self::Warn => (p.signal_warn, p.fg_default),
             Self::Error => (p.signal_error, p.fg_on_accent),
             Self::Ready => (p.signal_ready, p.fg_on_accent),
         }
@@ -32,10 +30,6 @@ impl ChipTone {
 pub struct Chip;
 
 impl Chip {
-    pub fn pill(p: &Palette, tone: ChipTone, label: impl Into<Cow<'static, str>>) -> Rect {
-        Self::sized(p, tone, label, 24., size::CAPTION)
-    }
-
     /// Fixed-geometry badge (permission matrix `GRANTED` pills: 140×28,
     /// protocol card `LIVE` badges: 80×20).
     pub fn badge(

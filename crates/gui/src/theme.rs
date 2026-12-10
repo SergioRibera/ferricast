@@ -105,11 +105,6 @@ pub enum ResolvedTheme {
 
 impl ResolvedTheme {
     #[must_use]
-    pub const fn is_dark(self) -> bool {
-        matches!(self, Self::Dark | Self::HcDark)
-    }
-
-    #[must_use]
     pub const fn palette(self) -> Palette {
         match self {
             Self::Light => LIGHT,
@@ -212,8 +207,6 @@ pub mod motion {
     pub const STATE_MS: u64 = 120;
     /// Popups and overlays appearing.
     pub const ENTER_MS: u64 = 180;
-    /// Overlays leaving.
-    pub const EXIT_MS: u64 = 140;
     /// The live badge breathing loop, the one decorative motion.
     pub const BREATHING_MS: u64 = 1600;
 }

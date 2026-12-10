@@ -62,7 +62,7 @@ pub fn text(content: impl Into<Cow<'static, str>>, size: f32, color: Rgb) -> Lab
         .text_overflow(TextOverflow::Ellipsis)
 }
 
-/// Single-line JetBrains Mono text.
+/// Single-line `JetBrains Mono` text.
 pub fn mono(content: impl Into<Cow<'static, str>>, size: f32, color: Rgb) -> Label {
     text(content, size, color).font_family(MONO)
 }
@@ -117,12 +117,6 @@ pub fn dot(color: Rgb, size: f32) -> Rect {
 /// Upper-case section caption (`NEARBY`, `VIDEO · ENCODE`, …).
 pub fn caption(content: impl Into<Cow<'static, str>>, p: &Palette) -> Label {
     text(content, crate::theme::size::CAPTION, p.fg_muted)
-}
-
-/// Keyboard focus ring drawn over a control while it has keyboard focus.
-#[must_use]
-pub fn focus_ring(p: &Palette, focus: Focus) -> Option<Border> {
-    (focus == Focus::Keyboard).then(|| stroke(p.focus_ring, 2.))
 }
 
 /// Hover, press and keyboard-focus state of one control.
