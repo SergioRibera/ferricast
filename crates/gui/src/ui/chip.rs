@@ -47,7 +47,7 @@ impl Chip {
             .corner_radius(radius::PILL)
             .background(Color::from(bg))
             .padding(Gaps::new(0., 12., 0., 12.))
-            .main_align(Alignment::Center)
+            .center()
             .child(text(label, font_size, fg))
     }
 
@@ -64,7 +64,7 @@ impl Chip {
             .corner_radius(radius::PILL)
             .background(Color::from(bg))
             .padding(Gaps::new(0., 10., 0., 10.))
-            .main_align(Alignment::Center)
+            .center()
             .child(text(label, font_size, fg))
     }
 }

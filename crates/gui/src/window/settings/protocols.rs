@@ -152,6 +152,7 @@ impl Component for ProtocolCard {
                 .width(Size::fill())
                 .height(Size::px(34.))
                 .horizontal()
+                .content(Content::Flex)
                 .spacing(16.)
                 .children(
                     pair.iter()
