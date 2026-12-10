@@ -50,7 +50,7 @@ impl Inventory {
             title,
             reports,
         };
-        Self {
+        let scanned = Self {
             jobs: vec![
                 job(CodecTarget::encode(Codec::H264), "H.264 video", H264Encoder::backends()),
                 job(CodecTarget::decode(Codec::H264), "H.264 video", H264Decoder::backends()),
@@ -60,7 +60,13 @@ impl Inventory {
                 job(CodecTarget::encode(AudioCodec::Opus), "Opus audio", OpusEncoder::backends()),
                 job(CodecTarget::decode(AudioCodec::Alac), "ALAC audio", AlacDecoder::backends()),
             ],
+        };
+        for report in scanned.jobs.iter().flat_map(Job::compiled) {
+            if let Availability::Unavailable { reason } = &report.availability {
+                tracing::info!(backend = report.backend.name(), job = %report.target.env_var(), "codec unavailable: {reason}");
+            }
         }
+        scanned
     }
 
     /// The tab's subtitle: which hardware codecs run here.
@@ -192,7 +198,8 @@ fn detail(report: &BackendReport) -> String {
         _ => "Software",
     };
     match &report.availability {
-        Availability::Unavailable { reason } => format!("{kind} · {reason}"),
+        // The probe's own words are in the log; the row says what it means.
+        Availability::Unavailable { .. } => format!("{kind} · this computer's driver or GPU cannot run it"),
         _ if report.backend == BackendId::OpusRs => format!("{kind} · up to 96 kbps"),
         _ if !report.automatic => format!("{kind} · used only when moved above the others"),
         _ => kind.to_owned(),
