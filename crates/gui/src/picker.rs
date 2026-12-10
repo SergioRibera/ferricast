@@ -64,6 +64,10 @@ pub enum Requester {
     /// A share button of this app, for this device.
     Device(Uuid),
     /// A D-Bus `StartStream` without a source, for this device.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "the D-Bus service runs on Linux only")
+    )]
     DBus(Uuid),
 }
 

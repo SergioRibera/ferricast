@@ -12,6 +12,7 @@ use uuid::Uuid;
 #[cfg(target_os = "linux")]
 use crate::daemon::PickerRequest;
 use crate::pairing;
+#[cfg(target_os = "linux")]
 use crate::picker;
 use crate::receiver_window;
 pub use crate::state::{AppChannel, AppState, UiCommand};
