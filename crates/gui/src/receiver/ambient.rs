@@ -10,7 +10,9 @@ use freya::prelude::*;
 use freya::radio::use_radio;
 
 use super::tv::{self, Tv, label};
+use super::veil;
 use crate::config::{DateFormat, Reception, TimeFormat, Waiting};
+use crate::gallery::luma::{Bounds, LumaMap};
 use crate::gallery::{MediaKind, picture};
 use crate::state::{AppChannel, AppState};
 
@@ -18,8 +20,6 @@ use crate::state::{AppChannel, AppState};
 const DECODE: (f32, f32) = (2560., 1440.);
 /// The cross-fade between two pictures.
 const FADE_MS: u64 = 1200;
-/// Height of the bottom scrim, as a share of the screen (320 of 720).
-const SCRIM: f32 = 320. / 720.;
 
 /// One picture of the slideshow.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -213,11 +213,73 @@ impl Slideshow {
     }
 }
 
+/// A decoded picture and how bright each part of it is.
+#[derive(Clone, PartialEq)]
+struct Picture {
+    image: ImageHandle,
+    luma: std::rc::Rc<LumaMap>,
+}
+
 /// The picture on screen and the one fading out under it.
 #[derive(Clone, Default, PartialEq)]
 struct Shown {
-    front: Option<(ImageHandle, String)>,
-    back: Option<ImageHandle>,
+    front: Option<(Picture, String)>,
+    back: Option<Picture>,
+}
+
+/// A block of text over the photos, wherever the layout puts it: it
+/// measures itself and gets the veil the pictures under it need.
+struct Block {
+    bounds: State<Option<Bounds>>,
+}
+
+impl Block {
+    fn new() -> Self {
+        Self {
+            bounds: use_state(|| None),
+        }
+    }
+
+    /// Wrap `content`, the block's text, whose dimmest colour is `text`.
+    fn wrap(
+        &self,
+        content: Rect,
+        text: crate::theme::Rgb,
+        tv: Tv,
+        shown: &Shown,
+        opacity: f32,
+    ) -> Rect {
+        let mut bounds = self.bounds;
+        let measured = *bounds.read();
+        let veil = measured.map(|b| {
+            let alpha = veil::needed(
+                b,
+                tv.size(),
+                text,
+                shown.front.as_ref().map(|(p, _)| &*p.luma),
+                shown.back.as_ref().map(|p| &*p.luma),
+                opacity,
+            );
+            veil::veil(b.width, b.height, alpha)
+        });
+        rect()
+            .on_sized(move |e: Event<SizedEventData>| {
+                let area = e.area;
+                bounds.set_if_modified(Some(Bounds {
+                    x: area.min_x(),
+                    y: area.min_y(),
+                    width: area.width(),
+                    height: area.height(),
+                }));
+            })
+            .text_shadow(TextShadow {
+                color: Color::BLACK.with_a(90),
+                offset: (0., 1.),
+                blur_sigma: 2.,
+            })
+            .maybe_child(veil)
+            .child(content)
+    }
 }
 
 impl Component for Slideshow {
@@ -244,19 +306,26 @@ impl Component for Slideshow {
                         break;
                     };
                     let path = slide.path.clone();
-                    let loaded = tokio::task::spawn_blocking(move || picture::load(&path, DECODE))
-                        .await
-                        .ok()
-                        .flatten();
-                    let Some(image) = loaded else {
+                    let loaded =
+                        tokio::task::spawn_blocking(move || picture::load_measured(&path, DECODE))
+                            .await
+                            .ok()
+                            .flatten();
+                    let Some((image, luma)) = loaded else {
                         // Unreadable: skip it without waiting a turn.
                         tokio::time::sleep(Duration::from_millis(200)).await;
                         continue;
                     };
                     {
                         let mut next = shown.write();
-                        next.back = next.front.take().map(|(image, _)| image);
-                        next.front = Some((image, slide.credit));
+                        next.back = next.front.take().map(|(picture, _)| picture);
+                        next.front = Some((
+                            Picture {
+                                image,
+                                luma: std::rc::Rc::new(luma),
+                            },
+                            slide.credit,
+                        ));
                     }
                     if reduced {
                         fade.finish();
@@ -271,6 +340,9 @@ impl Component for Slideshow {
             });
         });
 
+        let clock_block = Block::new();
+        let name_block = Block::new();
+        let credit_block = Block::new();
         let opacity = fade.read().value();
         let current = shown.read().clone();
         let credit = current.front.as_ref().map(|(_, c)| c.clone());
@@ -294,53 +366,68 @@ impl Component for Slideshow {
             .overflow(Overflow::Clip)
             // Both layers always exist, so the text over them keeps its place
             // in the tree while pictures come and go.
-            .child(layer().maybe_child(current.back.map(photo)))
+            .child(layer().maybe_child(current.back.as_ref().map(|p| photo(p.image.clone()))))
             .child(
                 layer()
                     .opacity(opacity)
-                    .maybe_child(current.front.map(|(front, _)| photo(front))),
+                    .maybe_child(current.front.as_ref().map(|(p, _)| photo(p.image.clone()))),
             )
-            .child(
-                rect()
-                    .position(Position::new_absolute().bottom(0.).left(0.))
-                    .width(Size::fill())
-                    .height(Size::percent(SCRIM * 100.))
-                    .background(
-                        LinearGradient::new()
-                            .stop((tv::TRUE_BLACK.alpha(0), 0.))
-                            .stop((tv::TRUE_BLACK.alpha(tv::SCRIM_ALPHA), 100.)),
-                    ),
-            )
-            .child(
+            .maybe_child(self.reception.show_clock.then(|| {
                 rect()
                     .position(Position::new_absolute().top(my).right(mx))
-                    .cross_align(Alignment::End)
-                    .maybe(self.reception.show_clock, |el| {
-                        el.child(rect().child(label(tv, time, 40., tv::TEXT)))
-                            .child(rect().margin(Gaps::new(tv.px(6.), 0., 0., 0.)).child(label(
-                                tv,
-                                date.unwrap_or_default(),
-                                15.,
-                                tv::ON_PHOTO,
-                            )))
-                    }),
-            )
+                    .child(
+                        clock_block.wrap(
+                            rect()
+                                .cross_align(Alignment::End)
+                                .child(rect().child(label(tv, time, 40., tv::TEXT)))
+                                .child(
+                                    rect().margin(Gaps::new(tv.px(6.), 0., 0., 0.)).child(label(
+                                        tv,
+                                        date.unwrap_or_default(),
+                                        15.,
+                                        tv::ON_PHOTO,
+                                    )),
+                                ),
+                            tv::ON_PHOTO,
+                            tv,
+                            &current,
+                            opacity,
+                        ),
+                    )
+            }))
             .child(
                 rect()
                     .position(Position::new_absolute().bottom(my).left(mx))
-                    .child(rect().child(label(tv, self.host.clone(), 36., tv::TEXT)))
-                    .child(rect().margin(Gaps::new(tv.px(6.), 0., 0., 0.)).child(label(
-                        tv,
-                        "Ready to cast",
-                        18.,
-                        tv::ON_PHOTO,
-                    ))),
+                    .child(
+                        name_block.wrap(
+                            rect()
+                                .child(rect().child(label(tv, self.host.clone(), 36., tv::TEXT)))
+                                .child(
+                                    rect().margin(Gaps::new(tv.px(6.), 0., 0., 0.)).child(label(
+                                        tv,
+                                        "Ready to cast",
+                                        18.,
+                                        tv::ON_PHOTO,
+                                    )),
+                                ),
+                            tv::ON_PHOTO,
+                            tv,
+                            &current,
+                            opacity,
+                        ),
+                    ),
             )
             .child(
                 rect()
                     .position(Position::new_absolute().bottom(my).right(mx))
                     .max_width(Size::percent(45.))
-                    .child(rect().child(label(tv, credit.unwrap_or_default(), 13., tv::CREDIT))),
+                    .child(credit_block.wrap(
+                        rect().child(label(tv, credit.unwrap_or_default(), 13., tv::ON_PHOTO)),
+                        tv::ON_PHOTO,
+                        tv,
+                        &current,
+                        opacity,
+                    )),
             )
     }
 }

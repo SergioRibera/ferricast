@@ -17,10 +17,9 @@ pub const CANVAS: Rgb = Rgb(0x0E, 0x12, 0x18);
 pub const TRUE_BLACK: Rgb = Rgb(0, 0, 0);
 pub const TEXT: Rgb = Rgb(0xF6, 0xF1, 0xEC);
 pub const MUTED: Rgb = Rgb(0x9A, 0xA4, 0xB1);
-/// Secondary text over a photo (date, "Ready to cast").
-pub const ON_PHOTO: Rgb = Rgb(0xD5, 0xDC, 0xE4);
-/// The credit line over a photo.
-pub const CREDIT: Rgb = Rgb(0xB8, 0xC1, 0xCC);
+/// Secondary text over a photo (date, "Ready to cast", the credit):
+/// solid, a step under [`TEXT`]; the veil behind it does the rest.
+pub const ON_PHOTO: Rgb = Rgb(0xE4, 0xE8, 0xED);
 pub const CARD: Rgb = Rgb(0x16, 0x1B, 0x22);
 pub const ACCENT: Rgb = Rgb(0xC8, 0x5A, 0x2D);
 /// The PIN digits.
@@ -31,8 +30,6 @@ pub const SECONDARY: Rgb = Rgb(0x23, 0x2A, 0x33);
 pub const WHITE: Rgb = Rgb(0xFF, 0xFF, 0xFF);
 /// Dim over the picture behind a card (0.6).
 pub const DIM_ALPHA: u8 = 153;
-/// Bottom scrim of the gallery, at its darkest (0.65).
-pub const SCRIM_ALPHA: u8 = 166;
 
 /// Sizes of one screen: design pixels times the window's scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,6 +60,12 @@ impl Tv {
     #[must_use]
     pub fn text(self, design: f32) -> f32 {
         design.max(MIN_TEXT) * self.scale
+    }
+
+    /// The screen's size.
+    #[must_use]
+    pub fn size(self) -> (f32, f32) {
+        (self.width, self.height)
     }
 
     /// The safe margin at the sides.

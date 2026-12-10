@@ -36,6 +36,14 @@ pub fn load(path: &Path, size: (f32, f32)) -> Option<ImageHandle> {
     decode(&bytes, size)
 }
 
+/// [`load`], plus how bright each part of the picture is. Blocking.
+#[must_use]
+pub fn load_measured(path: &Path, size: (f32, f32)) -> Option<(ImageHandle, super::luma::LumaMap)> {
+    let handle = load(path, size)?;
+    let luma = super::luma::LumaMap::of(&handle.image)?;
+    Some((handle, luma))
+}
+
 /// Decode `bytes` and scale them to cover a `size` box.
 #[must_use]
 pub fn decode(bytes: &[u8], size: (f32, f32)) -> Option<ImageHandle> {

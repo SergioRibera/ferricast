@@ -348,20 +348,54 @@ fn window_snapshots() {
 
 /// A 1920 × 1080 dusk gradient standing in for a wallpaper.
 fn test_photo() -> PathBuf {
-    const STOPS: [(f32, [f32; 3]); 4] = [
-        (0., [47., 74., 102.]),
-        (0.45, [124., 141., 166.]),
-        (0.72, [217., 162., 122.]),
-        (1., [59., 50., 38.]),
-    ];
+    gradient_photo(
+        "fixture-uyuni.png",
+        [
+            (0., [47., 74., 102.]),
+            (0.45, [124., 141., 166.]),
+            (0.72, [217., 162., 122.]),
+            (1., [59., 50., 38.]),
+        ],
+    )
+}
+
+/// Night sky over snow: dark at the top, near white from the middle
+/// down, where the name and the credit sit.
+fn snow_photo() -> PathBuf {
+    gradient_photo(
+        "fixture-snow.png",
+        [
+            (0., [8., 38., 58.]),
+            (0.4, [40., 150., 150.]),
+            (0.6, [228., 238., 244.]),
+            (1., [250., 252., 253.]),
+        ],
+    )
+}
+
+/// An overcast sky: bright everywhere, the clock included.
+fn white_photo() -> PathBuf {
+    gradient_photo(
+        "fixture-overcast.png",
+        [
+            (0., [236., 238., 240.]),
+            (0.4, [246., 247., 248.]),
+            (0.7, [240., 240., 236.]),
+            (1., [252., 252., 250.]),
+        ],
+    )
+}
+
+/// A vertical gradient through `stops`, written as `name`.
+fn gradient_photo(name: &str, stops: [(f32, [f32; 3]); 4]) -> PathBuf {
     let (cols, rows) = (1920_i32, 1080_i32);
     let mut surface = skia_safe::surfaces::raster_n32_premul((cols, rows)).expect("raster surface");
     let canvas = surface.canvas();
     for y in 0..rows {
         #[expect(clippy::cast_precision_loss, reason = "a row index fits an f32")]
         let (at, row, width) = (y as f32 / (rows - 1) as f32, y as f32, cols as f32);
-        let band = STOPS.windows(2).position(|pair| at <= pair[1].0).unwrap_or(2);
-        let ((from, c0), (to, c1)) = (STOPS[band], STOPS[band + 1]);
+        let band = stops.windows(2).position(|pair| at <= pair[1].0).unwrap_or(2);
+        let ((from, c0), (to, c1)) = (stops[band], stops[band + 1]);
         let mix = (at - from) / (to - from);
         #[expect(
             clippy::cast_possible_truncation,
@@ -379,7 +413,7 @@ fn test_photo() -> PathBuf {
         .image_snapshot()
         .encode(None, skia_safe::EncodedImageFormat::PNG, None)
         .expect("png encodes");
-    let path = out_dir().join("fixture-uyuni.png");
+    let path = out_dir().join(name);
     std::fs::write(&path, png.as_bytes()).expect("fixture is writable");
     path
 }
@@ -422,6 +456,17 @@ impl Sources {
                 },
             ),
             photo: test_photo(),
+        }
+    }
+
+    /// These sources showing `photo` instead.
+    fn with_photo(&self, photo: PathBuf) -> Self {
+        Self {
+            wallpapers: self.wallpapers.clone(),
+            bing: self.bing.clone(),
+            trips: self.trips.clone(),
+            unsplash: self.unsplash.clone(),
+            photo,
         }
     }
 
@@ -485,6 +530,15 @@ fn reception_snapshots() {
         screen,
         settle,
     );
+    for (name, photo) in [("snow", snow_photo()), ("overcast", white_photo())] {
+        snap_settled(
+            &format!("reception-gallery-{name}"),
+            (1920., 1080.),
+            sources.with_photo(photo).apply(full_state()),
+            screen,
+            settle,
+        );
+    }
     snap_app("reception-clock", tv, with(sources.apply(full_state()), clock(false)), screen);
     snap_app(
         "reception-clock-true-black",

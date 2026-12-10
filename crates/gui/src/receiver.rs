@@ -7,6 +7,7 @@ mod cards;
 mod live;
 pub(crate) mod screen;
 pub(crate) mod tv;
+mod veil;
 
 use std::time::Duration;
 

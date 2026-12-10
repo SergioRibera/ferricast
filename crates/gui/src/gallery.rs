@@ -10,6 +10,7 @@
 mod cache;
 pub mod folder;
 pub mod keys;
+pub mod luma;
 pub mod online;
 pub mod picture;
 mod refresh;
