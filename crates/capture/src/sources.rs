@@ -10,7 +10,7 @@ use ferricast_core::{
     WindowInfo,
 };
 use istmo_screen_capture::{
-    CapabilityQuery, CaptureError, FormatRequest, PixelLayout, Rect, ScreenCaptureClientExt as _,
+    BackendId, CapabilityQuery, CaptureError, FormatRequest, PixelLayout, Rect, ScreenCaptureClientExt as _,
     ScreenshotRequest, Source, SourceCapture, SourceChange as PluginChange, SourceFilter, SourceId,
     SourceKind, SourceSelector,
 };
@@ -328,7 +328,34 @@ fn window_info(source: &Source, monitors: &[Source]) -> WindowInfo {
         pid: source.pid,
         geometry: source.geometry.map(geometry),
         on_monitor: dominant_monitor(source, monitors).map(|monitor| monitor_id(monitor, monitors)),
+        minimised: source.flags.minimised,
+        capturable: match &source.capture {
+            SourceCapture::ById => true,
+            SourceCapture::PickerOnly(pickers) => !pickers.is_empty(),
+        },
     }
+}
+
+/// Whether this session captures Wayland outputs directly through
+/// wlr-screencopy with the xdg-desktop-portal ready to take over when
+/// the compositor refuses a capture.
+pub async fn wayland_direct_capture() -> bool {
+    let Ok(plugin) = Plugin::get() else {
+        return false;
+    };
+    let statuses = match plugin.client().backends().await {
+        Ok(statuses) => statuses,
+        Err(e) => {
+            debug!(%e, "capture backends unknown");
+            return false;
+        }
+    };
+    let ready = |backend: BackendId| {
+        statuses
+            .iter()
+            .any(|status| status.backend == backend && status.availability.is_ready())
+    };
+    ready(BackendId::LinuxWlrScreencopy) && ready(BackendId::LinuxPortal)
 }
 
 #[async_trait]
@@ -405,8 +432,6 @@ impl SourceEnumerator for NativeSourceEnumerator {
 
 #[cfg(test)]
 mod tests {
-    use istmo_screen_capture::BackendId;
-
     use super::*;
 
     fn source(kind: SourceKind, value: &str, rect: Option<Rect>) -> Source {

@@ -94,6 +94,12 @@ pub struct WindowInfo {
     /// `MonitorInfo::id` of the output this window is currently on,
     /// when known. Multi-monitor windows pick the dominant one.
     pub on_monitor: Option<String>,
+    /// The window is minimised: most backends then capture no picture
+    /// of it, so a stream of it is black until it is restored.
+    pub minimised: bool,
+    /// Some backend in this session captures the window, by id or
+    /// through a picker dialog. `false` when it is only listed.
+    pub capturable: bool,
 }
 
 /// Coarse-grained change notification. Clients re-call `list_*` on

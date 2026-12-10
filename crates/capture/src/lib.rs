@@ -34,7 +34,7 @@ use std::sync::Arc;
 use ferricast_core::SourceEnumerator;
 
 pub use audio::NativeAudioCapture;
-pub use sources::NativeSourceEnumerator;
+pub use sources::{NativeSourceEnumerator, wayland_direct_capture};
 pub use video::{BACKEND_ENV_VAR, NativeCapture};
 
 /// The source enumerator for this session: [`NativeSourceEnumerator`]
