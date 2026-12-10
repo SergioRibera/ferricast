@@ -305,15 +305,8 @@ impl Component for SourceDialog {
             checked.set(Some(scope.clone()));
             has_key.set(None);
             if let Some(scope) = scope.clone() {
-                let source = source.clone();
                 spawn(async move {
-                    let found = match Keys::get().load(&scope).await {
-                        Some(_) => true,
-                        // A key saved before keys were shared moves on read.
-                        None => Keys::get().load_for(&source).await.is_some()
-                            && crate::gallery::keys::scope(&source.kind).as_ref() == Some(&scope),
-                    };
-                    has_key.set(Some(found));
+                    has_key.set(Some(Keys::get().load(&scope).await.is_some()));
                 });
             }
         }

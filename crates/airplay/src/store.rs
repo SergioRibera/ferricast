@@ -134,41 +134,10 @@ pub(crate) struct CredentialStore {
 
 impl Default for CredentialStore {
     fn default() -> Self {
-        let dir = istmo_core::path::data_dir().join("airplay");
-        adopt_legacy_dir(&dir);
         Self {
-            dir: Some(dir),
+            dir: Some(istmo_core::path::data_dir().join("airplay")),
             secrets: secret::system_keyring(),
         }
-    }
-}
-
-/// Move pairings kept in `ferricast/airplay` next to the app's data folder
-/// (its parent on Linux and macOS, its grandparent on Windows), where
-/// earlier versions stored them, into `dir`, so paired devices stay
-/// paired.
-fn adopt_legacy_dir(dir: &Path) {
-    if dir.exists() {
-        return;
-    }
-    let Some(legacy) = dir
-        .ancestors()
-        .skip(2)
-        .take(2)
-        .map(|base| base.join("ferricast").join("airplay"))
-        .find(|legacy| legacy.is_dir())
-    else {
-        return;
-    };
-    if let Some(parent) = dir.parent()
-        && let Err(e) = std::fs::create_dir_all(parent)
-    {
-        tracing::warn!(dir = %parent.display(), "airplay data folder: {e}");
-        return;
-    }
-    match std::fs::rename(&legacy, dir) {
-        Ok(()) => tracing::info!(from = %legacy.display(), to = %dir.display(), "moved airplay pairings"),
-        Err(e) => tracing::warn!(from = %legacy.display(), "airplay pairings not moved: {e}"),
     }
 }
 

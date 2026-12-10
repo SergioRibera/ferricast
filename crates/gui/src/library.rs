@@ -74,8 +74,6 @@ pub enum ManualProtocol {
     /// Probe the well-known ports and take the first that answers.
     #[default]
     Auto,
-    /// Entries saved as `Ferricast` spoke the Cast receiver too.
-    #[serde(alias = "Ferricast")]
     Chromecast,
     AirPlay,
     Miracast,

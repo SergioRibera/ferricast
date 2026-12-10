@@ -9,7 +9,6 @@
 use std::sync::{Arc, LazyLock};
 
 use ferricast_keyring::{Entry, MemoryKeyring, SecretBackend, SecretError, Service};
-use uuid::Uuid;
 
 use super::{Source, SourceKind};
 
@@ -56,29 +55,9 @@ impl Keys {
         )
     }
 
-    /// Where keys were kept per source before they were shared.
-    fn legacy_entry(source: Uuid) -> Entry {
-        Entry::new(
-            GALLERY,
-            "api-key",
-            "source-id",
-            source.to_string(),
-            "ferricast gallery source key",
-        )
-    }
-
-    /// The key `source` uses, moving one saved for that source alone
-    /// to its shared place.
+    /// The key `source` uses.
     pub async fn load_for(&self, source: &Source) -> Option<String> {
-        let scope = scope(&source.kind)?;
-        if let Some(key) = self.load(&scope).await {
-            return Some(key);
-        }
-        let legacy = Self::legacy_entry(source.id);
-        let key = self.read(&legacy).await?;
-        self.save(&scope, &key).await;
-        self.forget(&legacy).await;
-        Some(key)
+        self.load(&scope(&source.kind)?).await
     }
 
     /// The key saved for `scope`, `None` when there is none.
@@ -123,7 +102,6 @@ impl Keys {
     /// `removed` is gone: forget its key unless one of `remaining` still
     /// uses it.
     pub async fn release(&self, removed: &Source, remaining: &[Source]) {
-        self.forget(&Self::legacy_entry(removed.id)).await;
         let Some(scope) = scope(&removed.kind) else {
             return;
         };
@@ -233,17 +211,5 @@ mod tests {
             Some("one")
         );
         assert_eq!(keys.load_for(&immich("https://other.example")).await, None);
-    }
-
-    #[tokio::test]
-    async fn a_key_saved_for_one_source_moves_to_its_provider() {
-        let keys = keys(Arc::new(MemoryKeyring::default()));
-        let old = unsplash("1");
-        let legacy = Keys::legacy_entry(old.id);
-        keys.keyring.store(&legacy, b"abc").await.unwrap();
-        assert_eq!(keys.load_for(&unsplash("2")).await, None);
-        assert_eq!(keys.load_for(&old).await.as_deref(), Some("abc"));
-        assert_eq!(keys.load("unsplash").await.as_deref(), Some("abc"));
-        assert_eq!(keys.keyring.load(&legacy).await.unwrap(), None);
     }
 }
