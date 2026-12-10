@@ -316,5 +316,11 @@ fn snapshots() {
         audio_only: false,
         on_reply: EventHandler::new(|_| {}),
     };
-    snap_app("picker", (682., 522.), full_state(), picker);
+    // Reduced motion shows the dialog without its fade-in.
+    snap_app(
+        "picker",
+        (682., 522.),
+        with(full_state(), |s| s.reduced_motion = true),
+        picker,
+    );
 }
