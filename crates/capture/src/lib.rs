@@ -25,6 +25,7 @@
 mod audio;
 mod plugin;
 mod sources;
+pub mod status;
 mod video;
 #[cfg(target_os = "linux")]
 mod vulkan;
