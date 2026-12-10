@@ -17,7 +17,7 @@ use crate::services::SharedManager;
 /// How long one port gets to accept a TCP connection while probing.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 
-/// Cast TLS port; ferricast receivers answer the Chromecast protocol on it.
+/// Cast TLS port.
 const CHROMECAST_PORT: u16 = 8009;
 const AIRPLAY_PORT: u16 = 7000;
 /// MICE signalling port a Miracast sink listens on. The sink connects
@@ -145,7 +145,7 @@ fn is_valid_host(host: &str) -> bool {
 pub const fn default_port(protocol: ManualProtocol) -> Option<u16> {
     match protocol {
         ManualProtocol::Auto => None,
-        ManualProtocol::Chromecast | ManualProtocol::Ferricast => Some(CHROMECAST_PORT),
+        ManualProtocol::Chromecast => Some(CHROMECAST_PORT),
         ManualProtocol::AirPlay => Some(AIRPLAY_PORT),
         ManualProtocol::Miracast => Some(MIRACAST_PORT),
     }
@@ -288,7 +288,7 @@ pub fn build_device(entry: &ManualDevice, protocol: ManualProtocol, addr: Socket
     let (protocol_id, capabilities, metadata) = match protocol {
         // Same floor as an unknown Chromecast model in discovery: Main
         // profile, 2.5 Mbps, silent audio track for old firmware.
-        ManualProtocol::Auto | ManualProtocol::Chromecast | ManualProtocol::Ferricast => (
+        ManualProtocol::Auto | ManualProtocol::Chromecast => (
             "chromecast",
             DeviceCapabilities {
                 max_bitrate_kbps: Some(2_500),
@@ -418,8 +418,8 @@ mod tests {
             [(ManualProtocol::Chromecast, 9000)]
         );
         assert_eq!(
-            candidates(ManualProtocol::Ferricast, None),
-            [(ManualProtocol::Ferricast, 8009)]
+            candidates(ManualProtocol::Chromecast, None),
+            [(ManualProtocol::Chromecast, 8009)]
         );
         assert_eq!(
             candidates(ManualProtocol::AirPlay, Some(7100)),
@@ -484,12 +484,12 @@ mod tests {
         assert_eq!(device.addresses.primary().port(), port);
         assert!(device.capabilities.airplay_config.is_some());
 
-        let ferricast = build_device(
+        let chromecast = build_device(
             &manual,
-            ManualProtocol::Ferricast,
+            ManualProtocol::Chromecast,
             device.addresses.primary(),
         );
-        assert_eq!(ferricast.protocol, "chromecast");
+        assert_eq!(chromecast.protocol, "chromecast");
         let miracast = build_device(
             &manual,
             ManualProtocol::Miracast,

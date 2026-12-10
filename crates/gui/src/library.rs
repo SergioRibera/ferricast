@@ -74,20 +74,15 @@ pub enum ManualProtocol {
     /// Probe the well-known ports and take the first that answers.
     #[default]
     Auto,
+    /// Entries saved as `Ferricast` spoke the Cast receiver too.
+    #[serde(alias = "Ferricast")]
     Chromecast,
     AirPlay,
     Miracast,
-    Ferricast,
 }
 
 impl ManualProtocol {
-    pub const ALL: [Self; 5] = [
-        Self::Auto,
-        Self::Chromecast,
-        Self::AirPlay,
-        Self::Miracast,
-        Self::Ferricast,
-    ];
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Chromecast, Self::AirPlay, Self::Miracast];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -96,7 +91,6 @@ impl ManualProtocol {
             Self::Chromecast => "Chromecast",
             Self::AirPlay => "AirPlay 2",
             Self::Miracast => "Miracast",
-            Self::Ferricast => "ferricast",
         }
     }
 }

@@ -622,19 +622,17 @@ pub fn protocol_label(protocol: &str) -> &'static str {
         "chromecast" => "Chromecast",
         "airplay" => "AirPlay 2",
         "miracast" => "Miracast",
-        "ferricast" => "ferricast",
         _ => "Cast",
     }
 }
 
-/// Two-letter tile code for a protocol (`CC`, `AP`, `MC`, `FR`).
+/// Two-letter tile code for a protocol (`CC`, `AP`, `MC`).
 #[must_use]
 pub fn protocol_code(protocol: &str) -> &'static str {
     match protocol {
         "chromecast" => "CC",
         "airplay" => "AP",
         "miracast" => "MC",
-        "ferricast" => "FR",
         _ => "··",
     }
 }
@@ -642,7 +640,6 @@ pub fn protocol_code(protocol: &str) -> &'static str {
 /// Codec pair a session to `device` runs with, as the log shows it.
 fn session_codec(device: &Device) -> String {
     match device.protocol {
-        "ferricast" => "H.264 · Opus",
         "miracast" => "H.264 · LPCM",
         _ => "H.264 · AAC",
     }
@@ -731,6 +728,5 @@ mod tests {
         assert_eq!(protocol_code("chromecast"), "CC");
         assert_eq!(protocol_code("airplay"), "AP");
         assert_eq!(protocol_code("miracast"), "MC");
-        assert_eq!(protocol_code("ferricast"), "FR");
     }
 }

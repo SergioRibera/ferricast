@@ -56,7 +56,6 @@ impl Component for ProtocolsTab {
             airplay_card(&settings, live("airplay"), interfaces),
             chromecast_card(&settings, live("chromecast")),
             miracast_card(&settings, live("miracast")),
-            native_card(),
         ];
 
         rect()
@@ -438,28 +437,6 @@ fn miracast_card(settings: &Settings, live: bool) -> ProtocolCard {
                 label: "Sink gate",
                 value: Cow::Borrowed("accept only the chosen sink · always on"),
                 control: ItemControl::Switch(Switch::fixed(true)),
-            },
-        ],
-    }
-}
-
-fn native_card() -> ProtocolCard {
-    ProtocolCard {
-        title: "ferricast native",
-        description: "Low-latency RTP mirror between two ferricast instances.",
-        tag: "not in this build · no native protocol is registered".to_owned(),
-        badge: None,
-        master: Switch::fixed(false),
-        items: vec![
-            Item {
-                label: "Advertise on mDNS",
-                value: Cow::Borrowed("_ferricast._tcp · needs the native protocol"),
-                control: ItemControl::Switch(Switch::fixed(false)),
-            },
-            Item {
-                label: "4-digit code",
-                value: Cow::Borrowed("shown on receiver idle · needs the native protocol"),
-                control: ItemControl::Switch(Switch::fixed(false)),
             },
         ],
     }

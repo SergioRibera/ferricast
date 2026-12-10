@@ -243,15 +243,13 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     let enabled = &persisted.protocols;
 
     // Settings · Receiver advertise toggles pick which receivers exist.
-    // ferricast-native sessions ride the Cast receiver (openscreen wire),
-    // so either toggle keeps it.
     device_name::set_advertised(&args.receiver_name);
     let advertise = persisted.receiver.clone();
     let manager_builder = StreamManager::builder();
     #[cfg(feature = "chromecast")]
     let manager_builder = if enabled.chromecast {
         let manager_builder = manager_builder.with_chromecast();
-        if advertise.advertise_chromecast || advertise.advertise_ferricast {
+        if advertise.advertise_chromecast {
             manager_builder.with_chromecast_receiver()
         } else {
             manager_builder

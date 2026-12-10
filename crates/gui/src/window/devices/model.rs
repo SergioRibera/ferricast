@@ -170,7 +170,7 @@ impl Inputs<'_> {
                     let mut row = self.live_row(device, id);
                     if row.state == RowState::Idle {
                         row.subtitle =
-                            format!("{} · {detail}", manual_label(entry.protocol, device));
+                            format!("{} · {detail}", protocol_label(device.protocol));
                     }
                     row
                 } else {
@@ -196,9 +196,6 @@ impl Inputs<'_> {
                         ..flags(&self.state.library, &key, known)
                     }
                 };
-                if entry.protocol == ManualProtocol::Ferricast {
-                    row.code = "FR";
-                }
                 row.manual = Some(entry.clone());
                 row
             })
@@ -298,9 +295,7 @@ fn flags(library: &Library, key: &DeviceKey, known: Option<&KnownDevice>) -> Row
 #[must_use]
 pub fn manual_key(entry: &ManualDevice) -> DeviceKey {
     let protocol = match entry.protocol {
-        ManualProtocol::Auto | ManualProtocol::Chromecast | ManualProtocol::Ferricast => {
-            "chromecast"
-        }
+        ManualProtocol::Auto | ManualProtocol::Chromecast => "chromecast",
         ManualProtocol::AirPlay => "airplay",
         ManualProtocol::Miracast => "miracast",
     };
@@ -313,17 +308,6 @@ fn manual_code(protocol: ManualProtocol) -> &'static str {
         ManualProtocol::Chromecast => "CC",
         ManualProtocol::AirPlay => "AP",
         ManualProtocol::Miracast => "MC",
-        ManualProtocol::Ferricast => "FR",
-    }
-}
-
-fn manual_label(protocol: ManualProtocol, device: &Device) -> &'static str {
-    match protocol {
-        ManualProtocol::Ferricast => ManualProtocol::Ferricast.label(),
-        ManualProtocol::Auto
-        | ManualProtocol::Chromecast
-        | ManualProtocol::AirPlay
-        | ManualProtocol::Miracast => protocol_label(device.protocol),
     }
 }
 

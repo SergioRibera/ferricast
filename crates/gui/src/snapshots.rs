@@ -92,14 +92,6 @@ fn sessions() -> Vec<SessionRecord> {
             502,
             Quality::Fallback,
         ),
-        row(
-            262_000,
-            "home-office receiver",
-            "ferricast",
-            "H.264 · Opus",
-            69,
-            Quality::Ok,
-        ),
     ]
 }
 

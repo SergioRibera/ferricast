@@ -80,7 +80,6 @@ pub struct Receiver {
     pub display_name: String,
     pub advertise_airplay: bool,
     pub advertise_chromecast: bool,
-    pub advertise_ferricast: bool,
     pub advertise_miracast: bool,
     pub airplay_pin: bool,
     pub advertise_video: bool,
@@ -97,7 +96,6 @@ impl Default for Receiver {
             display_name: String::new(),
             advertise_airplay: true,
             advertise_chromecast: true,
-            advertise_ferricast: true,
             advertise_miracast: true,
             airplay_pin: false,
             advertise_video: true,
@@ -342,7 +340,6 @@ impl SettingsStore {
             display_name: self.read_string("receiver.display_name").await.unwrap_or_else(|| defaults.display_name.clone()),
             advertise_airplay:    self.read_bool("receiver.advertise_airplay",    defaults.advertise_airplay).await,
             advertise_chromecast: self.read_bool("receiver.advertise_chromecast", defaults.advertise_chromecast).await,
-            advertise_ferricast:  self.read_bool("receiver.advertise_ferricast",  defaults.advertise_ferricast).await,
             advertise_miracast:   self.read_bool("receiver.advertise_miracast",   defaults.advertise_miracast).await,
             airplay_pin:          self.read_bool("receiver.airplay_pin",          defaults.airplay_pin).await,
             advertise_video:      self.read_bool("receiver.advertise_video",      defaults.advertise_video).await,
@@ -416,7 +413,6 @@ impl SettingsStore {
         self.write_string("receiver.display_name", r.display_name.clone()).await;
         self.write_bool("receiver.advertise_airplay",    r.advertise_airplay).await;
         self.write_bool("receiver.advertise_chromecast", r.advertise_chromecast).await;
-        self.write_bool("receiver.advertise_ferricast",  r.advertise_ferricast).await;
         self.write_bool("receiver.advertise_miracast",   r.advertise_miracast).await;
         self.write_bool("receiver.airplay_pin",          r.airplay_pin).await;
         self.write_bool("receiver.advertise_video",      r.advertise_video).await;

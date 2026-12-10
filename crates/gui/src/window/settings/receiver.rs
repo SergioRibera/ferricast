@@ -63,23 +63,16 @@ impl NameInput {
 enum Advert {
     AirPlay,
     Chromecast,
-    Native,
     Miracast,
 }
 
 impl Advert {
-    const ALL: [Self; 4] = [
-        Self::AirPlay,
-        Self::Chromecast,
-        Self::Native,
-        Self::Miracast,
-    ];
+    const ALL: [Self; 3] = [Self::AirPlay, Self::Chromecast, Self::Miracast];
 
     const fn label(self) -> &'static str {
         match self {
             Self::AirPlay => "AirPlay 2",
             Self::Chromecast => "Chromecast",
-            Self::Native => "ferricast native",
             Self::Miracast => "Miracast",
         }
     }
@@ -88,7 +81,6 @@ impl Advert {
         match self {
             Self::AirPlay => "_airplay._tcp + _raop._tcp · TCP 7000/7100 + UDP 6000/6001/7011",
             Self::Chromecast => "_googlecast._tcp · castv2 with Google CA",
-            Self::Native => "_googlecast._tcp · openscreen wire (Cast Streaming mirror)",
             Self::Miracast => {
                 "_display._tcp · TCP 7236/7250 · requires WiFi-Direct on Linux/Windows · macOS = MS-MICE only"
             }
@@ -99,7 +91,7 @@ impl Advert {
     const fn compiled(self) -> bool {
         match self {
             Self::AirPlay => cfg!(feature = "airplay"),
-            Self::Chromecast | Self::Native => cfg!(feature = "chromecast"),
+            Self::Chromecast => cfg!(feature = "chromecast"),
             Self::Miracast => true,
         }
     }
@@ -108,7 +100,6 @@ impl Advert {
         match self {
             Self::AirPlay => receiver.advertise_airplay,
             Self::Chromecast => receiver.advertise_chromecast,
-            Self::Native => receiver.advertise_ferricast,
             Self::Miracast => receiver.advertise_miracast,
         }
     }
@@ -117,7 +108,6 @@ impl Advert {
         match self {
             Self::AirPlay => receiver.advertise_airplay = on,
             Self::Chromecast => receiver.advertise_chromecast = on,
-            Self::Native => receiver.advertise_ferricast = on,
             Self::Miracast => receiver.advertise_miracast = on,
         }
     }
@@ -134,10 +124,7 @@ fn wanted_receivers(
     if Advert::AirPlay.compiled() && protocols.airplay && receiver.advertise_airplay {
         wanted.push("airplay");
     }
-    if Advert::Chromecast.compiled()
-        && protocols.chromecast
-        && (receiver.advertise_chromecast || receiver.advertise_ferricast)
-    {
+    if Advert::Chromecast.compiled() && protocols.chromecast && receiver.advertise_chromecast {
         wanted.push("chromecast");
     }
     if protocols.miracast && receiver.advertise_miracast {
@@ -461,11 +448,10 @@ mod tests {
     }
 
     #[test]
-    fn native_keeps_the_cast_receiver() {
+    fn a_receiver_needs_its_protocol_and_its_advert() {
         let receiver = config::Receiver {
             advertise_airplay: false,
-            advertise_chromecast: false,
-            advertise_ferricast: true,
+            advertise_chromecast: true,
             advertise_miracast: false,
             ..config::Receiver::default()
         };
