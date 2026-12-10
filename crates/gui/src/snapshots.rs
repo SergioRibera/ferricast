@@ -424,6 +424,7 @@ struct Sources {
     bing: crate::gallery::Source,
     trips: crate::gallery::Source,
     unsplash: crate::gallery::Source,
+    museum: crate::gallery::Source,
     photo: PathBuf,
 }
 
@@ -455,6 +456,12 @@ impl Sources {
                     collection: "unsplash.com/collections/1319040".to_owned(),
                 },
             ),
+            museum: Source::new(
+                "Art Institute of Chicago",
+                SourceKind::ArtInstitute {
+                    search: "landscape".to_owned(),
+                },
+            ),
             photo: test_photo(),
         }
     }
@@ -466,6 +473,7 @@ impl Sources {
             bing: self.bing.clone(),
             trips: self.trips.clone(),
             unsplash: self.unsplash.clone(),
+            museum: self.museum.clone(),
             photo,
         }
     }
@@ -487,6 +495,8 @@ impl Sources {
                 .set_status(self.wallpapers.id, Status::Ready { photos: 128, videos: 0 });
             s.gallery.set_status(self.bing.id, Status::Ready { photos: 8, videos: 0 });
             s.gallery.set_status(self.trips.id, Status::Ready { photos: 342, videos: 0 });
+            s.gallery
+                .set_status(self.museum.id, Status::Ready { photos: 12, videos: 0 });
             s.gallery.set_status(
                 self.unsplash.id,
                 Status::Failed("Couldn't reach Unsplash: the key was refused".to_owned()),
@@ -498,6 +508,7 @@ impl Sources {
                     self.bing.clone(),
                     self.trips.clone(),
                     self.unsplash.clone(),
+                    self.museum.clone(),
                 ];
             }
         })
@@ -507,8 +518,6 @@ impl Sources {
 /// The reception screen and its settings: gallery, clock, PIN, confirm,
 /// Settings › Receiver with sources and the source dialog.
 fn reception_snapshots() {
-    use crate::window::settings::receiver::source_dialog::{Editing, SourceDialog};
-
     let sources = Sources::new();
     let screen = || freya::prelude::App::render(&crate::receiver::screen::ReceiverScreen);
     let tv = (1200., 720.);
@@ -575,26 +584,37 @@ fn reception_snapshots() {
         settle,
     );
 
-    let settings_page = |s: &mut AppState| {
-        s.page = Page::Settings;
-        s.settings_tab = SettingsTab::Receiver;
-    };
     // Tall enough for every section unscrolled.
     snap_settled(
         "settings-receiver-reception",
         (WIDTH, 1900.),
-        with(sources.apply(full_state()), settings_page),
+        with(sources.apply(full_state()), settings_receiver),
         || crate::window::MainWindow,
         Duration::from_millis(800),
     );
+    source_dialog_snapshots(&sources);
+}
+
+/// Settings › Receiver.
+fn settings_receiver(s: &mut AppState) {
+    s.page = Page::Settings;
+    s.settings_tab = SettingsTab::Receiver;
+}
+
+/// The source dialog editing a folder, a source with a key and one with a
+/// search.
+fn source_dialog_snapshots(sources: &Sources) {
+    use crate::window::settings::receiver::source_dialog::{Editing, SourceDialog};
+
     for (name, source) in [
         ("folder", sources.wallpapers.clone()),
         ("online", sources.unsplash.clone()),
+        ("search", sources.museum.clone()),
     ] {
         snap_settled(
             &format!("settings-receiver-edit-{name}"),
             (WIDTH, HEIGHT),
-            with(sources.apply(full_state()), settings_page),
+            with(sources.apply(full_state()), settings_receiver),
             move || {
                 let open = use_state(|| None::<Editing>);
                 rect()

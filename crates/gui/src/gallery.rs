@@ -61,8 +61,17 @@ pub enum SourceKind {
     Bing,
     /// NASA's Astronomy Picture of the Day.
     Nasa,
+    /// Wikimedia Commons' Picture of the day (the last eight).
+    Wikimedia,
+    /// Public-domain artworks of the Art Institute of Chicago matching a
+    /// search.
+    ArtInstitute { search: String },
+    /// Open Access artworks of The Met matching a search.
+    Met { search: String },
     /// An Unsplash collection, by id or URL.
     Unsplash { collection: String },
+    /// Pexels photos matching a search; the curated ones without one.
+    Pexels { search: String },
     /// An album on an Immich server.
     Immich { server: String, album: String },
     /// The pictures of a web page.
@@ -77,7 +86,11 @@ impl SourceKind {
             Self::Folder { .. } => None,
             Self::Bing => Some(Provider::Bing),
             Self::Nasa => Some(Provider::Nasa),
+            Self::Wikimedia => Some(Provider::Wikimedia),
+            Self::ArtInstitute { .. } => Some(Provider::ArtInstitute),
+            Self::Met { .. } => Some(Provider::Met),
             Self::Unsplash { .. } => Some(Provider::Unsplash),
+            Self::Pexels { .. } => Some(Provider::Pexels),
             Self::Immich { .. } => Some(Provider::Immich),
             Self::WebPage { .. } => Some(Provider::WebPage),
         }
@@ -87,10 +100,15 @@ impl SourceKind {
     #[must_use]
     pub const fn refresh_every(&self) -> Duration {
         match self {
-            // A new picture a day.
-            Self::Bing | Self::Nasa => Duration::from_hours(24),
+            // A new picture, or another sample of a museum's works, a day.
+            Self::Bing
+            | Self::Nasa
+            | Self::Wikimedia
+            | Self::ArtInstitute { .. }
+            | Self::Met { .. } => Duration::from_hours(24),
             Self::Folder { .. }
             | Self::Unsplash { .. }
+            | Self::Pexels { .. }
             | Self::Immich { .. }
             | Self::WebPage { .. } => Duration::from_hours(1),
         }

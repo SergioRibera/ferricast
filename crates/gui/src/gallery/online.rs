@@ -4,13 +4,18 @@
 //! pictures and is tested against a recorded answer; [`Fetcher`] does
 //! the HTTP with timeouts and size caps.
 
+mod artic;
 mod bing;
 mod immich;
+mod met;
 mod nasa;
+mod pexels;
 mod unsplash;
 mod webpage;
+mod wikimedia;
 
 use std::fmt;
+use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
 
 use super::SourceKind;
@@ -21,22 +26,37 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_mins(1);
 /// Largest listing (JSON or HTML) read.
 const MAX_LISTING: usize = 8 * 1024 * 1024;
+/// How ferricast introduces itself: Wikimedia and the Art Institute of
+/// Chicago ask clients to name themselves and a way to reach them.
+const USER_AGENT: &str = concat!(
+    "ferricast/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/SergioRibera/ferricast)"
+);
 
 /// The online providers a source can read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Provider {
     Bing,
     Nasa,
+    Wikimedia,
+    ArtInstitute,
+    Met,
     Unsplash,
+    Pexels,
     Immich,
     WebPage,
 }
 
 impl Provider {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 9] = [
         Self::Bing,
         Self::Nasa,
+        Self::Wikimedia,
+        Self::ArtInstitute,
+        Self::Met,
         Self::Unsplash,
+        Self::Pexels,
         Self::Immich,
         Self::WebPage,
     ];
@@ -47,7 +67,11 @@ impl Provider {
         match self {
             Self::Bing => "Bing image of the day",
             Self::Nasa => "NASA picture of the day",
+            Self::Wikimedia => "Wikimedia Commons picture of the day",
+            Self::ArtInstitute => "Art Institute of Chicago",
+            Self::Met => "The Met collection",
             Self::Unsplash => "Unsplash collection",
+            Self::Pexels => "Pexels photos",
             Self::Immich => "Immich album",
             Self::WebPage => "Web page of images",
         }
@@ -59,7 +83,11 @@ impl Provider {
         match self {
             Self::Bing => "Bing",
             Self::Nasa => "NASA",
+            Self::Wikimedia => "Wikimedia Commons",
+            Self::ArtInstitute => "the Art Institute of Chicago",
+            Self::Met => "The Met",
             Self::Unsplash => "Unsplash",
+            Self::Pexels => "Pexels",
             Self::Immich => "the Immich server",
             Self::WebPage => "the web page",
         }
@@ -69,8 +97,13 @@ impl Provider {
     #[must_use]
     pub const fn key(self) -> KeyNeed {
         match self {
-            Self::Bing | Self::Nasa | Self::WebPage => KeyNeed::None,
-            Self::Unsplash | Self::Immich => KeyNeed::Required,
+            Self::Bing
+            | Self::Nasa
+            | Self::Wikimedia
+            | Self::ArtInstitute
+            | Self::Met
+            | Self::WebPage => KeyNeed::None,
+            Self::Unsplash | Self::Pexels | Self::Immich => KeyNeed::Required,
         }
     }
 
@@ -80,8 +113,18 @@ impl Provider {
         match self {
             Self::Bing => SourceKind::Bing,
             Self::Nasa => SourceKind::Nasa,
+            Self::Wikimedia => SourceKind::Wikimedia,
+            Self::ArtInstitute => SourceKind::ArtInstitute {
+                search: artic::DEFAULT_SEARCH.to_owned(),
+            },
+            Self::Met => SourceKind::Met {
+                search: met::DEFAULT_SEARCH.to_owned(),
+            },
             Self::Unsplash => SourceKind::Unsplash {
                 collection: String::new(),
+            },
+            Self::Pexels => SourceKind::Pexels {
+                search: String::new(),
             },
             Self::Immich => SourceKind::Immich {
                 server: String::new(),
@@ -105,7 +148,8 @@ pub struct Remote {
     pub url: String,
     /// What it shows, for the credit line.
     pub title: String,
-    /// Header the download needs (Immich's API key).
+    /// Header the download needs (Immich's API key, the Art Institute's
+    /// client name).
     auth: Option<(&'static str, String)>,
 }
 
@@ -184,7 +228,7 @@ impl Fetcher {
         let client = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
-            .user_agent(concat!("ferricast/", env!("CARGO_PKG_VERSION")))
+            .user_agent(USER_AGENT)
             .build()
             .map_err(OnlineError::from)?;
         Ok(Self { client })
@@ -270,6 +314,22 @@ impl Fetcher {
             SourceKind::Nasa => {
                 nasa::parse(&self.listing(self.client.get(nasa::URL).query(&nasa::query())).await?)?
             }
+            SourceKind::Wikimedia => {
+                let query = wikimedia::query(chrono::Utc::now().date_naive());
+                let request = self.client.get(wikimedia::URL).query(&query);
+                wikimedia::parse(&self.listing(request).await?)?
+            }
+            SourceKind::ArtInstitute { search } => self.artic(search).await?,
+            SourceKind::Met { search } => self.met(search).await?,
+            SourceKind::Pexels { search } => {
+                let (url, query) = pexels::request(search);
+                let request = self
+                    .client
+                    .get(url)
+                    .query(&query)
+                    .header("Authorization", key.unwrap_or_default());
+                pexels::parse(&self.listing(request).await?)?
+            }
             SourceKind::Unsplash { collection } => {
                 let id = unsplash::collection_id(collection)?;
                 let request = self
@@ -306,6 +366,84 @@ impl Fetcher {
         }
         Ok(remotes)
     }
+
+    /// A random page of the Art Institute's artworks matching `search`.
+    async fn artic(&self, search: &str) -> Result<Vec<Remote>, OnlineError> {
+        let page = |page: usize| {
+            self.client
+                .get(artic::URL)
+                .query(&artic::query(search, page))
+                .header(artic::AGENT_HEADER, USER_AGENT)
+        };
+        let first = 1 + random_below(artic::LAST_PAGE);
+        let answer = artic::Page::parse(&self.listing(page(first)).await?)?;
+        if !answer.pictures.is_empty() || answer.total_pages == 0 || first == 1 {
+            return Ok(answer.pictures);
+        }
+        // A narrow search has fewer pages than the guess: pick among them.
+        let again = 1 + random_below(answer.total_pages.min(artic::LAST_PAGE));
+        Ok(artic::Page::parse(&self.listing(page(again)).await?)?.pictures)
+    }
+
+    /// Open Access pictures of a random sample of The Met's objects
+    /// matching `search`: one page of ids, then the objects one by one.
+    async fn met(&self, search: &str) -> Result<Vec<Remote>, OnlineError> {
+        let ids = |offset: usize| {
+            self.client
+                .get(met::SEARCH_URL)
+                .query(&met::search_query(search, offset))
+        };
+        let deepest = met::SAMPLED - met::IDS;
+        let offset = random_below(deepest + 1);
+        let mut found = met::Search::parse(&self.listing(ids(offset)).await?)?;
+        if found.ids().is_empty() && found.total > 0 && offset > 0 {
+            // Fewer results than the guess: pick an offset among them.
+            let last = found.total.min(met::SAMPLED).saturating_sub(met::IDS);
+            found = met::Search::parse(&self.listing(ids(random_below(last + 1))).await?)?;
+        }
+        let mut ids = found.ids().to_vec();
+        shuffle(&mut ids);
+        let mut pictures = Vec::new();
+        let mut first_error = None;
+        for id in ids.into_iter().take(met::MAX_LOOKUPS) {
+            if pictures.len() >= met::PICTURES {
+                break;
+            }
+            let object = self
+                .listing(self.client.get(met::object_url(id)))
+                .await
+                .and_then(|json| met::parse_object(&json));
+            match object {
+                Ok(Some(picture)) => pictures.push(picture),
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::debug!(id, "The Met object: {e}");
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        match first_error {
+            Some(e) if pictures.is_empty() => Err(e),
+            _ => Ok(pictures),
+        }
+    }
+}
+
+/// A random number below `n` (0 when `n` is 0): enough to vary which
+/// results a refresh shows.
+fn random_below(n: usize) -> usize {
+    let Some(n) = u64::try_from(n).ok().filter(|n| *n > 0) else {
+        return 0;
+    };
+    let seed = RandomState::new().hash_one(std::time::SystemTime::now());
+    usize::try_from(seed % n).unwrap_or(0)
+}
+
+/// `items` in a random order.
+fn shuffle<T>(items: &mut [T]) {
+    for i in (1..items.len()).rev() {
+        items.swap(i, random_below(i + 1));
+    }
 }
 
 #[cfg(test)]
@@ -315,7 +453,7 @@ mod tests {
     /// Reads the live providers that need no key:
     /// `cargo test -p ferricast-gui -- --ignored live_providers`.
     #[tokio::test]
-    #[ignore = "talks to bing.com, science.nasa.gov and wikipedia.org"]
+    #[ignore = "talks to bing.com, science.nasa.gov, wikipedia.org, wikimedia.org, artic.edu and metmuseum.org"]
     async fn live_providers() {
         let fetcher = Fetcher::new().expect("client builds");
         let bing = fetcher
@@ -347,5 +485,36 @@ mod tests {
             .await
             .expect("the APOD image downloads");
         assert!(super::super::picture::dimensions(&picture).is_some_and(|(w, h)| w.max(h) >= 1280));
+        for (source, at_least) in [
+            (SourceKind::Wikimedia, 1280),
+            (
+                SourceKind::ArtInstitute {
+                    search: artic::DEFAULT_SEARCH.to_owned(),
+                },
+                1000,
+            ),
+            (
+                SourceKind::Met {
+                    search: met::DEFAULT_SEARCH.to_owned(),
+                },
+                1000,
+            ),
+        ] {
+            let listed = fetcher
+                .list(&source, None)
+                .await
+                .unwrap_or_else(|e| panic!("{source:?} answers: {e}"));
+            assert!(listed.len() >= 5, "{source:?}: {listed:?}");
+            let picture = fetcher
+                .picture(&listed[0], 40 << 20)
+                .await
+                .unwrap_or_else(|e| panic!("{:?} downloads: {e}", listed[0]));
+            assert!(
+                super::super::picture::dimensions(&picture)
+                    .is_some_and(|(w, h)| w.max(h) >= at_least),
+                "{:?}",
+                listed[0]
+            );
+        }
     }
 }

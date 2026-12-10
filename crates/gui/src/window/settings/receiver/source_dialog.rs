@@ -59,6 +59,7 @@ struct Fields {
     server: String,
     album: String,
     page: String,
+    search: String,
 }
 
 impl Fields {
@@ -77,12 +78,15 @@ impl Fields {
                 fields.subfolders = *subfolders;
             }
             SourceKind::Unsplash { collection } => fields.collection.clone_from(collection),
+            SourceKind::ArtInstitute { search }
+            | SourceKind::Met { search }
+            | SourceKind::Pexels { search } => fields.search.clone_from(search),
             SourceKind::Immich { server, album } => {
                 fields.server.clone_from(server);
                 fields.album.clone_from(album);
             }
             SourceKind::WebPage { url } => fields.page.clone_from(url),
-            SourceKind::Bing | SourceKind::Nasa => {}
+            SourceKind::Bing | SourceKind::Nasa | SourceKind::Wikimedia => {}
         }
         fields
     }
@@ -106,8 +110,18 @@ impl Fields {
             },
             Some(Provider::Bing) => SourceKind::Bing,
             Some(Provider::Nasa) => SourceKind::Nasa,
+            Some(Provider::Wikimedia) => SourceKind::Wikimedia,
+            Some(Provider::ArtInstitute) => SourceKind::ArtInstitute {
+                search: self.search.trim().to_owned(),
+            },
+            Some(Provider::Met) => SourceKind::Met {
+                search: self.search.trim().to_owned(),
+            },
             Some(Provider::Unsplash) => SourceKind::Unsplash {
                 collection: required(&self.collection, "Enter the collection link or id.")?,
+            },
+            Some(Provider::Pexels) => SourceKind::Pexels {
+                search: self.search.trim().to_owned(),
             },
             Some(Provider::Immich) => SourceKind::Immich {
                 server: required(&self.server, "Enter the server address.")?,
@@ -180,10 +194,34 @@ async fn count(path: PathBuf, subfolders: bool) -> Result<(usize, usize), String
 fn key_hint(provider: Provider) -> String {
     match provider {
         Provider::Unsplash => format!("{KEPT_HINT} Get one at unsplash.com/developers."),
+        Provider::Pexels => format!("{KEPT_HINT} Get one at pexels.com/api."),
         Provider::Immich => {
             format!("{KEPT_HINT} Create one in Immich under Account settings › API keys.")
         }
-        Provider::Bing | Provider::Nasa | Provider::WebPage => KEPT_HINT.to_owned(),
+        Provider::Bing
+        | Provider::Nasa
+        | Provider::Wikimedia
+        | Provider::ArtInstitute
+        | Provider::Met
+        | Provider::WebPage => KEPT_HINT.to_owned(),
+    }
+}
+
+/// What the dialog says about a provider under its fields.
+const fn provider_note(provider: Provider) -> Option<&'static str> {
+    match provider {
+        Provider::Bing => Some("A new photo every day from Bing's home page."),
+        Provider::Wikimedia => {
+            Some("A new photo every day, chosen by the Wikimedia Commons community.")
+        }
+        Provider::ArtInstitute | Provider::Met => {
+            Some("Public-domain artworks only, a new selection every day.")
+        }
+        Provider::Nasa
+        | Provider::Unsplash
+        | Provider::Pexels
+        | Provider::Immich
+        | Provider::WebPage => None,
     }
 }
 
@@ -220,6 +258,7 @@ impl Component for SourceDialog {
         let server = use_state(|| initial.server.clone());
         let album = use_state(|| initial.album.clone());
         let page = use_state(|| initial.page.clone());
+        let search = use_state(|| initial.search.clone());
         let key = use_state(String::new);
         let mut has_key = use_state(|| None::<bool>);
         let mut replacing = use_state(|| false);
@@ -251,6 +290,7 @@ impl Component for SourceDialog {
             server: server.read().clone(),
             album: album.read().clone(),
             page: page.read().clone(),
+            search: search.read().clone(),
         };
         let enabled = source.enabled;
         let save = move |()| {
@@ -352,7 +392,19 @@ impl Component for SourceDialog {
                     .map(|p| (*p, p.label().into()))
                     .collect();
                 let provider_fields = match current_provider {
-                    Provider::Bing | Provider::Nasa => None,
+                    Provider::Bing | Provider::Nasa | Provider::Wikimedia => None,
+                    Provider::ArtInstitute | Provider::Met => Some(labelled(
+                        &p,
+                        "Search",
+                        TextField::new(search, "landscape, Monet, sunflowers…")
+                            .size(Size::fill(), 40.),
+                    )),
+                    Provider::Pexels => Some(labelled(
+                        &p,
+                        "Search",
+                        TextField::new(search, "Leave empty for Pexels' curated photos")
+                            .size(Size::fill(), 40.),
+                    )),
                     Provider::Unsplash => Some(labelled(
                         &p,
                         "Collection",
@@ -435,13 +487,10 @@ impl Component for SourceDialog {
                     ))
                     .maybe_child(provider_fields)
                     .maybe_child(key_field)
-                    .maybe_child((current_provider == Provider::Bing).then(|| {
-                        text(
-                            "A new photo every day from Bing's home page.",
-                            size::LABEL,
-                            p.fg_muted,
-                        )
-                    }))
+                    .maybe_child(
+                        provider_note(current_provider)
+                            .map(|note| text(note, size::LABEL, p.fg_muted)),
+                    )
                     .into_element()
             }
         };
@@ -635,6 +684,36 @@ mod tests {
         .expect("bing needs nothing");
         assert_eq!(bing.name, "Bing image of the day");
         assert!(!bing.enabled);
+    }
+
+    #[test]
+    fn searches_are_optional_and_kept() {
+        let fields = Fields {
+            online: Some(Provider::Met),
+            search: " sunflowers ".to_owned(),
+            ..Fields::default()
+        };
+        let met = fields.build(Uuid::nil(), true).expect("met source");
+        assert_eq!(
+            met.kind,
+            SourceKind::Met {
+                search: "sunflowers".to_owned()
+            }
+        );
+        assert_eq!(met.name, "The Met collection");
+        assert_eq!(Fields::of(&met).search, "sunflowers");
+        let curated = Fields {
+            online: Some(Provider::Pexels),
+            ..Fields::default()
+        }
+        .build(Uuid::nil(), true)
+        .expect("an empty search is the curated photos");
+        assert_eq!(
+            curated.kind,
+            SourceKind::Pexels {
+                search: String::new()
+            }
+        );
     }
 
     #[test]

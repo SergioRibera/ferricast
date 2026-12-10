@@ -33,12 +33,28 @@ fn detail(source: &Source, status: &Status) -> (String, bool) {
     }
     let line = match &source.kind {
         SourceKind::Folder { path, .. } => counted(&format!("Folder · {}", path.display())),
-        SourceKind::Bing | SourceKind::Nasa => "Online · a new photo every day".to_owned(),
+        SourceKind::Bing | SourceKind::Nasa | SourceKind::Wikimedia => {
+            "Online · a new photo every day".to_owned()
+        }
+        SourceKind::ArtInstitute { search } => {
+            counted(&searched("Art Institute of Chicago", search))
+        }
+        SourceKind::Met { search } => counted(&searched("The Met", search)),
+        SourceKind::Pexels { search } if search.trim().is_empty() => counted("Pexels · curated"),
+        SourceKind::Pexels { search } => counted(&searched("Pexels", search)),
         SourceKind::Unsplash { .. } => counted("Unsplash collection"),
         SourceKind::Immich { .. } => counted("Immich album"),
         SourceKind::WebPage { url } => counted(&format!("Web page · {url}")),
     };
     (line, false)
+}
+
+/// `The Met · “sunflowers”`, or the provider alone without a search.
+fn searched(provider: &str, search: &str) -> String {
+    match search.trim() {
+        "" => provider.to_owned(),
+        search => format!("{provider} · “{search}”"),
+    }
 }
 
 /// The Gallery section's source list and its `+ Add source` menu.
