@@ -5,6 +5,7 @@
 //! Command-line flags and environment variables the user set still win
 //! over the settings, as at start-up.
 
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use ferricast::prelude::*;
@@ -28,6 +29,38 @@ pub struct Flags {
     pub miracast_release_wifi: bool,
     /// `--port-min` / `--port-max`.
     pub port_range: Option<(u16, u16)>,
+    /// `--cast-device-cert` / `--cast-device-key` / `--cast-crl`.
+    pub cast_device: Option<CastDeviceFiles>,
+}
+
+/// The files of the Cast device certificate the Chromecast receiver
+/// signs device authentication with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CastDeviceFiles {
+    /// Device certificate and its intermediates.
+    pub cert: PathBuf,
+    /// The device certificate's private key.
+    pub key: PathBuf,
+    /// Revocation list sent along, if any.
+    pub crl: Option<PathBuf>,
+}
+
+impl CastDeviceFiles {
+    /// The files Settings holds, when both certificate and key are set.
+    #[must_use]
+    pub fn from_settings(receiver: &crate::config::Receiver) -> Option<Self> {
+        let path = |value: &Option<String>| {
+            value
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        Some(Self {
+            cert: path(&receiver.cast_device_cert)?,
+            key: path(&receiver.cast_device_key)?,
+            crl: path(&receiver.cast_crl),
+        })
+    }
 }
 
 static FLAGS: OnceLock<Flags> = OnceLock::new();
@@ -49,6 +82,22 @@ pub fn receiver_name(settings: &Settings) -> String {
     flags()
         .receiver_name
         .unwrap_or_else(|| device_name::effective(&settings.receiver.display_name))
+}
+
+/// The Cast device certificate the Chromecast receiver uses: the
+/// command line's, else the one chosen in Settings.
+#[must_use]
+pub fn cast_device(settings: &Settings) -> Option<CastDeviceFiles> {
+    flags()
+        .cast_device
+        .or_else(|| CastDeviceFiles::from_settings(&settings.receiver))
+}
+
+/// Whether the Cast device certificate comes from the command line,
+/// which Settings cannot change.
+#[must_use]
+pub fn cast_device_from_flags() -> bool {
+    flags().cast_device.is_some()
 }
 
 /// The port range streams and the Miracast receiver bind in.
@@ -109,6 +158,7 @@ pub fn enabled_senders(settings: &Settings) -> usize {
 enum ReceiverSpec {
     Chromecast {
         name: String,
+        device: Option<CastDeviceFiles>,
     },
     AirPlay {
         name: String,
@@ -129,7 +179,10 @@ fn receiver_specs(settings: &Settings) -> [(&'static str, Option<ReceiverSpec>);
     let name = receiver_name(settings);
     let (p, r) = (&settings.protocols, &settings.receiver);
     let chromecast = (cfg!(feature = "chromecast") && p.chromecast && r.advertise_chromecast)
-        .then(|| ReceiverSpec::Chromecast { name: name.clone() });
+        .then(|| ReceiverSpec::Chromecast {
+            name: name.clone(),
+            device: cast_device(settings),
+        });
     let airplay = (cfg!(feature = "airplay")
         && p.airplay
         && r.advertise_airplay
@@ -156,10 +209,23 @@ fn receiver_specs(settings: &Settings) -> [(&'static str, Option<ReceiverSpec>);
 async fn install_receiver(manager: &mut StreamManager, spec: ReceiverSpec) {
     match spec {
         #[cfg(feature = "chromecast")]
-        ReceiverSpec::Chromecast { name } => {
-            manager
-                .replace_receiver(ferricast::protocols::ChromecastReceiver::new(name))
-                .await;
+        ReceiverSpec::Chromecast { name, device } => {
+            let receiver = ferricast::protocols::ChromecastReceiver::new(name);
+            let auth = match device {
+                Some(files) => tokio::task::spawn_blocking(move || cast_auth::load(&files))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("loading the certificate stopped: {e}")))
+                    .inspect_err(|e| {
+                        tracing::warn!("Chromecast receiver stays unsigned: {e}");
+                    })
+                    .ok(),
+                None => None,
+            };
+            let receiver = match auth {
+                Some(auth) => receiver.with_device_auth(auth),
+                None => receiver,
+            };
+            manager.replace_receiver(receiver).await;
         }
         #[cfg(feature = "airplay")]
         ReceiverSpec::AirPlay {
@@ -241,6 +307,24 @@ pub fn apply(manager: &SharedManager, old: &Settings, new: &Settings) {
         .filter(|(now, before)| now.1 != before.1)
         .map(|(now, _)| now)
         .collect();
+    #[cfg(feature = "chromecast")]
+    for (_, spec) in &receivers {
+        if let Some(ReceiverSpec::Chromecast {
+            device: Some(files),
+            ..
+        }) = spec
+            && let Err(e) = cast_auth::load(files)
+        {
+            let mut station = crate::services::Services::get().station;
+            station
+                .write_channel(crate::state::AppChannel::Notices)
+                .notify(
+                    crate::state::NoticeLevel::Warning,
+                    format!("Chromecast receiver is not signed: {e}"),
+                    None,
+                );
+        }
+    }
     let renamed = receiver_name(old) != receiver_name(new);
     if renamed {
         device_name::set_advertised(&receiver_name(new));
@@ -268,6 +352,90 @@ pub fn apply(manager: &SharedManager, old: &Settings, new: &Settings) {
             }
         }
     });
+}
+
+/// Loading the Cast device certificate, cached by file and modification
+/// time: Settings shows its state on every render and the receiver
+/// loads it again when it is replaced.
+#[cfg(feature = "chromecast")]
+pub mod cast_auth {
+    use std::sync::{Mutex, PoisonError};
+    use std::time::SystemTime;
+
+    use ferricast::protocols::{DeviceAuth, DeviceAuthError, DeviceAuthFiles};
+
+    use super::CastDeviceFiles;
+
+    type Stamp = Vec<Option<SystemTime>>;
+
+    /// The last load, and what it was loaded from.
+    struct Cached {
+        files: CastDeviceFiles,
+        stamp: Stamp,
+        result: Result<DeviceAuth, String>,
+    }
+
+    static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+
+    fn stamp(files: &CastDeviceFiles) -> Stamp {
+        std::iter::once(&files.cert)
+            .chain(std::iter::once(&files.key))
+            .chain(files.crl.as_ref())
+            .map(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
+            .collect()
+    }
+
+    /// The device authentication `files` hold, or why it cannot load,
+    /// in plain words.
+    ///
+    /// # Errors
+    ///
+    /// The loader's reason, as text for a toast or the settings row.
+    pub fn load(files: &CastDeviceFiles) -> Result<DeviceAuth, String> {
+        let stamp = stamp(files);
+        let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = cache.as_ref()
+            && cached.files == *files
+            && cached.stamp == stamp
+        {
+            return cached.result.clone();
+        }
+        let result = DeviceAuth::load(&DeviceAuthFiles {
+            certificates: files.cert.clone(),
+            key: files.key.clone(),
+            crl: files.crl.clone(),
+        })
+        .map_err(|e| {
+            tracing::warn!("Cast device certificate: {e}");
+            plain_reason(&e)
+        });
+        *cache = Some(Cached {
+            files: files.clone(),
+            stamp,
+            result: result.clone(),
+        });
+        result
+    }
+
+    /// Why the certificate cannot be used, without paths or jargon.
+    fn plain_reason(e: &DeviceAuthError) -> String {
+        match e {
+            DeviceAuthError::Read { kind, source, .. }
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                format!("the {kind} file is gone")
+            }
+            DeviceAuthError::Read { kind, .. } => format!("the {kind} file cannot be read"),
+            DeviceAuthError::Pem { kind, .. } => format!("the {kind} file is damaged"),
+            DeviceAuthError::NoCertificate => "the file holds no certificate".to_owned(),
+            DeviceAuthError::Certificate { .. } => "the certificate is damaged".to_owned(),
+            DeviceAuthError::NoKey => "the key file holds no key".to_owned(),
+            DeviceAuthError::NotRsa | DeviceAuthError::Key { .. } => {
+                "the key is not a Cast device key".to_owned()
+            }
+            DeviceAuthError::KeyMismatch => "the key belongs to another certificate".to_owned(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -302,6 +470,57 @@ mod tests {
             .filter(|(_, s)| s.is_some())
             .count();
         assert_eq!(changed, running);
+    }
+
+    #[test]
+    fn a_cast_device_certificate_needs_its_key() {
+        let mut settings = Settings::default();
+        assert_eq!(CastDeviceFiles::from_settings(&settings.receiver), None);
+        settings.receiver.cast_device_cert = Some("/certs/device.pem".to_owned());
+        assert_eq!(CastDeviceFiles::from_settings(&settings.receiver), None);
+        settings.receiver.cast_device_key = Some("/certs/device.key".to_owned());
+        assert_eq!(
+            CastDeviceFiles::from_settings(&settings.receiver),
+            Some(CastDeviceFiles {
+                cert: PathBuf::from("/certs/device.pem"),
+                key: PathBuf::from("/certs/device.key"),
+                crl: None,
+            })
+        );
+    }
+
+    #[test]
+    fn choosing_a_cast_device_certificate_replaces_the_chromecast_receiver() {
+        let old = Settings::default();
+        let mut new = old.clone();
+        new.receiver.cast_device_cert = Some("/certs/device.pem".to_owned());
+        new.receiver.cast_device_key = Some("/certs/device.key".to_owned());
+        let changed: Vec<_> = receiver_specs(&new)
+            .into_iter()
+            .zip(receiver_specs(&old))
+            .filter(|(now, before)| now.1 != before.1)
+            .map(|(now, _)| now.0)
+            .collect();
+        let expected: &[&str] = if cfg!(feature = "chromecast") {
+            &["chromecast"]
+        } else {
+            &[]
+        };
+        assert_eq!(changed, expected);
+    }
+
+    #[cfg(feature = "chromecast")]
+    #[test]
+    fn a_missing_cast_device_certificate_says_so_plainly() {
+        let files = CastDeviceFiles {
+            cert: PathBuf::from("/nonexistent/device.pem"),
+            key: PathBuf::from("/nonexistent/device.key"),
+            crl: None,
+        };
+        assert_eq!(
+            cast_auth::load(&files).unwrap_err(),
+            "the certificate file is gone"
+        );
     }
 
     #[test]

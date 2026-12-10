@@ -266,6 +266,15 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
         #[cfg(not(target_os = "linux"))]
         miracast_release_wifi: false,
         port_range: args.port_range()?,
+        cast_device: args
+            .cast_device_cert
+            .clone()
+            .zip(args.cast_device_key.clone())
+            .map(|(cert, key)| live::CastDeviceFiles {
+                cert,
+                key,
+                crl: args.cast_crl.clone(),
+            }),
     });
     live::apply_process(&persisted);
     device_name::set_advertised(&live::receiver_name(&persisted));

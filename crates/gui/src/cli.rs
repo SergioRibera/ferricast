@@ -98,6 +98,40 @@ pub struct Cli {
     #[arg(long)]
     pub no_airplay_video: bool,
 
+    /// Device certificate the Chromecast receiver answers Cast device
+    /// authentication with, so Chrome and Android accept it: a PEM file
+    /// with the device certificate and its intermediates, or the device
+    /// certificate alone as DER. Use the certificate of a Cast device you
+    /// own; ferricast ships none. Needs --cast-device-key. Wins over the
+    /// one chosen in Settings.
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "cast_device_key",
+        env = "FERRICAST_CAST_DEVICE_CERT"
+    )]
+    pub cast_device_cert: Option<std::path::PathBuf>,
+
+    /// RSA private key of --cast-device-cert (PEM or DER, PKCS#8 or
+    /// PKCS#1).
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "cast_device_cert",
+        env = "FERRICAST_CAST_DEVICE_KEY"
+    )]
+    pub cast_device_key: Option<std::path::PathBuf>,
+
+    /// Cast revocation list (a serialized `CrlBundle`) sent along with
+    /// --cast-device-cert. Senders accept the certificate without one.
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "cast_device_cert",
+        env = "FERRICAST_CAST_CRL"
+    )]
+    pub cast_crl: Option<std::path::PathBuf>,
+
     /// Which GPU the hardware encoders and decoders run on: `auto` (the
     /// GPU that renders the screen, else a discrete one), `same-as-capture`,
     /// `integrated`, `discrete`, or one GPU by render node
@@ -321,5 +355,19 @@ mod tests {
             Cli::try_parse_from(["ferricast-gui", "--port-min", "9", "--port-max", "8"]).unwrap();
         assert!(cli.port_range().is_err());
         assert!(Cli::try_parse_from(["ferricast-gui", "cast", "tv", "--port-min", "9"]).is_err());
+    }
+
+    #[test]
+    fn a_cast_device_certificate_comes_with_its_key() {
+        assert!(Cli::try_parse_from(["ferricast-gui", "--cast-device-cert", "d.pem"]).is_err());
+        let cli = Cli::try_parse_from([
+            "ferricast-gui",
+            "--cast-device-cert",
+            "d.pem",
+            "--cast-device-key",
+            "d.key",
+        ])
+        .unwrap();
+        assert_eq!(cli.cast_device_key.as_deref(), Some("d.key".as_ref()));
     }
 }

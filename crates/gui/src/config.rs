@@ -92,6 +92,14 @@ pub struct Receiver {
     /// Ask before a sender may cast to this machine (desktop app only;
     /// `--background` always accepts).
     pub confirm_incoming: bool,
+    /// Device certificate (with its intermediates) the Chromecast
+    /// receiver answers device authentication with; `None` leaves it
+    /// unsigned.
+    pub cast_device_cert: Option<String>,
+    /// RSA private key of `cast_device_cert`.
+    pub cast_device_key: Option<String>,
+    /// Revocation list sent along with the certificate, if any.
+    pub cast_crl: Option<String>,
 }
 
 impl Default for Receiver {
@@ -105,6 +113,9 @@ impl Default for Receiver {
             advertise_video: true,
             amoled: false,
             confirm_incoming: true,
+            cast_device_cert: None,
+            cast_device_key: None,
+            cast_crl: None,
         }
     }
 }
@@ -367,6 +378,9 @@ impl SettingsStore {
             advertise_video:      self.read_bool("receiver.advertise_video",      defaults.advertise_video).await,
             amoled:               self.read_bool("receiver.amoled",               defaults.amoled).await,
             confirm_incoming:     self.read_bool("receiver.confirm_incoming",     defaults.confirm_incoming).await,
+            cast_device_cert: self.read_optional_string("receiver.cast_device_cert").await.or_else(|| defaults.cast_device_cert.clone()),
+            cast_device_key:  self.read_optional_string("receiver.cast_device_key").await.or_else(|| defaults.cast_device_key.clone()),
+            cast_crl:         self.read_optional_string("receiver.cast_crl").await.or_else(|| defaults.cast_crl.clone()),
         }
     }
 
@@ -449,6 +463,9 @@ impl SettingsStore {
         self.write_bool("receiver.advertise_video",      r.advertise_video).await;
         self.write_bool("receiver.amoled",               r.amoled).await;
         self.write_bool("receiver.confirm_incoming",     r.confirm_incoming).await;
+        self.write_optional_string("receiver.cast_device_cert", r.cast_device_cert.as_deref()).await;
+        self.write_optional_string("receiver.cast_device_key",  r.cast_device_key.as_deref()).await;
+        self.write_optional_string("receiver.cast_crl",         r.cast_crl.as_deref()).await;
     }
 
     async fn save_protocols(&self, p: &Protocols) {
