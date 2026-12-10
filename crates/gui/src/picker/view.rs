@@ -10,9 +10,10 @@ use freya::prelude::*;
 use freya::radio::use_radio;
 
 use super::{
-    CARD_H, CARD_STROKE, CARD_W, Entries, PickedSource, SourceKind, THUMBNAIL_REFRESH, Tab,
+    CARD_H, CARD_STROKE, CARD_W, Entries, PickedSource, PreviewKind, THUMBNAIL_REFRESH, Tab,
     Thumbnail, reload_entries, step, watch_entries,
 };
+use crate::config::SourceKind;
 use crate::state::{AppChannel, AppState};
 use crate::theme::{Palette, motion, radius, size};
 use crate::ui::{
@@ -50,6 +51,9 @@ fn monitor_viewport(hint: bool) -> f32 {
 #[derive(Clone, PartialEq)]
 pub struct SourcePicker {
     pub subtitle: String,
+    /// The device is set to cast audio only, which streams cannot do
+    /// yet: system audio starts on and the header says why.
+    pub audio_only: bool,
     pub on_reply: EventHandler<Option<PickedSource>>,
 }
 
@@ -184,6 +188,30 @@ fn focus_takes_enter() -> bool {
     )
 }
 
+impl From<SourceKind> for Tab {
+    fn from(kind: SourceKind) -> Self {
+        match kind {
+            SourceKind::Screen => Self::Monitors,
+            SourceKind::Window => Self::Windows,
+        }
+    }
+}
+
+impl SourcePicker {
+    /// The line under the title, with why audio is on for an audio-only
+    /// device.
+    fn header_line(&self) -> String {
+        if self.audio_only {
+            format!(
+                "{} · audio-only casts are not supported yet, system audio is on",
+                self.subtitle
+            )
+        } else {
+            self.subtitle.clone()
+        }
+    }
+}
+
 impl Component for SourcePicker {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
@@ -196,12 +224,13 @@ impl Component for SourcePicker {
             .map(|s| s.capture.clone())
             .unwrap_or_default();
 
+        let audio_only = self.audio_only;
         let mut picker = Picker {
-            tab: use_state(Tab::default),
+            tab: use_state(|| Tab::from(capture.source_kind)),
             entries: use_state(Entries::default),
             monitor: use_state(|| None),
             window: use_state(|| None),
-            audio: use_state(|| capture.include_audio),
+            audio: use_state(|| capture.include_audio || audio_only),
             preferred: use_state(|| capture.default_monitor.clone()),
             scroll: use_scroll_controller(ScrollConfig::default),
         };
@@ -236,6 +265,7 @@ impl Component for SourcePicker {
         let window = listing.window_choice(picker.window.read().as_deref());
         let can_share = listing.share_target(tab, monitor, window).is_some();
 
+        let subtitle = self.header_line();
         let body = tab_body(&p, tab, &listing, monitor, window, &picker);
 
         let opacity = enter.read().value();
@@ -260,7 +290,7 @@ impl Component for SourcePicker {
                     .padding(Gaps::new(20., 24., 28., 24.))
                     .vertical()
                     .spacing(GAP)
-                    .child(header(&p, &self.subtitle, self.on_reply.clone()))
+                    .child(header(&p, &subtitle, self.on_reply.clone()))
                     .child(
                         Segmented::new(
                             vec![
@@ -535,7 +565,7 @@ impl Component for MonitorCard {
             .padding(Gaps::new(12., 12., 12., 12.))
             .vertical()
             .child(LiveThumb {
-                kind: SourceKind::Monitor,
+                kind: PreviewKind::Monitor,
                 id: info.id.clone(),
                 size: MONITOR_THUMB,
                 radius: radius::THUMB,
@@ -710,7 +740,7 @@ impl Component for WindowRow {
             .spacing(12.)
             .child(
                 rect().padding(Gaps::new(12., 0., 0., 0.)).child(LiveThumb {
-                    kind: SourceKind::Window,
+                    kind: PreviewKind::Window,
                     id: info.id.clone(),
                     size: ROW_THUMB,
                     radius: radius::XS,
@@ -828,7 +858,7 @@ fn error_box(p: &Palette, error: &str, entries: State<Entries>) -> Rect {
 /// then the capture, taken again every [`THUMBNAIL_REFRESH`] when `live`.
 #[derive(Clone, PartialEq)]
 struct LiveThumb {
-    kind: SourceKind,
+    kind: PreviewKind,
     id: String,
     size: (u16, u16),
     radius: f32,
@@ -841,7 +871,7 @@ type Frames = Vec<(u64, Bytes)>;
 
 async fn follow_thumbnail(
     mut frames: State<Frames>,
-    kind: SourceKind,
+    kind: PreviewKind,
     id: String,
     (width, height): (u16, u16),
     live: bool,

@@ -25,6 +25,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::services::{Services, SharedManager};
+use crate::state::AppState;
 
 /// What the user chose in the picker.
 #[derive(Debug, Clone)]
@@ -52,18 +53,37 @@ pub enum Requester {
 }
 
 impl Requester {
+    const fn device(self) -> Uuid {
+        match self {
+            Self::Device(id) | Self::DBus(id) => id,
+        }
+    }
+
     /// The `for …` line under the dialog title.
     fn subtitle(self) -> String {
         let station = Services::get().station;
         let state = station.peek();
-        let name = |id: Uuid| state.devices.get(&id).map(|d| state.display_name(d));
-        match self {
-            Self::Device(id) => format!("for {}", name(id).unwrap_or_else(|| id.to_string())),
-            Self::DBus(id) => name(id).map_or_else(
-                || "for a D-Bus request".to_owned(),
-                |name| format!("for {name}"),
-            ),
+        let name = state
+            .devices
+            .get(&self.device())
+            .map(|d| state.display_name(d));
+        match (self, name) {
+            (_, Some(name)) => format!("for {name}"),
+            (Self::Device(id), None) => format!("for {id}"),
+            (Self::DBus(_), None) => "for a D-Bus request".to_owned(),
         }
+    }
+
+    /// Whether the user set the device to cast audio only.
+    fn audio_only(self) -> bool {
+        let station = Services::get().station;
+        let state = station.peek();
+        state.devices.get(&self.device()).is_some_and(|device| {
+            state
+                .library
+                .known(&AppState::key_of(device))
+                .is_some_and(|known| known.audio_only)
+        })
     }
 }
 
@@ -89,6 +109,7 @@ pub fn pick_source(
         let (tx, rx) = oneshot::channel::<Option<PickedSource>>();
         let app = PickerWindowApp {
             subtitle: requester.subtitle(),
+            audio_only: requester.audio_only(),
             sender: Rc::new(RefCell::new(Some(tx))),
         };
         let window = 2. * CARD_STROKE;
@@ -192,6 +213,7 @@ pub(crate) async fn start_stream(
 /// The app inside the picker window.
 pub struct PickerWindowApp {
     subtitle: String,
+    audio_only: bool,
     /// `oneshot::Sender::send` takes `self` while `render` only sees
     /// `&self`; whichever of share and cancel fires first takes it.
     sender: Rc<RefCell<Option<oneshot::Sender<Option<PickedSource>>>>>,
@@ -212,6 +234,7 @@ impl App for PickerWindowApp {
     fn render(&self) -> impl IntoElement {
         view::SourcePicker {
             subtitle: self.subtitle.clone(),
+            audio_only: self.audio_only,
             on_reply: self.reply(),
         }
     }
@@ -434,7 +457,7 @@ async fn watch_entries(mut entries: State<Entries>) {
 
 /// What a preview shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum SourceKind {
+enum PreviewKind {
     Monitor,
     Window,
 }
@@ -461,14 +484,14 @@ impl From<Vec<u8>> for Thumbnail {
 }
 
 impl Thumbnail {
-    async fn fetch(kind: SourceKind, id: &str, max_w: u32, max_h: u32) -> Self {
+    async fn fetch(kind: PreviewKind, id: &str, max_w: u32, max_h: u32) -> Self {
         let Some(enumerator) = crate::local::sources() else {
             return Self::Unavailable;
         };
         let request = async {
             match kind {
-                SourceKind::Monitor => enumerator.monitor_thumbnail(id, max_w, max_h).await,
-                SourceKind::Window => enumerator.window_thumbnail(id, max_w, max_h).await,
+                PreviewKind::Monitor => enumerator.monitor_thumbnail(id, max_w, max_h).await,
+                PreviewKind::Window => enumerator.window_thumbnail(id, max_w, max_h).await,
             }
         };
         match bounded(THUMBNAIL_TIMEOUT, "thumbnail", request).await {
