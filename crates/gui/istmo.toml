@@ -12,7 +12,7 @@ single_instance = true
 marker = "--autostart"
 
 # Launcher icons for the desktop packagers (nix-bundle-app on Linux +
-# macOS, the Windows .ico is embedded via crates/gui/windows/ferricast.rc).
+# macOS); on Windows istmo-build embeds `desktop` as the executable's icon.
 # Paths are relative to this crate's directory.
 [app.icon]
 image   = "../../assets/brand/png/ferricast-symbol-1024.png"

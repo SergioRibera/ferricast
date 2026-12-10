@@ -7,7 +7,7 @@ Verified against `main` at `2c3b59d` (2026-12-08) via codebase-memory + direct r
 | Target | Status | Where |
 | --- | --- | --- |
 | Linux hicolor tree | ✅ wired | `nix/package.nix:157` `cp -r ${../assets/brand/icon/linux/hicolor} $out/share/icons/hicolor` + desktop item `icon = pname` (line 130) |
-| Windows `.ico` embed | ✅ wired | `crates/gui/build.rs` → `embed_resource` on `windows/ferricast.rc` which references `../../../assets/brand/icon/windows/ferricast.ico` |
+| Windows `.ico` embed | ✅ wired | `istmo_build::emit()` in `crates/gui/build.rs` embeds `[app.icon] desktop` (`assets/brand/png/ferricast-symbol-1024.png`, `crates/gui/istmo.toml`) |
 | macOS `.app` icon | ✅ wired | `flake.nix:103` `icon = ./assets/brand/png/ferricast-symbol-1024.png` (nix-bundle-app wraps the binary) |
 | Chromecast mDNS `ic=` icon | ❌ **not advertised** | `crates/chromecast/src/receiver/mod.rs:250` `icon: bytes::Bytes::new()` + `crates/airplay/src/receiver.rs:387` same. The `AdvertiseInfo.icon: Bytes` field exists but is never populated. |
 | istmo plugin icon | n/a | `#[plugin(name = "ferricast.codec")]` (`crates/codec/src/plugin.rs:121`) takes no icon — istmo plugins are services, not launchers. There is nothing to "configure" there. |

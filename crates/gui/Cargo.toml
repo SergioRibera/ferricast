@@ -176,7 +176,6 @@ tokio = { workspace = true, features = ["test-util"] }
 workspace = true
 
 [build-dependencies]
-embed-resource = "3.0"
 # Reads crates/gui/istmo.toml to generate the app-side metadata every
 # istmo-* plugin needs (autostart id, bundle id, launcher label).
 istmo-build = "=0.1.1-alpha.8"
