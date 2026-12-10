@@ -240,10 +240,20 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     unsafe { config::apply_environment(&persisted) };
     let enabled = &persisted.protocols;
 
+    // Settings · Receiver advertise toggles pick which receivers exist.
+    // ferricast-native sessions ride the Cast receiver (openscreen wire),
+    // so either toggle keeps it.
+    device_name::set_advertised(&args.receiver_name);
+    let advertise = persisted.receiver.clone();
     let manager_builder = StreamManager::builder();
     #[cfg(feature = "chromecast")]
     let manager_builder = if enabled.chromecast {
-        manager_builder.with_chromecast().with_chromecast_receiver()
+        let manager_builder = manager_builder.with_chromecast();
+        if advertise.advertise_chromecast || advertise.advertise_ferricast {
+            manager_builder.with_chromecast_receiver()
+        } else {
+            manager_builder
+        }
     } else {
         manager_builder
     };
@@ -255,27 +265,34 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     };
     let manager_builder = if enabled.miracast {
         let manager_builder = manager_builder.with_miracast();
-        let miracast_sink = ferricast::miracast::MiracastReceiver::new(
-            args.receiver_name.clone(),
-            uuid::Uuid::new_v4().to_string(),
-        );
-        #[cfg(target_os = "linux")]
-        let miracast_sink =
-            if args.miracast_release_wifi || persisted.protocols.miracast_release_wifi {
-                miracast_sink.with_station_link(ferricast::miracast::StationLink::Release)
-            } else {
-                miracast_sink
+        if advertise.advertise_miracast {
+            let miracast_sink = ferricast::miracast::MiracastReceiver::new(
+                args.receiver_name.clone(),
+                uuid::Uuid::new_v4().to_string(),
+            );
+            #[cfg(target_os = "linux")]
+            let miracast_sink =
+                if args.miracast_release_wifi || persisted.protocols.miracast_release_wifi {
+                    miracast_sink.with_station_link(ferricast::miracast::StationLink::Release)
+                } else {
+                    miracast_sink
+                };
+            let miracast_sink = match args.port_range()? {
+                Some((min, max)) => miracast_sink.with_media_ports(min, max),
+                None => miracast_sink,
             };
-        let miracast_sink = match args.port_range()? {
-            Some((min, max)) => miracast_sink.with_media_ports(min, max),
-            None => miracast_sink,
-        };
-        manager_builder.with_miracast_receiver(miracast_sink)
+            manager_builder.with_miracast_receiver(miracast_sink)
+        } else {
+            manager_builder
+        }
     } else {
         manager_builder
     };
     #[cfg(feature = "airplay")]
-    let manager_builder = if args.no_airplay_receiver || !enabled.airplay {
+    let manager_builder = if args.no_airplay_receiver
+        || !enabled.airplay
+        || !advertise.advertise_airplay
+    {
         manager_builder
     } else {
         let receiver =
@@ -751,6 +768,7 @@ fn init_tracing_for_daemon() {
                 return None;
             }
         };
+        log_file::set_active(path);
         let (writer, guard) = tracing_appender::non_blocking(appender);
         // Leak the guard so the worker thread lives for the whole
         // process; otherwise it drops at function exit and flushes

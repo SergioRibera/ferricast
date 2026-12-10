@@ -20,6 +20,23 @@ use istmo_plugins::device_info::{DeviceInfo, rust_fallback};
 /// Brand prefix every default name starts with.
 pub const PREFIX: &str = "Ferricast";
 
+/// The name this process's receivers advertise, fixed at start-up.
+static ADVERTISED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Record the name the receivers were built with. Only the first call
+/// counts: the receivers keep that name until the next launch.
+pub fn set_advertised(name: &str) {
+    if ADVERTISED.set(name.to_owned()).is_err() {
+        tracing::debug!("advertised receiver name already recorded");
+    }
+}
+
+/// The name peers see right now, once start-up recorded it.
+#[must_use]
+pub fn advertised() -> Option<&'static str> {
+    ADVERTISED.get().map(String::as_str)
+}
+
 /// The default `AdvertiseInfo.friendly_name` for this host.
 #[must_use]
 pub fn default_display_name() -> String {

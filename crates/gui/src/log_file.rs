@@ -10,6 +10,29 @@ use std::path::{Path, PathBuf};
 /// Size at which the log file is rotated.
 pub const MAX_LOG_BYTES: u64 = 20 * 1024 * 1024;
 
+/// The log file this process writes, once tracing opened it.
+static ACTIVE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Record the file tracing writes to (Settings · About opens its folder
+/// and bundles its tail).
+pub fn set_active(path: &Path) {
+    if ACTIVE.set(path.to_path_buf()).is_err() {
+        tracing::debug!("trace log path already recorded");
+    }
+}
+
+/// The log file of this process; `None` when file logging is off.
+#[must_use]
+pub fn active() -> Option<&'static Path> {
+    ACTIVE.get().map(PathBuf::as_path)
+}
+
+/// The rotated-out previous file next to `path`.
+#[must_use]
+pub fn backup_of(path: &Path) -> PathBuf {
+    backup_path(path)
+}
+
 pub struct RotatingFile {
     path: PathBuf,
     file: File,
