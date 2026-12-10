@@ -213,8 +213,10 @@ impl Component for LiveOverlay {
             });
 
         rect()
-            .position(Position::new_absolute().top(0.).left(0.))
-            .expanded()
+            .position(Position::new_global().top(0.).left(0.))
+            .layer(Layer::Overlay)
+            .width(Size::window_percent(100.))
+            .height(Size::window_percent(100.))
             .on_global_key_down(on_key)
             .on_global_pointer_move(on_move)
             .on_global_pointer_up(move |_| drag_from.set(None))
@@ -233,16 +235,19 @@ impl Component for LiveOverlay {
                 let secs = quiet.as_secs();
                 el.child(
                     rect()
-                        .position(Position::new_absolute().top(0.).left(0.))
-                        .expanded()
+                        .position(Position::new_global().top(0.).left(0.))
+                        .width(Size::window_percent(100.))
+                        .height(Size::window_percent(100.))
                         .background(Color::from(rp.canvas))
                         .child(Hero {
                             layout: HeroLayout::Lifted,
                         })
                         .child(
                             rect()
-                                .position(Position::new_absolute().top(0.).left(0.))
-                                .expanded()
+                                .position(Position::new_global().top(0.).left(0.))
+                                .layer(Layer::Overlay)
+                                .width(Size::window_percent(100.))
+                                .height(Size::window_percent(100.))
                                 .center()
                                 .child(SilentCard {
                                     silent_for: super::clock(secs),

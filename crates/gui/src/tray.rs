@@ -25,7 +25,7 @@ use crate::state::{AppChannel, AppState, NoticeLevel, Page};
 mod hotkeys;
 mod icon;
 mod menu;
-mod popup;
+pub(crate) mod popup;
 
 use hotkeys::{Hotkey, Hotkeys};
 use icon::IconState;

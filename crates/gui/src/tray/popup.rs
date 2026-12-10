@@ -141,7 +141,7 @@ pub fn window(anchor: Option<Anchor>, scale: f64) -> WindowConfig {
 }
 
 struct PopupApp {
-    chrome: Chrome,
+    pub chrome: Chrome,
 }
 
 impl App for PopupApp {
@@ -153,8 +153,8 @@ impl App for PopupApp {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct Popup {
-    chrome: Chrome,
+pub(crate) struct Popup {
+    pub chrome: Chrome,
 }
 
 impl Component for Popup {
@@ -409,7 +409,7 @@ struct Body {
     show_all: bool,
     on_show_all: EventHandler<()>,
     fallback: Option<Element>,
-    chrome: Chrome,
+    pub chrome: Chrome,
 }
 
 /// The list: offline or searching card, live sessions, nearby devices,

@@ -9,7 +9,7 @@
 //! [`open_picker`] also starts the stream with it. The dialog itself is
 //! [`view::SourcePicker`].
 
-mod view;
+pub(crate) mod view;
 
 use std::cell::RefCell;
 use std::rc::Rc;

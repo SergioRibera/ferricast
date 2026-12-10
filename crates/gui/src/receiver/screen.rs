@@ -69,8 +69,10 @@ impl App for ReceiverScreen {
             .map(offline, |el, interface| {
                 el.child(
                     rect()
-                        .position(Position::new_absolute().top(0.).left(0.))
-                        .expanded()
+                        .position(Position::new_global().top(0.).left(0.))
+                        .layer(Layer::Overlay)
+                        .width(Size::window_percent(100.))
+                        .height(Size::window_percent(100.))
                         .vertical()
                         .cross_align(Alignment::Center)
                         .child(rect().height(Size::percent(OFFLINE_TOP * 100.)))
@@ -83,8 +85,10 @@ impl App for ReceiverScreen {
             .map(incoming, |el, request| {
                 el.child(
                     rect()
-                        .position(Position::new_absolute().top(0.).left(0.))
-                        .expanded()
+                        .position(Position::new_global().top(0.).left(0.))
+                        .layer(Layer::Overlay)
+                        .width(Size::window_percent(100.))
+                        .height(Size::window_percent(100.))
                         .background(crate::theme::Rgb(0, 0, 0).alpha(DIM_ALPHA))
                         .center()
                         .child(
