@@ -10,6 +10,7 @@ use crate::theme::{motion, radius};
 pub struct Toggle {
     on: bool,
     enabled: bool,
+    compact: bool,
     on_change: Option<EventHandler<bool>>,
 }
 
@@ -18,6 +19,7 @@ impl Toggle {
         Self {
             on,
             enabled: true,
+            compact: false,
             on_change: None,
         }
     }
@@ -25,6 +27,13 @@ impl Toggle {
     #[must_use]
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    /// The 32×20 switch with a 16 px knob (picker footer).
+    #[must_use]
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -39,8 +48,14 @@ impl Component for Toggle {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let interaction = use_interaction();
-        let knob_x = use_animation_transition(self.on, |from, to| {
-            AnimNum::new(if from { 22. } else { 2. }, if to { 22. } else { 2. })
+        let (track_w, track_h, knob) = if self.compact {
+            (32., 20., 16.)
+        } else {
+            (44., 24., 20.)
+        };
+        let knob_on = track_w - knob - 2.;
+        let knob_x = use_animation_transition(self.on, move |from, to| {
+            AnimNum::new(if from { knob_on } else { 2. }, if to { knob_on } else { 2. })
                 .time(motion::STATE_MS)
         });
         let enabled = self.enabled && self.on_change.is_some();
@@ -48,8 +63,8 @@ impl Component for Toggle {
         let on_change = self.on_change.clone();
         let track = if on { p.accent } else { p.bg_surface_alt };
         let el = rect()
-            .width(Size::px(44.))
-            .height(Size::px(24.))
+            .width(Size::px(track_w))
+            .height(Size::px(track_h))
             .corner_radius(radius::PILL)
             .background(Color::from(track))
             .opacity(if self.enabled { 1. } else { 0.5 })
@@ -59,8 +74,8 @@ impl Component for Toggle {
             .child(
                 rect()
                     .position(Position::new_absolute().left(knob_x.read().value()).top(2.))
-                    .width(Size::px(20.))
-                    .height(Size::px(20.))
+                    .width(Size::px(knob))
+                    .height(Size::px(knob))
                     .corner_radius(radius::PILL)
                     .background(Color::WHITE),
             );

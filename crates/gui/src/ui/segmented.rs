@@ -11,6 +11,7 @@ use crate::theme::{radius, size};
 pub struct Segmented<T: Copy + PartialEq + 'static> {
     options: Vec<(T, Cow<'static, str>)>,
     selected: T,
+    width: Size,
     pill_width: Size,
     height: f32,
     font_size: f32,
@@ -26,6 +27,7 @@ impl<T: Copy + PartialEq + 'static> Segmented<T> {
         Self {
             options,
             selected,
+            width: Size::Inner,
             pill_width: Size::px(100.),
             height: 40.,
             font_size: size::LABEL,
@@ -37,6 +39,13 @@ impl<T: Copy + PartialEq + 'static> Segmented<T> {
     #[must_use]
     pub fn stretch(mut self) -> Self {
         self.pill_width = Size::flex(1.);
+        self
+    }
+
+    /// Width of the track; by default it wraps its pills.
+    #[must_use]
+    pub fn width(mut self, width: impl Into<Size>) -> Self {
+        self.width = width.into();
         self
     }
 
@@ -57,6 +66,7 @@ impl<T: Copy + PartialEq + 'static> Component for Segmented<T> {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         rect()
+            .width(self.width.clone())
             .height(Size::px(self.height))
             .corner_radius(radius::ROW)
             .background(Color::from(p.bg_surface_alt))
