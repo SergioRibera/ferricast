@@ -168,6 +168,12 @@ impl CpuFrame {
         planar.managed(context, image)
     }
 
+    /// A CPU image of the frame, for reading its pixels off the render
+    /// thread.
+    pub fn to_image(&self) -> Option<Image> {
+        self.raster(&mut Vec::new())
+    }
+
     /// A CPU image of the frame, converting NV12 into `scratch` (P010
     /// keeps its top eight bits first; the software renderer applies no
     /// colour management).
@@ -449,6 +455,11 @@ impl FrameSlot {
         self.serial += 1;
         self.frame = Some(frame.into());
     }
+
+    #[cfg(test)]
+    pub const fn frame(&self) -> Option<&VideoFrame> {
+        self.frame.as_ref()
+    }
 }
 
 /// The image of one frame. An imported image samples the decoder's
@@ -460,10 +471,21 @@ struct Shown {
     surface: Option<NativeFrame>,
 }
 
+/// How a frame fills the area it is drawn into.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fit {
+    /// Whole, letterboxed or pillarboxed.
+    #[default]
+    Contain,
+    /// Covering it, centred, the overflow cropped.
+    Cover,
+}
+
 /// Draws the latest frame of a [`FrameSlot`], uploading each frame
 /// once however often the window redraws.
 #[derive(Default)]
 pub struct VideoRenderer {
+    fit: Fit,
     /// The image of the frame on screen.
     shown: Option<Shown>,
     /// The image `shown` replaced. The GPU may still be sampling it
@@ -481,8 +503,14 @@ pub struct VideoRenderer {
 }
 
 impl VideoRenderer {
-    /// Draws `slot`'s frame letterboxed into a `width` × `height` area
-    /// at the canvas origin. A decoder surface the renderer cannot
+    /// A renderer that fits frames as `fit` says.
+    #[must_use]
+    pub fn with_fit(self, fit: Fit) -> Self {
+        Self { fit, ..self }
+    }
+
+    /// Draws `slot`'s frame into a `width` × `height` area at the canvas
+    /// origin, fitted as [`Self::with_fit`] chose. A decoder surface the renderer cannot
     /// import is replaced in `slot` by its readback.
     #[expect(
         clippy::cast_precision_loss,
@@ -531,10 +559,20 @@ impl VideoRenderer {
             );
             return;
         };
-        let (x, y, w, h) = aspect_fit(width, height, frame.width() as f32, frame.height() as f32);
+        let source = (frame.width() as f32, frame.height() as f32);
+        let (crop, (x, y, w, h)) = match self.fit {
+            Fit::Contain => (None, aspect_fit(width, height, source.0, source.1)),
+            Fit::Cover => {
+                let (cx, cy, cw, ch) = cover_crop(width, height, source.0, source.1);
+                (
+                    Some(Rect::from_xywh(cx, cy, cw, ch)),
+                    (0.0, 0.0, width, height),
+                )
+            }
+        };
         canvas.draw_image_rect_with_sampling_options(
             &shown.image,
-            None,
+            crop.as_ref().map(|crop| (crop, skia_safe::canvas::SrcRectConstraint::Fast)),
             Rect::from_xywh(x, y, w, h),
             SamplingOptions::new(FilterMode::Linear, MipmapMode::None),
             &Paint::default(),
@@ -638,6 +676,21 @@ fn aspect_fit(dst_w: f32, dst_h: f32, src_w: f32, src_h: f32) -> (f32, f32, f32,
     ((dst_w - w) / 2.0, (dst_h - h) / 2.0, w, h)
 }
 
+/// The centred part of a `src` picture with the aspect of `dst`, as
+/// `(x, y, w, h)` in the picture's pixels: what shows when the picture
+/// covers `dst`.
+fn cover_crop(dst_w: f32, dst_h: f32, src_w: f32, src_h: f32) -> (f32, f32, f32, f32) {
+    if src_w <= 0.0 || src_h <= 0.0 || dst_w <= 0.0 || dst_h <= 0.0 {
+        return (0.0, 0.0, src_w.max(0.0), src_h.max(0.0));
+    }
+    let (w, h) = if src_w / src_h > dst_w / dst_h {
+        (src_h * dst_w / dst_h, src_h)
+    } else {
+        (src_w, src_w * dst_h / dst_w)
+    };
+    ((src_w - w) / 2.0, (src_h - h) / 2.0, w, h)
+}
+
 #[cfg(test)]
 mod gpu_tests;
 
@@ -660,6 +713,19 @@ mod tests {
             (50.0, 0.0, 100.0, 100.0)
         );
         assert_eq!(aspect_fit(0.0, 100.0, 1.0, 1.0), (0.0, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn covering_crops_the_sides_of_wide_frames_and_the_ends_of_tall_ones() {
+        assert_eq!(
+            cover_crop(100.0, 100.0, 160.0, 90.0),
+            (35.0, 0.0, 90.0, 90.0)
+        );
+        assert_eq!(
+            cover_crop(160.0, 90.0, 90.0, 160.0),
+            (0.0, 54.6875, 90.0, 50.625)
+        );
+        assert_eq!(cover_crop(0.0, 90.0, 16.0, 9.0), (0.0, 0.0, 16.0, 9.0));
     }
 
     fn nv12(colour: Option<ColourDescription>) -> RawFrame {

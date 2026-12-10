@@ -14,6 +14,7 @@ pub mod luma;
 pub mod online;
 pub mod picture;
 mod refresh;
+pub mod video;
 
 use std::path::PathBuf;
 use std::time::Duration;

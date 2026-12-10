@@ -43,7 +43,7 @@ airplay = [ "ferricast/airplay" ]
 # libva version; the runtime backend chain then skips VA-API and
 # uses NVENC / openh264.
 openh264 = ["ferricast/openh264"]
-vaapi = ["ferricast/vaapi"]
+vaapi = ["ferricast/vaapi", "ferricast-player/vaapi"]
 vaapi-hevc = ["ferricast/vaapi-hevc"]
 nvenc = ["ferricast/nvenc"]
 nvenc-hevc = ["ferricast/nvenc-hevc"]
@@ -142,6 +142,10 @@ open = "5.3"
 # Settings · About "Check for update": one GitHub releases request, on
 # demand only. rustls like the rest of the workspace (no system OpenSSL).
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# Gallery videos on the reception screen: the player decodes and paces
+# the picture, the demuxer hands the sound track to the audio decoders.
+ferricast-player.workspace = true
+ferricast-demuxer.workspace = true
 # The reception screen's gallery keeps API keys in the system keyring.
 ferricast-keyring.workspace = true
 # Settings · About "Copy diagnostics": the CRC of each stored zip entry.

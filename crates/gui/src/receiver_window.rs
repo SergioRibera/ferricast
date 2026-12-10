@@ -38,8 +38,10 @@ use freya::prelude::*;
 use freya::winit::window::WindowLevel;
 use tokio::sync::mpsc;
 
-use video::{FrameSlot, VideoRenderer};
-pub use video::{VideoReceiver, VideoSender, channel as video_channel};
+pub use video::{
+    CpuFrame, Fit, FrameSlot, VideoFrame, VideoReceiver, VideoRenderer, VideoSender,
+    channel as video_channel,
+};
 
 /// Frame counters surfaced to the receiver-side telemetry — kept
 /// public because `main.rs` collects them across active sessions
@@ -178,7 +180,7 @@ impl WindowSink {
 /// Channels of the default output device, the one
 /// `rodio::OutputStream::try_default` opens; stereo when it cannot be
 /// queried.
-fn default_output_channels() -> u16 {
+pub fn default_output_channels() -> u16 {
     use rodio::cpal::traits::{DeviceTrait, HostTrait};
     rodio::cpal::default_host()
         .default_output_device()
@@ -192,7 +194,7 @@ fn default_output_channels() -> u16 {
 /// audio then plays a few parts per thousand slow and falls ever further
 /// behind. That rate is still the fallback when the device refuses the
 /// stream's.
-fn open_output(
+pub fn open_output(
     sample_rate: Option<u32>,
 ) -> std::result::Result<(rodio::OutputStream, rodio::OutputStreamHandle), rodio::StreamError> {
     use rodio::cpal::traits::{DeviceTrait, HostTrait};
@@ -230,14 +232,14 @@ struct Gains {
 /// is scaled so a full-scale signal on every contributing channel
 /// cannot clip.
 #[derive(Debug, Clone, PartialEq)]
-struct StereoDownmix {
+pub struct StereoDownmix {
     gains: Vec<Gains>,
 }
 
 impl StereoDownmix {
     /// The downmix for `channels` input channels; `None` when there is
     /// nothing to mix (mono, stereo) or the layout is unknown.
-    fn new(channels: u16) -> Option<Self> {
+    pub fn new(channels: u16) -> Option<Self> {
         const K: f32 = std::f32::consts::FRAC_1_SQRT_2;
         const L: Gains = Gains {
             left: 1.0,
@@ -291,7 +293,7 @@ impl StereoDownmix {
         clippy::cast_possible_truncation,
         reason = "clamped to the i16 range first"
     )]
-    fn apply(&self, pcm: &[i16]) -> Vec<i16> {
+    pub fn apply(&self, pcm: &[i16]) -> Vec<i16> {
         let to_i16 = |s: f32| s.round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
         pcm.chunks_exact(self.gains.len())
             .flat_map(|frame| {

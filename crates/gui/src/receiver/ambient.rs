@@ -1,10 +1,12 @@
 //! What the reception screen shows while it waits: the gallery (G), a
-//! photo after another, or the clock (H), each with the elements of its
-//! layout over it.
+//! photo or a video after another, or the clock (H), each with the
+//! elements of its layout over it.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use freya::animation::{AnimNum, Ease, use_animation};
@@ -18,7 +20,9 @@ use super::veil;
 use crate::config::Waiting;
 use crate::config::layout::{self, Edge, Layout, Values};
 use crate::gallery::luma::{Bounds, LumaMap};
+use crate::gallery::video::{self, Playback, Turn};
 use crate::gallery::{MediaKind, picture};
+use crate::receiver_window::{Fit, VideoRenderer};
 use crate::state::{AppChannel, AppState};
 
 /// Size pictures are decoded at: covers a 1440p screen, sharp on 1080p.
@@ -27,12 +31,15 @@ const DECODE: (f32, f32) = (2560., 1440.);
 const FADE_MS: u64 = 1200;
 /// Layers between an element's place and the pictures under it: more
 /// than the pictures nest, so its veil never shares a layer with them.
-const OVER_PHOTOS: i16 = 4;
+const OVER_PHOTOS: i16 = 8;
+/// The pause before trying the next item when one cannot be shown.
+const SKIP: Duration = Duration::from_millis(200);
 
-/// One picture of the slideshow.
+/// One photo or video of the slideshow.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Slide {
     path: PathBuf,
+    kind: MediaKind,
     /// `Salar de Uyuni · Wallpapers`.
     credit: String,
 }
@@ -57,7 +64,13 @@ impl Component for Ambient {
         let settings = use_radio::<AppState, AppChannel>(AppChannel::Settings);
         let gallery = use_radio::<AppState, AppChannel>(AppChannel::Gallery);
         let receiver = use_radio::<AppState, AppChannel>(AppChannel::Receiver);
-        let host = receiver.read().receiver.host.clone();
+        let (host, live) = {
+            let receiver = receiver.read();
+            (
+                receiver.receiver.host.clone(),
+                !receiver.receiver.live.is_empty(),
+            )
+        };
         let (reception, amoled) = settings
             .read()
             .settings
@@ -85,9 +98,15 @@ impl Component for Ambient {
                 .gallery
                 .playlist(&reception.sources)
                 .into_iter()
-                .filter(|(item, _)| item.kind == MediaKind::Photo)
+                // A cast covers the screen and plays its own sound: videos
+                // wait until it ends instead of decoding under it.
+                .filter(|(item, _)| match item.kind {
+                    MediaKind::Photo => true,
+                    MediaKind::Video => !live,
+                })
                 .map(|(item, source)| Slide {
                     path: item.path.clone(),
+                    kind: item.kind,
                     credit: if item.title.is_empty() {
                         source.to_owned()
                     } else {
@@ -131,6 +150,7 @@ impl Component for Ambient {
                 slides,
                 order,
                 interval: reception.interval.duration(),
+                sound: reception.video_sound,
                 layout: gallery_layout,
             };
             // A new list or new timing starts the show over.
@@ -269,33 +289,82 @@ impl Component for Still {
     }
 }
 
-/// G: photos full screen, cross-fading, the elements over them.
+/// G: photos and videos full screen, cross-fading, the elements over
+/// them.
 #[derive(Clone, PartialEq)]
 struct Slideshow {
     scene: Scene,
     slides: Vec<Slide>,
     order: Vec<usize>,
     interval: Duration,
+    /// Videos play with their sound.
+    sound: bool,
     layout: Layout,
 }
 
 impl Slideshow {
-    /// What restarts the show: the slides and the timing.
+    /// What restarts the show: the slides, the timing and the sound.
     fn signature(&self, shuffle: bool) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.slides.hash(&mut hasher);
         self.interval.hash(&mut hasher);
+        self.sound.hash(&mut hasher);
         shuffle.hash(&mut hasher);
         hasher.finish()
     }
 }
 
-/// A decoded picture and how bright each part of it is.
+/// What fills the screen: a decoded photo, or the pictures of a video.
+#[derive(Clone)]
+enum Visual {
+    Still(ImageHandle),
+    /// Numbered per playback, so a new video is a new view.
+    Moving(u64, Arc<video::Screen>),
+}
+
+impl PartialEq for Visual {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Still(a), Self::Still(b)) => a == b,
+            (Self::Moving(a, _), Self::Moving(b, _)) => a == b,
+            (Self::Still(_), Self::Moving(..)) | (Self::Moving(..), Self::Still(_)) => false,
+        }
+    }
+}
+
+impl Visual {
+    /// Whether this shows playback number `serial`.
+    const fn is_playback(&self, serial: u64) -> bool {
+        matches!(self, Self::Moving(s, _) if *s == serial)
+    }
+
+    fn view(&self) -> Element {
+        match self {
+            Self::Still(handle) => image(handle.clone())
+                .width(Size::fill())
+                .height(Size::fill())
+                .aspect_ratio(AspectRatio::Max)
+                .image_cover(ImageCover::Center)
+                .into_element(),
+            Self::Moving(serial, screen) => rect()
+                .width(Size::fill())
+                .height(Size::fill())
+                .key(*serial)
+                .child(VideoView {
+                    screen: screen.clone(),
+                })
+                .into_element(),
+        }
+    }
+}
+
+/// What is on screen and how bright each part of it is (unknown when a
+/// video's picture could not be measured).
 #[derive(Clone, PartialEq)]
 struct Picture {
-    image: ImageHandle,
-    luma: Rc<LumaMap>,
+    visual: Visual,
+    luma: Option<Rc<LumaMap>>,
 }
 
 /// The picture on screen and the one fading out under it.
@@ -326,43 +395,64 @@ impl Component for Slideshow {
         let slides = self.slides.clone();
         let order = self.order.clone();
         let interval = self.interval;
+        let sound = self.sound;
         use_hook(move || {
             spawn(async move {
-                for &index in order.iter().cycle() {
-                    let Some(slide) = slides.get(index).cloned() else {
-                        break;
-                    };
-                    let path = slide.path.clone();
-                    let loaded =
-                        tokio::task::spawn_blocking(move || picture::load_measured(&path, DECODE))
-                            .await
-                            .ok()
-                            .flatten();
-                    let Some((image, luma)) = loaded else {
-                        // Unreadable: skip it without waiting a turn.
-                        tokio::time::sleep(Duration::from_millis(200)).await;
-                        continue;
-                    };
+                let alone = slides.len() == 1;
+                let mut present = move |picture: Picture, credit: String| {
                     {
                         let mut next = shown.write();
                         next.back = next.front.take().map(|(picture, _)| picture);
-                        next.front = Some((
-                            Picture {
-                                image,
-                                luma: Rc::new(luma),
-                            },
-                            slide.credit,
-                        ));
+                        next.front = Some((picture, credit));
                     }
                     if reduced {
                         fade.finish();
                     } else {
                         fade.start();
                     }
-                    if slides.len() == 1 {
+                };
+                let mut playbacks = 0_u64;
+                // Items in a row that could not be shown.
+                let mut failed = 0;
+                for &index in order.iter().cycle() {
+                    let Some(slide) = slides.get(index).cloned() else {
                         break;
+                    };
+                    if failed >= slides.len() {
+                        // Nothing plays: try again a turn later, not in a loop.
+                        failed = 0;
+                        tokio::time::sleep(interval).await;
                     }
-                    tokio::time::sleep(interval).await;
+                    let shown_it = match slide.kind {
+                        MediaKind::Photo => match load_photo(slide.path.clone()).await {
+                            Some(photo) => {
+                                present(photo, slide.credit.clone());
+                                true
+                            }
+                            None => false,
+                        },
+                        MediaKind::Video => {
+                            playbacks += 1;
+                            let turn = Turn { interval, alone };
+                            let playback = Playback::start(slide.path.clone(), turn, sound);
+                            play_video(playback, playbacks, &slide.credit, shown, &mut present)
+                                .await
+                        }
+                    };
+                    if !shown_it {
+                        // Unplayable: skip it without waiting a turn.
+                        failed += 1;
+                        tokio::time::sleep(SKIP).await;
+                        continue;
+                    }
+                    failed = 0;
+                    match slide.kind {
+                        // The only photo stays.
+                        MediaKind::Photo if alone => break,
+                        MediaKind::Photo => tokio::time::sleep(interval).await,
+                        // A video's turn is its playing time.
+                        MediaKind::Video => {}
+                    }
                 }
             });
         });
@@ -375,16 +465,9 @@ impl Component for Slideshow {
             .map(|(_, c)| c.clone())
             .unwrap_or_default();
         let photo = Photo {
-            front: current.front.as_ref().map(|(p, _)| p.luma.clone()),
-            back: current.back.as_ref().map(|p| p.luma.clone()),
+            front: current.front.as_ref().and_then(|(p, _)| p.luma.clone()),
+            back: current.back.as_ref().and_then(|p| p.luma.clone()),
             opacity,
-        };
-        let picture = |handle: ImageHandle| {
-            image(handle)
-                .width(Size::fill())
-                .height(Size::fill())
-                .aspect_ratio(AspectRatio::Max)
-                .image_cover(ImageCover::Center)
         };
         let layer = || {
             rect()
@@ -399,16 +482,112 @@ impl Component for Slideshow {
             // Both layers always exist, so the text over them keeps its place
             // in the tree while pictures come and go. The incoming picture
             // paints over the outgoing one, the text over both.
-            .child(layer().maybe_child(current.back.as_ref().map(|p| picture(p.image.clone()))))
+            .child(layer().maybe_child(current.back.as_ref().map(|p| p.visual.view())))
             .child(
-                layer().layer(1).opacity(opacity).maybe_child(
-                    current
-                        .front
-                        .as_ref()
-                        .map(|(p, _)| picture(p.image.clone())),
-                ),
+                layer()
+                    .layer(1)
+                    .opacity(opacity)
+                    .maybe_child(current.front.as_ref().map(|(p, _)| p.visual.view())),
             )
             .children(self.scene.elements(&self.layout, &credit, Some(&photo)))
+    }
+}
+
+/// The photo at `path`, decoded and measured off the UI thread; `None`
+/// when it cannot be read.
+async fn load_photo(path: PathBuf) -> Option<Picture> {
+    let (image, luma) = tokio::task::spawn_blocking(move || picture::load_measured(&path, DECODE))
+        .await
+        .ok()
+        .flatten()?;
+    Some(Picture {
+        visual: Visual::Still(image),
+        luma: Some(Rc::new(luma)),
+    })
+}
+
+/// Shows `playback`, number `serial`, through `present` once its first
+/// picture is up and keeps its veils measured until its turn is over.
+/// Whether it showed at all.
+async fn play_video(
+    mut playback: Playback,
+    serial: u64,
+    credit: &str,
+    mut shown: State<Shown>,
+    present: &mut impl FnMut(Picture, String),
+) -> bool {
+    let mut started = false;
+    while let Some(event) = playback.next().await {
+        match event {
+            video::Event::Started(luma) => {
+                started = true;
+                present(
+                    Picture {
+                        visual: Visual::Moving(serial, playback.screen()),
+                        luma: luma.map(Rc::new),
+                    },
+                    credit.to_owned(),
+                );
+            }
+            video::Event::Measured(luma) => {
+                let mut now = shown.write();
+                if let Some((front, _)) = now.front.as_mut()
+                    && front.visual.is_playback(serial)
+                {
+                    front.luma = Some(Rc::new(luma));
+                }
+            }
+            video::Event::Finished => break,
+        }
+    }
+    // Dropping the playback stops its decoder; its last picture stays
+    // until the next item covers it.
+    started
+}
+
+/// A video's pictures, covering the view: drawn again for each new
+/// picture its playback leaves, and only then.
+#[derive(Clone)]
+struct VideoView {
+    screen: Arc<video::Screen>,
+}
+
+impl PartialEq for VideoView {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.screen, &other.screen)
+    }
+}
+
+impl Component for VideoView {
+    fn render(&self) -> impl IntoElement {
+        let mut pictures = use_state(|| 0_u64);
+        let renderer =
+            use_hook(|| Rc::new(RefCell::new(VideoRenderer::default().with_fit(Fit::Cover))));
+        let screen = self.screen.clone();
+        use_hook(move || {
+            spawn(async move {
+                loop {
+                    screen.changed().await;
+                    *pictures.write() += 1;
+                }
+            });
+        });
+        let _ = pictures.read();
+        let screen = self.screen.clone();
+        // A new callback per picture makes the element differ from the
+        // last render, so it is painted again.
+        let draw = RenderCallback::new(move |ctx| {
+            let RenderTarget::Background { canvas, .. } = &ctx.target else {
+                return;
+            };
+            renderer
+                .borrow_mut()
+                .draw(canvas, &mut screen.slot(), ctx.size.width, ctx.size.height);
+        });
+        rect()
+            .width(Size::fill())
+            .height(Size::fill())
+            .background(draw)
     }
 }
 

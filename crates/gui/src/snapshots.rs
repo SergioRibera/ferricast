@@ -658,6 +658,24 @@ fn reception_snapshots() {
             settle,
         );
     }
+    snap_settled(
+        "reception-gallery-video",
+        tv,
+        with(sources.apply(full_state()), |s| {
+            use crate::gallery::{Item, MediaKind};
+            s.gallery.set_items(
+                sources.wallpapers.id,
+                vec![Item {
+                    path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../demuxer/tests/fixtures/h264.mp4"),
+                    kind: MediaKind::Video,
+                    title: "Test pattern".to_owned(),
+                }],
+            );
+        }),
+        screen,
+        settle,
+    );
     snap_app("reception-clock", tv, with(sources.apply(full_state()), clock(false)), screen);
     snap_app(
         "reception-clock-true-black",
