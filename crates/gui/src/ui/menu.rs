@@ -44,6 +44,7 @@ impl MenuEntry {
 pub struct Menu {
     entries: Vec<MenuEntry>,
     width: f32,
+    shortcut_width: f32,
     on_dismiss: EventHandler<()>,
 }
 
@@ -52,6 +53,7 @@ impl Menu {
         Self {
             entries,
             width: 240.,
+            shortcut_width: 18.,
             on_dismiss: EventHandler::new(on_dismiss),
         }
     }
@@ -59,6 +61,13 @@ impl Menu {
     #[must_use]
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
+        self
+    }
+
+    /// Width of the shortcut column, for shortcuts longer than `⌘R`.
+    #[must_use]
+    pub fn shortcut_width(mut self, width: f32) -> Self {
+        self.shortcut_width = width;
         self
     }
 }
@@ -100,6 +109,7 @@ impl Component for Menu {
             .children(self.entries.iter().map(|entry| {
                 MenuRow {
                     entry: entry.clone(),
+                    shortcut_width: self.shortcut_width,
                     on_dismiss: on_dismiss.clone(),
                 }
                 .into_element()
@@ -110,6 +120,7 @@ impl Component for Menu {
 #[derive(Clone, PartialEq)]
 struct MenuRow {
     entry: MenuEntry,
+    shortcut_width: f32,
     on_dismiss: EventHandler<()>,
 }
 
@@ -149,7 +160,7 @@ impl Component for MenuRow {
             )
             .child(
                 rect()
-                    .width(Size::px(18.))
+                    .width(Size::px(self.shortcut_width))
                     .maybe_child(
                         self.entry
                             .shortcut

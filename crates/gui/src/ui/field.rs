@@ -20,6 +20,7 @@ pub struct TextField {
     on_validate: Option<EventHandler<InputValidator>>,
     auto_focus: bool,
     password: bool,
+    a11y_id: Option<AccessibilityId>,
 }
 
 impl TextField {
@@ -35,6 +36,7 @@ impl TextField {
             on_validate: None,
             auto_focus: false,
             password: false,
+            a11y_id: None,
         }
     }
 
@@ -78,6 +80,13 @@ impl TextField {
         self
     }
 
+    /// Accessibility id of the input, so a shortcut can focus it.
+    #[must_use]
+    pub fn a11y_id(mut self, id: AccessibilityId) -> Self {
+        self.a11y_id = Some(id);
+        self
+    }
+
     #[must_use]
     pub fn auto_focus(mut self) -> Self {
         self.auto_focus = true;
@@ -104,7 +113,8 @@ impl Component for TextField {
             .theme_colors(colors)
             .maybe(self.password, |input| input.mode(InputMode::new_password()))
             .map(self.on_validate.clone(), Input::on_validate)
-            .map(self.on_submit.clone(), Input::on_submit);
+            .map(self.on_submit.clone(), Input::on_submit)
+            .map(self.a11y_id, Input::a11y_id);
         rect()
             .width(self.width.clone())
             .height(Size::px(self.height))
