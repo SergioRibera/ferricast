@@ -44,8 +44,8 @@ opus-decode = ["dep:opus"]
 # to the next backend (see `ferricast_codec::SelectingVideoDecoder`).
 vaapi-decode = ["dep:cros-libva", "dep:h264-reader"]
 # VA-API HEVC decode. Sits next to `vaapi-decode` so the two share
-# the cros-libva dependency. Opt-in: HEVC decode is part of the
-# H.265 facade only.
+# the cros-libva dependency. Off in this crate's defaults; the root
+# `vaapi-hevc` feature turns it on.
 vaapi-hevc-decode = ["dep:cros-libva"]
 # NVDEC hardware decode (NVIDIA) through ferricast-nvcodec: H.264, VP8,
 # VP9 and AV1, first in automatic selection. The driver is loaded at run

@@ -16,7 +16,9 @@ default = [
     "chromecast",
     "openh264",
     "vaapi",
+    "vaapi-hevc",
     "nvenc",
+    "nvenc-hevc",
     "nvdec",
     "aac",
     "airplay",
@@ -46,6 +48,7 @@ airplay = [ "ferricast/airplay" ]
 # uses NVENC / openh264.
 openh264 = ["ferricast/openh264"]
 vaapi = ["ferricast/vaapi"]
+vaapi-hevc = ["ferricast/vaapi-hevc"]
 nvenc = ["ferricast/nvenc"]
 nvenc-hevc = ["ferricast/nvenc-hevc"]
 nvdec = ["ferricast/nvdec"]

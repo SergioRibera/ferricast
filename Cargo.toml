@@ -79,7 +79,9 @@ default = [
     "chromecast",
     "openh264",
     "vaapi",
+    "vaapi-hevc",
     "nvenc",
+    "nvenc-hevc",
     "nvdec",
     "aac",
     "airplay",
@@ -115,6 +117,12 @@ airplay = [
 #                   features = ["chromecast", "openh264", "nvenc"] }
 openh264 = ["ferricast-encoder/x264", "ferricast-decoder/openh264-decode"]
 vaapi = ["ferricast-encoder/vaapi", "ferricast-decoder/vaapi-decode"]
+# HEVC encode and decode through VA-API (Linux; inert elsewhere).
+vaapi-hevc = [
+    "vaapi",
+    "ferricast-encoder/vaapi-hevc",
+    "ferricast-decoder/vaapi-hevc-decode",
+]
 nvenc = ["ferricast-encoder/nvenc"]
 # HEVC (and HEVC Main10 / HDR10) encode through NVENC.
 nvenc-hevc = ["nvenc", "ferricast-encoder/nvenc-hevc"]

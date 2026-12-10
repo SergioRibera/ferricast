@@ -30,7 +30,9 @@ edition = "2024"
 default = [
     "x264",
     "vaapi",
+    "vaapi-hevc",
     "nvenc",
+    "nvenc-hevc",
     "fdk-aac",
     "libopus",
     "opus-rs",
@@ -45,14 +47,11 @@ nvenc = ["ferricast-codec/cuda"]
 # HEVC (H.265) encode through NVENC. Builds on top of `nvenc` — the
 # generic `NvencEncoder<C>` carries the HEVC codec marker behind this
 # gate so a non-HEVC build doesn't compile the HEVC `CodecConfig`
-# mapping. Off by default because the H.265 facade (where this gets
-# routed through) is opt-in.
+# mapping.
 nvenc-hevc = ["nvenc"]
-# HEVC (H.265) encode through VA-API (Intel / AMD). Builds the
-# packed VPS/SPS/PPS NAL writers and the HEVC parameter-buffer setup
-# on top of `vaapi`. Off by default, behind the same opt-in gate as
-# `nvenc-hevc` so the H.265 facade can be enabled without forcing
-# both hardware paths to compile.
+# HEVC (H.265) encode through VA-API (Intel / AMD, Linux only). Builds
+# the packed VPS/SPS/PPS NAL writers and the HEVC parameter-buffer setup
+# on top of `vaapi`.
 vaapi-hevc = ["vaapi"]
 fdk-aac = ["dep:fdk-aac", "dep:fdk-aac-sys"]
 # Opus for Cast Streaming. `libopus` (Xiph reference, built from source
