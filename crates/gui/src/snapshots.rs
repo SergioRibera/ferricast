@@ -245,6 +245,24 @@ fn main_window_snapshots() {
             }),
         );
     }
+    // Tall enough to show the Updates and Diagnostics sections unscrolled.
+    snap_app(
+        "settings-about-update",
+        (WIDTH, 1100.),
+        with(full_state(), |s| {
+            s.page = Page::Settings;
+            s.settings_tab = SettingsTab::About;
+            s.update = Some(crate::state::Release {
+                version: "0.2.0".to_owned(),
+                url: "https://example.invalid/0.2.0".to_owned(),
+            });
+            if let Some(settings) = s.settings.as_mut() {
+                settings.diagnostics.crash_reports = true;
+                settings.diagnostics.remote = true;
+            }
+        }),
+        || crate::window::MainWindow,
+    );
     snap(
         "onboarding",
         with(empty_state(), |s| s.library.onboarded = false),

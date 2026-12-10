@@ -170,6 +170,23 @@ pub struct Notice {
     pub device: Option<Uuid>,
     /// How many times in a row the same notice was raised.
     pub repeats: u32,
+    /// The toast's button; `None` shows Dismiss.
+    pub action: Option<NoticeAction>,
+}
+
+/// A toast button that opens URLs or folders with the desktop's handler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeAction {
+    pub label: &'static str,
+    /// Opened in order.
+    pub open: Vec<String>,
+}
+
+/// A newer ferricast release than this build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub url: String,
 }
 
 /// Notices kept on screen; older ones are dropped.
@@ -264,6 +281,8 @@ pub struct AppState {
     pub settings: Option<Settings>,
     pub receiver: ReceiverState,
     pub network: NetworkState,
+    /// The newest release, once a check found one newer than this build.
+    pub update: Option<Release>,
     pub(crate) next_notice: u64,
 }
 
@@ -284,7 +303,21 @@ impl RadioChannel<AppState> for AppChannel {}
 
 impl AppState {
     pub fn notify(&mut self, level: NoticeLevel, text: impl Into<String>, device: Option<Uuid>) {
-        let text = text.into();
+        self.push_notice(level, text.into(), device, None);
+    }
+
+    /// A notice whose button runs `action` instead of dismissing it.
+    pub fn notify_with(&mut self, level: NoticeLevel, text: impl Into<String>, action: NoticeAction) {
+        self.push_notice(level, text.into(), None, Some(action));
+    }
+
+    fn push_notice(
+        &mut self,
+        level: NoticeLevel,
+        text: String,
+        device: Option<Uuid>,
+        action: Option<NoticeAction>,
+    ) {
         // A failure that keeps happening is counted on one notice
         // instead of pushing the others off screen.
         if let Some(last) = self.notices.last_mut()
@@ -301,6 +334,7 @@ impl AppState {
             text,
             device,
             repeats: 1,
+            action,
         });
         let excess = self.notices.len().saturating_sub(MAX_NOTICES);
         self.notices.drain(..excess);

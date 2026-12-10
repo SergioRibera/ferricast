@@ -120,6 +120,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # System-wide cast and stop shortcuts (X11, Windows, macOS; Wayland has
 # no global grab for clients).
 global-hotkey = "0.11"
+# In-app recorder behind Settings · About › Diagnostics: crash reports
+# (panics and fatal signals) and live streaming to a viewer on the LAN.
+sismo = { version = "0.1.2", default-features = false, features = ["crash", "net", "tracing"] }
 # Settings · About and Permissions: open the log folder, URLs and the
 # OS settings pages with the desktop's own handler.
 open = "5.3"

@@ -239,6 +239,20 @@ impl Default for Updates {
     }
 }
 
+/// What the in-app recorder keeps, both off by default: nothing is
+/// recorded unless the user asks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Diagnostics {
+    /// Keep the last minutes of logs in memory and write them to disk
+    /// when ferricast panics or dies on a fatal signal.
+    pub crash_reports: bool,
+    /// Stream logs and spans to a sismo viewer on the LAN.
+    pub remote: bool,
+    /// Newest crash report already announced, by when it was written
+    /// (nanoseconds since the Unix epoch).
+    pub seen_crash_ns: u64,
+}
+
 /// Everything the Settings window drives.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -249,6 +263,7 @@ pub struct Settings {
     pub capture: Capture,
     pub gpu: Gpu,
     pub updates: Updates,
+    pub diagnostics: Diagnostics,
 }
 
 // --- Store ----------------------------------------------------------------
@@ -302,6 +317,7 @@ impl SettingsStore {
             capture: self.load_capture(&defaults.capture).await,
             gpu: self.load_gpu(&defaults.gpu).await,
             updates: self.load_updates(&defaults.updates).await,
+            diagnostics: self.load_diagnostics(&defaults.diagnostics).await,
         }
     }
 
@@ -315,6 +331,7 @@ impl SettingsStore {
         self.save_capture(&settings.capture).await;
         self.save_gpu(&settings.gpu).await;
         self.save_updates(&settings.updates).await;
+        self.save_diagnostics(&settings.diagnostics).await;
     }
 
     // --- per-group load helpers ------------------------------------------
@@ -396,6 +413,14 @@ impl SettingsStore {
         }
     }
 
+    async fn load_diagnostics(&self, defaults: &Diagnostics) -> Diagnostics {
+        Diagnostics {
+            crash_reports: self.read_bool("diagnostics.crash_reports", defaults.crash_reports).await,
+            remote:        self.read_bool("diagnostics.remote",        defaults.remote).await,
+            seen_crash_ns: self.read_u64("diagnostics.seen_crash_ns").await.unwrap_or(defaults.seen_crash_ns),
+        }
+    }
+
     // --- per-group save helpers ------------------------------------------
 
     async fn save_general(&self, g: &General) {
@@ -456,6 +481,12 @@ impl SettingsStore {
         self.write_optional_string("updates.skipped_version", u.skipped_version.as_deref()).await;
     }
 
+    async fn save_diagnostics(&self, d: &Diagnostics) {
+        self.write_bool("diagnostics.crash_reports", d.crash_reports).await;
+        self.write_bool("diagnostics.remote", d.remote).await;
+        self.write_u64("diagnostics.seen_crash_ns", d.seen_crash_ns).await;
+    }
+
     // --- Primitive IO ----------------------------------------------------
 
     async fn read_string(&self, key: &str) -> Option<String> {
@@ -493,6 +524,22 @@ impl SettingsStore {
             .ok()
             .flatten()
             .and_then(|value| u16::try_from(value).ok())
+    }
+
+    async fn read_u64(&self, key: &str) -> Option<u64> {
+        self.client
+            .get_i64(key.to_owned())
+            .await
+            .ok()
+            .flatten()
+            .and_then(|value| u64::try_from(value).ok())
+    }
+
+    async fn write_u64(&self, key: &str, value: u64) {
+        let value = i64::try_from(value).unwrap_or(i64::MAX);
+        if let Err(err) = self.client.set_i64(key.to_owned(), value).await {
+            tracing::warn!("save setting {key}: {err}");
+        }
     }
 
     async fn write_string(&self, key: &str, value: String) {

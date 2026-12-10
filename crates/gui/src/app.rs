@@ -77,6 +77,8 @@ impl App for FerricastApp {
         });
 
         crate::tray::use_tray();
+        crate::updates::use_automatic_check();
+        crate::recorder::use_crash_notice();
 
         crate::window::MainWindow
     }

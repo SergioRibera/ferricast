@@ -1,11 +1,20 @@
-//! "Check for update": one request to the GitHub releases API, only when
-//! the user asks.
+//! Update checks: one request to the GitHub releases API, when the user
+//! asks in Settings · About, and once a day while automatic checks are on.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use freya::prelude::{spawn, use_hook};
+
+use crate::services::Services;
+use crate::state::{AppChannel, NoticeAction, NoticeLevel, Release};
 
 /// The latest published release.
 const LATEST_RELEASE: &str = "https://api.github.com/repos/SergioRibera/ferricast/releases/latest";
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// How often automatic checks run.
+const EVERY: Duration = Duration::from_hours(24);
+/// How often the automatic loop looks at the setting again.
+const POLL: Duration = Duration::from_hours(1);
 
 /// What a check found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,7 +36,7 @@ pub enum UpdateError {
 }
 
 #[derive(serde::Deserialize)]
-struct Release {
+struct GithubRelease {
     tag_name: String,
     html_url: String,
 }
@@ -52,11 +61,68 @@ pub async fn check() -> Result<UpdateStatus, UpdateError> {
     if !response.status().is_success() {
         return Err(UpdateError::Status(response.status()));
     }
-    let release: Release = serde_json::from_slice(&response.bytes().await?)?;
+    let release: GithubRelease = serde_json::from_slice(&response.bytes().await?)?;
     Ok(compare(current, release))
 }
 
-fn compare(current: &str, release: Release) -> UpdateStatus {
+/// Check on start and then once a day while automatic checks are on.
+pub fn use_automatic_check() {
+    use_hook(|| {
+        spawn(async {
+            let mut last = None::<Instant>;
+            loop {
+                let automatic = Services::get()
+                    .station
+                    .peek()
+                    .settings
+                    .as_ref()
+                    .is_none_or(|s| s.updates.automatic);
+                if automatic && last.is_none_or(|at| at.elapsed() >= EVERY) {
+                    last = Some(Instant::now());
+                    check_and_announce().await;
+                }
+                tokio::time::sleep(POLL).await;
+            }
+        });
+    });
+}
+
+/// Check now; a newer release is kept for Settings · About and, unless
+/// the user skipped that version, announced with a toast.
+pub async fn check_and_announce() {
+    match tokio::spawn(check()).await {
+        Ok(Ok(UpdateStatus::Available { version, url })) => announce(Release { version, url }),
+        Ok(Ok(UpdateStatus::UpToDate { .. } | UpdateStatus::NoRelease)) => {}
+        Ok(Err(e)) => tracing::debug!("automatic update check: {e}"),
+        Err(e) => tracing::warn!("automatic update check task: {e}"),
+    }
+}
+
+/// Keep `release` and tell the user about it unless they skipped it.
+pub fn announce(release: Release) {
+    let mut station = Services::get().station;
+    let skipped = station
+        .peek()
+        .settings
+        .as_ref()
+        .and_then(|s| s.updates.skipped_version.clone());
+    let fresh = station.peek().update.as_ref() != Some(&release);
+    if fresh {
+        station.write_channel(AppChannel::Settings).update = Some(release.clone());
+    }
+    if fresh && skipped.as_deref() != Some(release.version.as_str()) {
+        station.write_channel(AppChannel::Notices).notify_with(
+            NoticeLevel::Info,
+            format!("ferricast {} is out", release.version),
+            NoticeAction {
+                label: "View",
+                open: vec![release.url],
+            },
+        );
+    }
+}
+
+fn compare(current: &str, release: GithubRelease) -> UpdateStatus {
     let latest = release.tag_name.trim_start_matches('v').to_owned();
     if version_key(&latest) > version_key(current) {
         UpdateStatus::Available {
@@ -84,8 +150,8 @@ fn version_key(version: &str) -> (Vec<u64>, bool) {
 mod tests {
     use super::*;
 
-    fn release(tag: &str) -> Release {
-        Release {
+    fn release(tag: &str) -> GithubRelease {
+        GithubRelease {
             tag_name: tag.to_owned(),
             html_url: format!("https://example.invalid/{tag}"),
         }

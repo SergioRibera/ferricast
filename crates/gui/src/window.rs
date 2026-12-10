@@ -8,7 +8,7 @@ use freya::prelude::*;
 use freya::radio::use_radio;
 
 use crate::services::Services;
-use crate::state::{AppChannel, AppState, NoticeLevel, Page, StreamStatus};
+use crate::state::{AppChannel, AppState, NoticeAction, NoticeLevel, Page, StreamStatus};
 use crate::theme::{Palette, size};
 use crate::ui::{Toast, ToastTone, text, use_interaction, use_palette};
 
@@ -25,6 +25,10 @@ pub use devices::manual::restore as restore_manual_devices;
 pub const SIDEBAR_WIDTH: f32 = 220.;
 /// Inset of every page from the content edges.
 pub const PAGE_PADDING: Gaps = Gaps::new(24., 32., 24., 32.);
+/// How long a toast stays.
+const TOAST_FOR: Duration = Duration::from_secs(4);
+/// How long a toast with an action stays.
+const ACTION_TOAST_FOR: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct MainWindow;
@@ -271,6 +275,7 @@ impl Component for ToastStack {
                     } else {
                         n.text
                     },
+                    action: n.action,
                 })
                 .into_element()
             }))
@@ -282,20 +287,38 @@ struct ToastItem {
     id: u64,
     tone: ToastTone,
     text: String,
+    action: Option<NoticeAction>,
 }
 
 impl Component for ToastItem {
     fn render(&self) -> impl IntoElement {
         let mut notices = use_radio::<AppState, AppChannel>(AppChannel::Notices);
         let id = self.id;
+        // A toast with something to do stays long enough to do it.
+        let shown_for = if self.action.is_some() {
+            ACTION_TOAST_FOR
+        } else {
+            TOAST_FOR
+        };
         use_hook(move || {
             spawn(async move {
-                tokio::time::sleep(Duration::from_secs(4)).await;
+                tokio::time::sleep(shown_for).await;
                 notices.write().dismiss(id);
             });
         });
-        Toast::new(self.tone, self.text.clone()).action("Dismiss", move |()| {
-            notices.write().dismiss(id);
-        })
+        let toast = Toast::new(self.tone, self.text.clone());
+        match self.action.clone() {
+            Some(action) => toast.action(action.label, move |()| {
+                for target in &action.open {
+                    if let Err(e) = open::that_detached(target) {
+                        tracing::warn!(%target, "open: {e}");
+                    }
+                }
+                notices.write().dismiss(id);
+            }),
+            None => toast.action("Dismiss", move |()| {
+                notices.write().dismiss(id);
+            }),
+        }
     }
 }

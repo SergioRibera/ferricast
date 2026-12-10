@@ -29,6 +29,7 @@ mod log_file;
 mod pairing;
 mod picker;
 mod receiver_window;
+mod recorder;
 mod autostart;
 mod config;
 mod device_name;
@@ -44,6 +45,7 @@ mod tray;
 mod window;
 mod system_sources;
 mod ui;
+mod updates;
 
 use crate::app::{AppState, FerricastApp, UiCommand};
 use crate::services::{Services, SharedManager};
@@ -178,6 +180,8 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
         Some(store) => store.load().await,
         None => config::Settings::default(),
     };
+    // Before anything else runs, so a crash from here on is recorded.
+    recorder::apply(&persisted.diagnostics);
     let library_store = library::LibraryStore::open(&istmo.runtime)
         .await
         .inspect_err(|err| tracing::warn!("library store unavailable: {err}"))
@@ -784,7 +788,11 @@ fn init_tracing_for_daemon() {
         )
     });
 
-    let registry = tracing_subscriber::registry().with(console_layer);
+    // The in-app recorder keeps its own copy, by its own filter, while
+    // Settings · About › Diagnostics has it on.
+    let registry = tracing_subscriber::registry()
+        .with(console_layer)
+        .with(sismo::SismoLayer);
     if let Some(file) = file_layer {
         registry.with(file).init();
     } else {
