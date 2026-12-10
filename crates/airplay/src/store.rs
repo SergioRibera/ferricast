@@ -1,8 +1,7 @@
 //! Persistent pairing credentials.
 //!
-//! Non-secret data lives in JSON files under `$XDG_DATA_HOME/ferricast/airplay/`
-//! (default `~/.local/share/ferricast/airplay/`; on Windows
-//! `%APPDATA%\ferricast\airplay\`), created with mode 0600 on Unix:
+//! Non-secret data lives in JSON files under `airplay/` in the app's data
+//! folder (`istmo_core::path::data_dir`), created with mode 0600 on Unix:
 //!
 //! * `identity.json` — this sender's HomeKit pairing identifier (a UUID
 //!   string) and the MAC-style device id used by legacy pairing.
@@ -135,16 +134,41 @@ pub(crate) struct CredentialStore {
 
 impl Default for CredentialStore {
     fn default() -> Self {
-        let base = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-            // Windows has neither: the roaming application data folder.
-            .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from));
+        let dir = istmo_core::path::data_dir().join("airplay");
+        adopt_legacy_dir(&dir);
         Self {
-            dir: base.map(|b| b.join("ferricast").join("airplay")),
+            dir: Some(dir),
             secrets: secret::system_keyring(),
         }
+    }
+}
+
+/// Move pairings kept in `ferricast/airplay` next to the app's data folder
+/// (its parent on Linux and macOS, its grandparent on Windows), where
+/// earlier versions stored them, into `dir`, so paired devices stay
+/// paired.
+fn adopt_legacy_dir(dir: &Path) {
+    if dir.exists() {
+        return;
+    }
+    let Some(legacy) = dir
+        .ancestors()
+        .skip(2)
+        .take(2)
+        .map(|base| base.join("ferricast").join("airplay"))
+        .find(|legacy| legacy.is_dir())
+    else {
+        return;
+    };
+    if let Some(parent) = dir.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        tracing::warn!(dir = %parent.display(), "airplay data folder: {e}");
+        return;
+    }
+    match std::fs::rename(&legacy, dir) {
+        Ok(()) => tracing::info!(from = %legacy.display(), to = %dir.display(), "moved airplay pairings"),
+        Err(e) => tracing::warn!(from = %legacy.display(), "airplay pairings not moved: {e}"),
     }
 }
 

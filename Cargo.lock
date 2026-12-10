@@ -2081,6 +2081,7 @@ dependencies = [
  "ferricast-hls",
  "hex",
  "hkdf",
+ "istmo-core",
  "md-5",
  "mdns-sd",
  "num-bigint",

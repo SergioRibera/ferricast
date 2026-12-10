@@ -68,7 +68,7 @@ const FEATURE_SCREEN_MULTI_CODEC: u32 = 1 << (42 - 32);
 /// Where the receiver keeps its identity and the senders paired with a PIN.
 #[derive(Debug, Clone, Default)]
 pub enum CredentialStorage {
-    /// `$XDG_DATA_HOME/ferricast/airplay`, the Ed25519 seed in the system
+    /// `airplay/` in the app's data folder, the Ed25519 seed in the system
     /// keyring (or a 0600 file without one).
     #[default]
     Default,

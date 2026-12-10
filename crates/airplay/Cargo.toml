@@ -13,6 +13,9 @@ fairplay = ["dep:ferricast-fairplay"]
 
 [dependencies]
 ferricast-core.workspace = true
+# The app's data folder (`istmo_core::path`); same version as the rest of
+# the workspace so one istmo-core is linked.
+istmo-core = "=0.1.1-alpha.8"
 # Plays the HLS URLs AirPlay video senders hand the receiver.
 ferricast-hls.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "sync", "time", "rt", "macros"] }
