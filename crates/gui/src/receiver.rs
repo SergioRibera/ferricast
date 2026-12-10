@@ -5,7 +5,7 @@
 mod cards;
 mod hero;
 mod live;
-mod screen;
+pub(crate) mod screen;
 
 use std::time::Duration;
 
