@@ -108,6 +108,8 @@ pub mod hls {
 /// matching `with_*` method on [`StreamManagerBuilder`].
 pub mod protocols {
     #[cfg(feature = "chromecast")]
+    pub use ferricast_chromecast::CAST_STREAMING_VAR;
+    #[cfg(feature = "chromecast")]
     pub use ferricast_chromecast::ChromecastHandler as Chromecast;
 
     pub use ferricast_miracast::MiracastHandler as Miracast;

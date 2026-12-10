@@ -226,10 +226,24 @@ pub struct ChromecastHandler {
     mirror_blocklist: MirrorBlocklist,
 }
 
+/// Set to `off` (or `0`, `false`, `no`) to send every session over HLS,
+/// even to receivers that support Cast Streaming.
+pub const CAST_STREAMING_VAR: &str = "FERRICAST_CAST_STREAMING";
+
 impl ChromecastHandler {
     /// Cast Streaming sends Opus audio, so it is only offered when the
     /// Opus encoder is compiled in.
     const CAST_STREAMING_AVAILABLE: bool = cfg!(feature = "opus");
+
+    /// Whether the user left Cast Streaming on (see [`CAST_STREAMING_VAR`]).
+    fn cast_streaming_enabled() -> bool {
+        std::env::var(CAST_STREAMING_VAR).map_or(true, |value| {
+            !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "off" | "0" | "false" | "no"
+            )
+        })
+    }
 }
 
 impl ProtocolHandler for ChromecastHandler {
@@ -249,6 +263,7 @@ impl ProtocolHandler for ChromecastHandler {
 
     fn create_session_for_device(&self, device: &Device) -> Result<ChromecastEitherSession> {
         let mirror = Self::CAST_STREAMING_AVAILABLE
+            && Self::cast_streaming_enabled()
             && device.capabilities.supports_cast_streaming
             && !self.mirror_blocklist.contains(&device.id);
         if mirror {
