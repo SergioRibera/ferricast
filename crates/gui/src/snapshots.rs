@@ -188,6 +188,21 @@ fn snap_settled<E: IntoElement>(
     app: impl Fn() -> E + Clone + 'static,
     settle: Duration,
 ) {
+    let (mut runner, _) = runner((width, height), state, app);
+    if !settle.is_zero() {
+        // Pictures decode on tokio's blocking pool and fade in.
+        runner.poll(Duration::from_millis(50), settle);
+    }
+    runner.render_to_file(out_dir().join(format!("{name}.png")));
+}
+
+/// A headless runner of `app` at `size` over `state`, laid out, and the
+/// station it shares.
+fn runner<E: IntoElement>(
+    (width, height): (f32, f32),
+    state: AppState,
+    app: impl Fn() -> E + Clone + 'static,
+) -> (TestingRunner, RadioStation<AppState, AppChannel>) {
     let station = RadioStation::<AppState, AppChannel>::create_global(state);
     let services = Services {
         manager: Arc::new(tokio::sync::RwLock::new(StreamManager::default())),
@@ -211,11 +226,106 @@ fn snap_settled<E: IntoElement>(
     for _ in 0..4 {
         runner.sync_and_update();
     }
-    if !settle.is_zero() {
-        // Pictures decode on tokio's blocking pool and fade in.
-        runner.poll(Duration::from_millis(50), settle);
+    (runner, station)
+}
+
+/// The clock layout as Settings holds it now.
+fn clock_layout(station: RadioStation<AppState, AppChannel>) -> crate::config::layout::Layout {
+    station
+        .peek()
+        .settings
+        .as_ref()
+        .map(|s| s.reception.clock_layout.clone())
+        .expect("settings are loaded")
+}
+
+#[test]
+fn the_editor_selects_drags_removes_and_saves() {
+    use crate::config::layout::{Anchor, Layout};
+    use crate::receiver::editor::Request;
+    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let _guard = runtime.enter();
+    let state = with(full_state(), |s| {
+        s.receiver.host = "Living room".to_owned();
+        if let Some(settings) = s.settings.as_mut() {
+            settings.reception.waiting = crate::config::Waiting::Clock;
+        }
+        s.receiver.edit = Some(Request::default());
+    });
+    let screen = || freya::prelude::App::render(&crate::receiver::screen::ReceiverScreen);
+    let (mut runner, station) = runner((1200., 720.), state, screen);
+    let step = |runner: &mut TestingRunner| {
+        for _ in 0..3 {
+            runner.sync_and_update();
+        }
+    };
+
+    // "Living room" sits centred at 429: grab it and drag it to the left.
+    runner.move_cursor((600., 429.));
+    step(&mut runner);
+    runner.press_cursor((600., 429.));
+    step(&mut runner);
+    for x in [560., 450., 300., 200.] {
+        runner.move_cursor((x, 429.));
+        step(&mut runner);
     }
-    runner.render_to_file(out_dir().join(format!("{name}.png")));
+    runner.release_cursor((200., 429.));
+    step(&mut runner);
+
+    // The time is selected by a click and removed with Delete.
+    runner.click_cursor((600., 313.));
+    step(&mut runner);
+    runner.press_key(Key::Named(NamedKey::Delete));
+    step(&mut runner);
+    // Nothing is saved before Done.
+    assert_eq!(clock_layout(station), Layout::clock());
+
+    runner.press_key(Key::Character("e".into()));
+    step(&mut runner);
+    let saved = clock_layout(station);
+    assert!(saved.get(1).is_none(), "the time was removed: {saved:#?}");
+    let name = saved.get(2).expect("the name stays");
+    assert_eq!(name.placement.anchor, Anchor::Left);
+    let (x, _) = name.placement.point((1200., 720.));
+    assert!(x < 300., "the name moved left, its centre is at {x}");
+    assert_eq!(saved.get(3), Layout::clock().get(3));
+}
+
+#[test]
+fn typing_in_the_inspector_is_not_a_shortcut() {
+    use crate::receiver::editor::Request;
+    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let _guard = runtime.enter();
+    let state = with(full_state(), |s| {
+        if let Some(settings) = s.settings.as_mut() {
+            settings.reception.waiting = crate::config::Waiting::Clock;
+        }
+        s.receiver.edit = Some(Request {
+            selected: Some(2),
+            ..Request::default()
+        });
+    });
+    let screen = || freya::prelude::App::render(&crate::receiver::screen::ReceiverScreen);
+    let (mut runner, station) = runner((1200., 720.), state, screen);
+    let step = |runner: &mut TestingRunner| {
+        for _ in 0..3 {
+            runner.sync_and_update();
+        }
+    };
+    // The name is centred, so the inspector docks left; its content field
+    // is the first field.
+    runner.click_cursor((210., 200.));
+    step(&mut runner);
+    runner.write_text("ye");
+    step(&mut runner);
+    assert_eq!(clock_layout(station), crate::config::layout::Layout::clock());
+    // Escape deselects, then leaves keeping the edit.
+    runner.press_key(Key::Named(NamedKey::Escape));
+    step(&mut runner);
+    runner.press_key(Key::Named(NamedKey::Escape));
+    step(&mut runner);
+    let saved = clock_layout(station);
+    assert_eq!(saved.get(2).map(|e| e.content.as_str()), Some("{name}ye"));
 }
 
 fn with(mut state: AppState, edit: impl FnOnce(&mut AppState)) -> AppState {
@@ -584,6 +694,8 @@ fn reception_snapshots() {
         settle,
     );
 
+    editor_snapshots(&sources);
+
     // Tall enough for every section unscrolled.
     snap_settled(
         "settings-receiver-reception",
@@ -593,6 +705,136 @@ fn reception_snapshots() {
         Duration::from_millis(800),
     );
     source_dialog_snapshots(&sources);
+}
+
+/// Layouts moved and restyled away from the shipped ones, with a line of
+/// the user's own.
+fn custom_layouts(s: &mut AppState) {
+    use crate::config::layout::{Align, Anchor, Element, Placement};
+    use crate::theme::{MONO, Rgba};
+    let Some(settings) = s.settings.as_mut() else {
+        return;
+    };
+    let reception = &mut settings.reception;
+    if let Some(name) = reception.gallery_layout.get_mut(3) {
+        name.placement = Placement {
+            anchor: Anchor::TopLeft,
+            x: 0.05,
+            y: 0.05,
+        };
+        name.weight = 700;
+        name.colour = Rgba::new(0xF2, 0xC1, 0x4E, 255);
+    }
+    if let Some(status) = reception.gallery_layout.get_mut(4) {
+        status.placement = Placement {
+            anchor: Anchor::TopLeft,
+            x: 0.05,
+            y: 0.13,
+        };
+        status.font = MONO.to_owned();
+    }
+    reception.gallery_layout.elements.push(Element {
+        id: 6,
+        content: "Welcome home · {date}".to_owned(),
+        size: 28.,
+        align: Align::Centre,
+        placement: Placement {
+            anchor: Anchor::Bottom,
+            x: 0.,
+            y: -0.12,
+        },
+        ..Element::default()
+    });
+    if let Some(time) = reception.clock_layout.get_mut(1) {
+        time.weight = 200;
+        time.size = 160.;
+        time.align = Align::Left;
+        time.placement = Placement {
+            anchor: Anchor::Left,
+            x: 0.08,
+            y: -0.05,
+        };
+    }
+    for id in [2, 3] {
+        if let Some(element) = reception.clock_layout.get_mut(id) {
+            element.align = Align::Left;
+            element.placement.anchor = Anchor::Left;
+            element.placement.x = 0.085;
+        }
+    }
+    reception.clock_layout.elements.push(Element {
+        id: 4,
+        content: "{date}".to_owned(),
+        size: 24.,
+        colour: Rgba::new(0xE8, 0x80, 0x57, 255),
+        align: Align::Right,
+        placement: Placement {
+            anchor: Anchor::BottomRight,
+            x: -0.05,
+            y: -0.05,
+        },
+        ..Element::default()
+    });
+}
+
+/// The reception editor over the gallery: an element selected with the
+/// inspector, the font list, the Add menu, the time with its format,
+/// the colour picker; and screens G and H with changed layouts.
+fn editor_snapshots(sources: &Sources) {
+    use crate::receiver::editor::{Popover, Request};
+    let screen = || freya::prelude::App::render(&crate::receiver::screen::ReceiverScreen);
+    let settle = Duration::from_millis(2500);
+    let editing = |selected: Option<u32>, popover: Popover| {
+        move |s: &mut AppState| {
+            s.receiver.edit = Some(Request {
+                mode: None,
+                selected,
+                popover,
+            });
+        }
+    };
+    for (name, size, selected, popover) in [
+        ("reception-editor", (1200., 720.), Some(3), Popover::None),
+        ("reception-editor-1080p", (1920., 1080.), Some(3), Popover::None),
+        ("reception-editor-fonts", (1200., 720.), Some(3), Popover::Font),
+        ("reception-editor-add", (1200., 720.), None, Popover::Add),
+        ("reception-editor-time", (1200., 720.), Some(1), Popover::None),
+        ("reception-editor-time-format", (1200., 720.), Some(1), Popover::Time),
+        ("reception-editor-colour", (1200., 720.), Some(1), Popover::Colour),
+    ] {
+        snap_settled(
+            name,
+            size,
+            with(sources.apply(full_state()), editing(selected, popover)),
+            screen,
+            settle,
+        );
+    }
+    snap_settled(
+        "reception-gallery-custom",
+        (1200., 720.),
+        with(sources.apply(full_state()), custom_layouts),
+        screen,
+        settle,
+    );
+    snap_settled(
+        "reception-gallery-custom-1080p",
+        (1920., 1080.),
+        with(sources.apply(full_state()), custom_layouts),
+        screen,
+        settle,
+    );
+    snap_app(
+        "reception-clock-custom",
+        (1200., 720.),
+        with(sources.apply(full_state()), |s| {
+            custom_layouts(s);
+            if let Some(settings) = s.settings.as_mut() {
+                settings.reception.waiting = crate::config::Waiting::Clock;
+            }
+        }),
+        screen,
+    );
 }
 
 /// Settings › Receiver.
@@ -632,3 +874,4 @@ fn source_dialog_snapshots(sources: &Sources) {
         );
     }
 }
+
