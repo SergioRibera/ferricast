@@ -241,6 +241,16 @@ fn main_window_snapshots() {
         "protocols",
         with(full_state(), |s| s.page = Page::Protocols),
     );
+    snap(
+        "protocols-cast-certificate-gone",
+        with(full_state(), |s| {
+            s.page = Page::Protocols;
+            if let Some(settings) = s.settings.as_mut() {
+                settings.receiver.cast_device_cert = Some("/nonexistent/device.pem".to_owned());
+                settings.receiver.cast_device_key = Some("/nonexistent/device.key".to_owned());
+            }
+        }),
+    );
     for tab in SettingsTab::ALL {
         snap(
             &format!("settings-{}", tab.label().to_lowercase()),

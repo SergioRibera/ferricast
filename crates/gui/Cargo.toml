@@ -117,6 +117,8 @@ istmo-plugins = "=0.1.1-alpha.8"
 # System notifications: incoming casts to answer and failed casts while
 # the window is hidden.
 istmo-notifications = "=0.1.1-alpha.8"
+# Native file dialogs: choosing the Cast device certificate and key.
+istmo-file-picker = "=0.1.1-alpha.8"
 # istmo's outbound channel; version matches istmo-core.
 flume = "0.11"
 # Platform-neutral hostname read for the device-name default. Same

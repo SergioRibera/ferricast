@@ -2,9 +2,10 @@
 //! for "Open at login".
 //!
 //! Creates an inline runtime, registers the desktop hosts
-//! ([`DesktopDataStoreFactory`] for key / value persistence and
-//! [`DesktopAutostart`] for login integration) and stays available over
-//! the lifetime of the process through a one-shot `OnceLock`.
+//! ([`DesktopDataStoreFactory`] for key / value persistence,
+//! [`DesktopAutostart`] for login integration and [`DesktopFilePicker`]
+//! for file dialogs) and stays available over the lifetime of the
+//! process through a one-shot `OnceLock`.
 //!
 //! Headless subcommands (`list`, `stream`, `stop`, `discover`, `cast`)
 //! do not need this: only the window + daemon modes call [`start`].
@@ -24,6 +25,7 @@ use istmo_autostart::{
 };
 use istmo_core::{Runtime, RuntimeConfig, RuntimeInit};
 use istmo_data_store::{DataStoreHost, DesktopDataStoreFactory};
+use istmo_file_picker::{DesktopFilePicker, FilePickerHost};
 use istmo_notifications::{DesktopNotifications, NotificationsHost};
 use istmo_plugins::theme_preference::{ColorScheme, ThemePreferenceClient};
 use istmo_plugins::theme_preference_publisher::ThemePreferencePublisher;
@@ -79,6 +81,10 @@ pub fn start() -> Result<Started, StartError> {
     runtime.register_host(AutostartHost::new(DesktopAutostart::new(config)));
     let notifications = notifications();
     runtime.register_host(NotificationsHost::new(notifications.clone()));
+    let file_picker = DesktopFilePicker::new();
+    // Forgets a picked file's path once the client drops its handle.
+    file_picker.install_release_hook(&runtime);
+    runtime.register_host(FilePickerHost::new(file_picker));
     // Now, not on the first call: a click that started the app is
     // delivered before the UI subscribes.
     // Attaching opens the D-Bus connection with blocking calls, which
