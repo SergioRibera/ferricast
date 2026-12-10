@@ -50,6 +50,34 @@ impl Click {
     }
 }
 
+/// A notification call for the worker thread.
+type Job = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+/// Run `job` on the notification thread. The Linux backend talks to
+/// D-Bus with blocking calls, which panic on a tokio worker, so every
+/// call goes through one plain thread, in order.
+fn run(job: impl std::future::Future<Output = ()> + Send + 'static) {
+    static JOBS: OnceLock<Option<std::sync::mpsc::Sender<Job>>> = OnceLock::new();
+    let jobs = JOBS.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("ferricast-notify".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    futures_executor::block_on(job);
+                }
+            })
+            .inspect_err(|err| tracing::warn!("notification thread: {err}"))
+            .ok()
+            .map(|_| tx)
+    });
+    if let Some(jobs) = jobs
+        && jobs.send(Box::pin(job)).is_err()
+    {
+        tracing::warn!("notification thread gone; call dropped");
+    }
+}
+
 /// The notification client, once per process; `None` without a backend.
 fn client() -> Option<Arc<NotificationsClient>> {
     static CLIENT: OnceLock<Option<Arc<NotificationsClient>>> = OnceLock::new();
@@ -166,7 +194,7 @@ fn show(notification: impl FnOnce() -> std::result::Result<Notification, Notific
             return;
         }
     };
-    tokio::spawn(async move {
+    run(async move {
         if let Err(err) = client.show_checked(notification).await {
             tracing::warn!("notification not shown: {err}");
         }
@@ -177,7 +205,7 @@ fn cancel(id: String) {
     let Some(client) = client() else {
         return;
     };
-    tokio::spawn(async move {
+    run(async move {
         let Ok(id) = id.as_str().try_into() else {
             return;
         };
@@ -192,7 +220,7 @@ fn complete(ack: Option<AckToken>) {
     let (Some(client), Some(ack)) = (client(), ack) else {
         return;
     };
-    tokio::spawn(async move {
+    run(async move {
         if let Err(err) = client.complete(ack).await {
             tracing::debug!("notification action not acknowledged: {err}");
         }

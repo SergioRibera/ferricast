@@ -82,6 +82,9 @@ tracing-appender = "0.2"
 uuid.workspace = true
 clap.workspace = true
 futures-util.workspace = true
+# Runs the notification calls on their own thread: the Linux backend
+# blocks on D-Bus, which must not happen on a tokio worker.
+futures-executor = "0.3"
 
 freya = { version = "0.6.0-alpha.2", features = ["icons", "router", "radio", "engine", "tray"] }
 rustls = { version = "0.23", features = ["ring"] }

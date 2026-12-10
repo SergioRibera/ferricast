@@ -79,7 +79,11 @@ pub fn start() -> Result<Started, StartError> {
     runtime.register_host(NotificationsHost::new(notifications.clone()));
     // Now, not on the first call: a click that started the app is
     // delivered before the UI subscribes.
-    notifications.attach(&runtime);
+    // Attaching opens the D-Bus connection with blocking calls, which
+    // panic on the tokio thread this runs on.
+    std::thread::scope(|scope| {
+        scope.spawn(|| notifications.attach(&runtime));
+    });
 
     let at_login = LaunchReasonClient::from_runtime(&runtime)
         .map_err(StartError::Launch)?
