@@ -226,8 +226,8 @@ mod tests {
         let model = TrayModel::from_state(&AppState::default());
         assert_eq!(model.icon, IconState::Idle);
         assert!(model.live.is_empty());
-        assert_eq!(model.hotkeys.0, "Ctrl+Shift+C");
-        assert_eq!(model.hotkeys.1, "Ctrl+Shift+X");
+        assert_eq!(model.hotkeys.0, crate::config::DEFAULT_HOTKEY_CAST);
+        assert_eq!(model.hotkeys.1, crate::config::DEFAULT_HOTKEY_STOP);
         assert_eq!(model.tooltip(), "ferricast");
     }
 

@@ -122,7 +122,10 @@ mod tests {
 
     #[test]
     fn default_shortcuts_parse() {
-        for text in ["Ctrl+Shift+C", "Ctrl+Shift+X"] {
+        for text in [
+            crate::config::DEFAULT_HOTKEY_CAST,
+            crate::config::DEFAULT_HOTKEY_STOP,
+        ] {
             assert!(text.parse::<HotKey>().is_ok(), "{text}");
         }
     }
