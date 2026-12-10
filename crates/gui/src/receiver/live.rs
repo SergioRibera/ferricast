@@ -10,7 +10,7 @@ use freya::prelude::*;
 use uuid::Uuid;
 
 use super::cards::SilentCard;
-use super::hero::{Hero, HeroLayout, use_receiver_palette};
+use super::ambient::AmbientFill;
 use crate::receiver_window::ReceiverCounters;
 use crate::services::Services;
 use crate::theme::{ReceiverPalette, ResolvedTheme, radius, size};
@@ -94,7 +94,6 @@ impl Component for LiveOverlay {
         // The live canvas is black whatever the theme, so its quiet text
         // takes the AMOLED hint colour.
         let on_black = ReceiverPalette::for_theme(ResolvedTheme::Dark, true);
-        let rp = use_receiver_palette();
         let mut controls = use_state(|| Controls::Hidden);
         let mut hint = use_state(|| true);
         let mut debug = use_state(|| false);
@@ -238,10 +237,7 @@ impl Component for LiveOverlay {
                         .position(Position::new_global().top(0.).left(0.))
                         .width(Size::window_percent(100.))
                         .height(Size::window_percent(100.))
-                        .background(Color::from(rp.canvas))
-                        .child(Hero {
-                            layout: HeroLayout::Lifted,
-                        })
+                        .child(AmbientFill)
                         .child(
                             rect()
                                 .position(Position::new_global().top(0.).left(0.))

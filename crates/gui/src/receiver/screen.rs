@@ -1,119 +1,133 @@
-//! The fullscreen receiver screen: the idle hero while this host waits
-//! for a sender, the confirm card when one asks to cast, and the offline
-//! card while advertising is paused.
+//! The reception screen: the gallery or the clock while this host waits
+//! for a sender, the PIN card when one asks for a code, the confirm card
+//! when one asks to cast, and the offline card while advertising is
+//! paused.
 
 use std::time::Duration;
 
-use ferricast::IncomingDecision;
 use freya::prelude::*;
 use freya::radio::use_radio;
 
-use super::cards::{IncomingCard, OFFLINE, offline_card};
-use super::hero::{Hero, HeroLayout, use_receiver_palette, use_reduced_motion};
+use super::ambient::Ambient;
+use super::cards::{Choice, IncomingCard, OFFLINE, PinCard, answer, offline_card};
+use super::tv::{self, use_tv};
 use crate::services::Services;
 use crate::state::{AppChannel, AppState};
 use crate::ui::use_palette;
 
 /// How often the screen checks that an interface still has an address.
 const NETWORK_POLL: Duration = Duration::from_secs(3);
-/// Black dim under the confirm card (0.65 opacity).
-const DIM_ALPHA: u8 = 166;
-/// Offline card's top, as a fraction of the screen height (under the hint).
+/// Offline card's top, as a fraction of the screen height.
 const OFFLINE_TOP: f32 = 0.76;
 
 pub struct ReceiverScreen;
 
 impl App for ReceiverScreen {
     fn render(&self) -> impl IntoElement {
-        let rp = use_receiver_palette();
         let p = use_palette();
-        let reduced = use_reduced_motion();
+        let (tv, on_sized) = use_tv();
+        let reduced = use_radio::<AppState, AppChannel>(AppChannel::Theme)
+            .read()
+            .reduced_motion;
         let radio = use_radio::<AppState, AppChannel>(AppChannel::Receiver);
         let offline = use_offline_interface();
+        let mut focus = use_state(|| Choice::Accept);
 
-        let (incoming, code, host) = {
+        let (incoming, pin, host) = {
             let state = radio.read();
             (
                 state.receiver.incoming.first().cloned(),
-                state.receiver.code.clone(),
+                state.receiver.pin.clone(),
                 state.receiver.host.clone(),
             )
         };
         let waiting = incoming.as_ref().map(|r| r.receiver_id);
 
         let on_key = move |e: Event<KeyboardEventData>| {
-            let services = Services::get();
-            let mut station = services.station;
-            match &e.key {
-                Key::Named(NamedKey::Escape) => match waiting {
-                    Some(id) => services.answer_incoming(id, IncomingDecision::Reject),
-                    None => leave(&mut station),
-                },
-                Key::Character(c)
-                    if c.eq_ignore_ascii_case("w") && (e.modifiers.ctrl() || e.modifiers.meta()) =>
+            let mut station = Services::get().station;
+            match (&e.key, waiting) {
+                (Key::Named(NamedKey::Escape), Some(id)) => {
+                    focus.set(Choice::Accept);
+                    answer(id, Choice::Reject);
+                }
+                (Key::Named(NamedKey::Enter), Some(id)) => {
+                    let choice = *focus.read();
+                    focus.set(Choice::Accept);
+                    answer(id, choice);
+                }
+                (Key::Character(c), Some(id)) if c == " " => {
+                    let choice = *focus.read();
+                    focus.set(Choice::Accept);
+                    answer(id, choice);
+                }
+                (
+                    Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::Tab),
+                    Some(_),
+                ) => {
+                    let next = focus.read().other();
+                    focus.set(next);
+                }
+                (Key::Named(NamedKey::Escape), None) => super::leave_fullscreen(),
+                (Key::Character(c), _)
+                    if c.eq_ignore_ascii_case("w")
+                        && (e.modifiers.ctrl() || e.modifiers.meta()) =>
                 {
                     super::close_screen(&mut station);
                 }
-                Key::Character(c) if c.eq_ignore_ascii_case("f") => super::toggle_fullscreen(),
+                (Key::Character(c), _) if c.eq_ignore_ascii_case("f") => super::toggle_fullscreen(),
                 _ => {}
             }
         };
 
+        let overlay = || {
+            rect()
+                .position(Position::new_global().top(0.).left(0.))
+                .layer(Layer::Overlay)
+                .width(Size::window_percent(100.))
+                .height(Size::window_percent(100.))
+        };
+        let focus_now = *focus.read();
         rect()
             .expanded()
-            .background(Color::from(rp.canvas))
+            .background(Color::from(tv::CANVAS))
+            .on_sized(on_sized)
             .on_global_key_down(on_key)
-            .child(Hero {
-                layout: HeroLayout::Idle,
-            })
+            .child(Ambient { tv })
             .map(offline, |el, interface| {
                 el.child(
-                    rect()
-                        .position(Position::new_global().top(0.).left(0.))
-                        .layer(Layer::Overlay)
-                        .width(Size::window_percent(100.))
-                        .height(Size::window_percent(100.))
+                    overlay()
                         .vertical()
                         .cross_align(Alignment::Center)
                         .child(rect().height(Size::percent(OFFLINE_TOP * 100.)))
+                        .child(offline_card(&p, &host, &interface).height(Size::px(OFFLINE.1))),
+                )
+            })
+            .map(pin.filter(|_| incoming.is_none()), |el, request| {
+                el.child(
+                    overlay()
+                        .background(tv::TRUE_BLACK.alpha(tv::DIM_ALPHA))
+                        .center()
                         .child(
-                            offline_card(&p, &host, &interface)
-                                .height(Size::px(OFFLINE.1)),
+                            rect()
+                                .key(request.pin.clone())
+                                .child(PinCard { tv, request }),
                         ),
                 )
             })
             .map(incoming, |el, request| {
                 el.child(
-                    rect()
-                        .position(Position::new_global().top(0.).left(0.))
-                        .layer(Layer::Overlay)
-                        .width(Size::window_percent(100.))
-                        .height(Size::window_percent(100.))
-                        .background(crate::theme::Rgb(0, 0, 0).alpha(DIM_ALPHA))
+                    overlay()
+                        .background(tv::TRUE_BLACK.alpha(tv::DIM_ALPHA))
                         .center()
-                        .child(
-                            rect().key(request.receiver_id).child(IncomingCard {
-                                request,
-                                code,
-                                reduced_motion: reduced,
-                            }),
-                        ),
+                        .child(rect().key(request.receiver_id).child(IncomingCard {
+                            tv,
+                            request,
+                            focus: focus_now,
+                            reduced_motion: reduced,
+                        })),
                 )
             })
     }
-}
-
-/// Esc without a pending cast: out of fullscreen first, then away.
-fn leave(station: &mut freya::radio::RadioStation<AppState, AppChannel>) {
-    // `with_window` runs later, on the renderer, so the choice is made there.
-    let mut station = *station;
-    Platform::get().with_window(Platform::window_id(), move |window| {
-        if window.fullscreen().is_some() {
-            window.set_fullscreen(None);
-        } else {
-            super::close_screen(&mut station);
-        }
-    });
 }
 
 /// The interface advertising lost, while no interface has an address.

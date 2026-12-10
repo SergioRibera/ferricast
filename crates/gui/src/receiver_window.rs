@@ -651,16 +651,17 @@ pub async fn open_receiver_window(
     audio_rx: mpsc::Receiver<AudioBuf>,
 ) -> freya::winit::window::WindowId {
     let title = receiver_title(&remote, &info);
-    // Over the receiver screen the cast takes the whole display, like
-    // the idle screen it replaces.
-    let fullscreen = crate::receiver::fullscreen_live(&crate::services::Services::get().station)
-        .then_some(freya::winit::monitor::Fullscreen::Borderless(None));
+    // Over the reception screen the cast takes its monitor, covering the
+    // screen; when the cast window closes the screen shows again.
+    let reception = crate::receiver::fullscreen_live(&crate::services::Services::get().station);
     let app = ReceiverWindowApp::new(remote, info, counters, video_rx, audio_rx);
     let mut config = crate::services::app_window(WindowConfig::new_app(app))
         .with_size(720., 480.)
         .with_background(Color::BLACK)
         .with_app_id("rs.sergioribera.ferricast.Receiver")
-        .with_window_attributes(move |attrs, _| {
+        .with_window_attributes(move |attrs, event_loop| {
+            let fullscreen = reception
+                .map(|on| crate::receiver::reception_fullscreen(event_loop, on.0.as_deref()));
             attrs
                 .with_title(title.clone())
                 .with_window_level(WindowLevel::Normal)

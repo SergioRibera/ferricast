@@ -218,8 +218,6 @@ pub struct IncomingRequest {
 /// What the receiver side shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReceiverState {
-    /// The 4-digit code on the idle screen.
-    pub code: String,
     /// Sessions currently playing, by receiver id, with the sender name.
     pub live: HashMap<Uuid, String>,
     /// Senders waiting for Accept/Reject.
@@ -235,6 +233,19 @@ pub struct ReceiverState {
     pub playing: HashSet<Uuid>,
     /// The fullscreen receiver screen, while it is open.
     pub screen: Option<freya::winit::window::WindowId>,
+    /// Name of every connected sender, by receiver session.
+    pub senders: HashMap<Uuid, String>,
+    /// The PIN a sender asked this screen to show, while it waits.
+    pub pin: Option<PinRequest>,
+}
+
+/// A PIN shown for a sender to type (`AirPlay` "Ask for a PIN").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinRequest {
+    pub receiver_id: Uuid,
+    pub pin: String,
+    /// Who asked, when it already said its name.
+    pub sender: Option<String>,
 }
 
 impl ReceiverState {
@@ -260,6 +271,10 @@ impl ReceiverState {
         self.remotes.remove(&receiver_id);
         self.playing.remove(&receiver_id);
         self.protocols.remove(&receiver_id);
+        self.senders.remove(&receiver_id);
+        if self.pin.as_ref().is_some_and(|p| p.receiver_id == receiver_id) {
+            self.pin = None;
+        }
     }
 }
 
@@ -302,6 +317,8 @@ pub struct AppState {
     pub update: Option<Release>,
     /// Whether the main window is on screen (not hidden to the tray).
     pub main_visible: bool,
+    /// The reception screen's pictures and each gallery source's status.
+    pub gallery: crate::gallery::GalleryState,
     pub(crate) next_notice: u64,
 }
 
@@ -316,6 +333,7 @@ pub enum AppChannel {
     Settings,
     Receiver,
     Network,
+    Gallery,
 }
 
 impl RadioChannel<AppState> for AppChannel {}
@@ -433,7 +451,8 @@ impl AppState {
             ManagerEvent::DiscoveryError { .. } => vec![AppChannel::Notices],
             ManagerEvent::ReceiverIncoming { .. }
             | ManagerEvent::ReceiverStarted { .. }
-            | ManagerEvent::ReceiverStopped { .. } => vec![AppChannel::Receiver],
+            | ManagerEvent::ReceiverStopped { .. }
+            | ManagerEvent::ReceiverPin { .. } => vec![AppChannel::Receiver],
             ManagerEvent::ReceiverError { .. } => vec![AppChannel::Receiver, AppChannel::Notices],
             ManagerEvent::ReceiverStateChanged { receiver_id, state } => {
                 let playing = matches!(state, PlaybackState::Playing);
@@ -443,7 +462,7 @@ impl AppState {
                     vec![AppChannel::Receiver]
                 }
             }
-            ManagerEvent::PairingRequired { .. } | ManagerEvent::ReceiverPin { .. } => vec![],
+            ManagerEvent::PairingRequired { .. } => vec![],
         }
     }
 
@@ -591,6 +610,9 @@ impl AppState {
             } => {
                 self.receiver.protocols.insert(*receiver_id, protocol);
                 self.receiver.remotes.insert(*receiver_id, remote.id);
+                if let Some(name) = &remote.name {
+                    self.receiver.senders.insert(*receiver_id, name.clone());
+                }
                 if let Some(confirm_within) = confirm_within {
                     self.receiver.incoming.push(IncomingRequest {
                         receiver_id: *receiver_id,
@@ -638,7 +660,15 @@ impl AppState {
                 );
                 false
             }
-            ManagerEvent::PairingRequired { .. } | ManagerEvent::ReceiverPin { .. } => false,
+            ManagerEvent::ReceiverPin { receiver_id, pin } => {
+                self.receiver.pin = pin.as_ref().map(|pin| PinRequest {
+                    receiver_id: *receiver_id,
+                    pin: pin.clone(),
+                    sender: self.receiver.senders.get(receiver_id).cloned(),
+                });
+                false
+            }
+            ManagerEvent::PairingRequired { .. } => false,
         }
     }
 
@@ -807,6 +837,23 @@ mod tests {
         assert_eq!(state.channels_for(&paused), vec![AppChannel::Receiver]);
         state.apply(&paused);
         assert!(!state.receiver.playing.contains(&id));
+    }
+
+    #[test]
+    fn a_pin_names_its_sender_and_goes_with_the_session() {
+        let mut state = AppState::default();
+        let (event, id, _) = incoming(None);
+        state.apply(&event);
+        let pin = ManagerEvent::ReceiverPin {
+            receiver_id: id,
+            pin: Some("4821".to_owned()),
+        };
+        assert_eq!(state.channels_for(&pin), vec![AppChannel::Receiver]);
+        state.apply(&pin);
+        let shown = state.receiver.pin.clone().expect("the PIN is shown");
+        assert_eq!((shown.pin.as_str(), shown.sender.as_deref()), ("4821", Some("Sergio's Mac")));
+        state.apply(&ManagerEvent::ReceiverStopped { receiver_id: id });
+        assert_eq!(state.receiver.pin, None);
     }
 
     fn chromecast() -> Device {

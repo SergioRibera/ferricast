@@ -188,7 +188,6 @@ pub mod size {
     pub const BODY_LG: f32 = 15.;
     pub const H2: f32 = 18.;
     pub const H1: f32 = 24.;
-    pub const CODE: f32 = 28.;
     pub const DISPLAY: f32 = 40.;
 }
 
@@ -207,8 +206,6 @@ pub mod motion {
     pub const STATE_MS: u64 = 120;
     /// Popups and overlays appearing.
     pub const ENTER_MS: u64 = 180;
-    /// The live badge breathing loop, the one decorative motion.
-    pub const BREATHING_MS: u64 = 1600;
 }
 
 // ------------------------------------------------------------ primitives

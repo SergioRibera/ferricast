@@ -35,6 +35,7 @@ mod recorder;
 mod autostart;
 mod config;
 mod device_name;
+mod gallery;
 mod runtime;
 mod theme;
 mod library;
@@ -523,12 +524,13 @@ fn run_window(daemon: &mut Daemon) {
     };
     state.network.interfaces = system_sources::listening_interfaces();
     state.network.discovery_since = Some(std::time::Instant::now());
-    state.receiver.code = pairing::idle_code();
     state.receiver.host = std::mem::take(&mut daemon.receiver_name);
     state.main_visible = !daemon.hidden;
     state.os_dark = runtime::system_prefers_dark();
     let state_os_dark = state.os_dark;
-    let receive = daemon.receive;
+    // The reception screen opens with ferricast (minimized or not) when
+    // Settings asks for it.
+    let receive = daemon.receive && daemon.settings.reception.open_at_start;
     let theme_mode = state.theme;
     let station = RadioStation::create_global(state);
     let mut pump_station = station;

@@ -135,14 +135,4 @@ impl Services {
             crate::theme::resolve(state.theme, state.os_dark).palette()
         }
     }
-
-    /// Background of the receiver screen (the AMOLED override included),
-    /// for the window before it renders.
-    #[must_use]
-    pub fn receiver_canvas(&self) -> crate::theme::Rgb {
-        let state = self.station.peek();
-        let amoled = state.settings.as_ref().is_some_and(|s| s.receiver.amoled);
-        crate::theme::ReceiverPalette::for_theme(crate::theme::resolve(state.theme, state.os_dark), amoled)
-            .canvas
-    }
 }

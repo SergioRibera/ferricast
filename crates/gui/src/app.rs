@@ -87,6 +87,9 @@ impl App for FerricastApp {
             }
         });
 
+        use_hook(|| {
+            spawn(crate::gallery::run(crate::services::Services::get().station));
+        });
         crate::tray::use_tray();
         crate::updates::use_automatic_check();
         crate::recorder::use_crash_notice();
@@ -145,7 +148,9 @@ async fn run_window_listener(
                     if let Some(old) = pins.remove(&receiver_id) {
                         platform.close_window(old);
                     }
-                    if let Some(pin) = pin {
+                    // An open reception screen shows the PIN itself (state.rs).
+                    let on_screen = crate::services::Services::get().station.peek().receiver.screen.is_some();
+                    if let Some(pin) = pin.filter(|_| !on_screen) {
                         let wid = pairing::open_pin_window(&platform, pin).await;
                         pins.insert(receiver_id, wid);
                     }

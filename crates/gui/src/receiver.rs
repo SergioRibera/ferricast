@@ -1,17 +1,19 @@
-//! Receiver surfaces: the fullscreen idle screen with its incoming-cast
-//! confirm and offline card, and the live overlay the receiver window
-//! draws over the picture.
+//! Receiver surfaces: the full-screen reception screen with its gallery
+//! or clock, its PIN, confirm and offline cards, and the live overlay
+//! the receiver window draws over the picture.
 
+pub(crate) mod ambient;
 mod cards;
-mod hero;
 mod live;
 pub(crate) mod screen;
+pub(crate) mod tv;
 
 use std::time::Duration;
 
 use freya::prelude::*;
 use freya::radio::RadioStation;
-use freya::winit::monitor::Fullscreen;
+use freya::winit::event_loop::ActiveEventLoop;
+use freya::winit::monitor::{Fullscreen, MonitorHandle};
 use uuid::Uuid;
 
 use crate::state::{AppChannel, AppState};
@@ -21,8 +23,8 @@ pub use live::LiveOverlay;
 /// How long a sender waits for Accept or Reject before it is turned away.
 pub const CONFIRM_WINDOW: Duration = Duration::from_secs(15);
 
-/// Open the receiver screen, or bring it to the front when it already is.
-/// Must run on the UI thread.
+/// Open the reception screen, or bring it to the front when it already
+/// is. Must run on the UI thread.
 pub fn show_screen(station: &RadioStation<AppState, AppChannel>) {
     if let Some(window) = station.peek().receiver.screen {
         Platform::get().focus_window(window);
@@ -42,24 +44,76 @@ pub fn show_screen(station: &RadioStation<AppState, AppChannel>) {
     });
 }
 
-/// The receiver screen's window: borderless fullscreen on the current
-/// display, its state cleared when the user closes it.
+/// The monitor the user picked for the reception screen, by name.
+#[must_use]
+pub fn chosen_monitor(station: &RadioStation<AppState, AppChannel>) -> Option<String> {
+    station
+        .peek()
+        .settings
+        .as_ref()
+        .and_then(|s| s.reception.monitor.clone())
+}
+
+/// The monitor called `name`; the primary one when it is not connected
+/// (or none was picked).
+#[must_use]
+pub fn find_monitor(event_loop: &dyn ActiveEventLoop, name: Option<&str>) -> Option<MonitorHandle> {
+    name.and_then(|name| {
+        event_loop
+            .available_monitors()
+            .find(|monitor| monitor.name().is_some_and(|n| n == name))
+    })
+    .or_else(|| event_loop.primary_monitor())
+}
+
+/// Names of the connected monitors, the primary one first.
+pub async fn monitor_names() -> Vec<String> {
+    Platform::get()
+        .post_callback(|ctx| {
+            let primary = ctx
+                .active_event_loop
+                .primary_monitor()
+                .and_then(|m| m.name().map(std::borrow::Cow::into_owned));
+            let mut names: Vec<String> = ctx
+                .active_event_loop
+                .available_monitors()
+                .filter_map(|m| m.name().map(std::borrow::Cow::into_owned))
+                .collect();
+            names.sort_by_key(|name| Some(name) != primary.as_ref());
+            names.dedup();
+            names
+        })
+        .await
+        .unwrap_or_default()
+}
+
+/// Borderless full screen on the reception screen's monitor: the screen
+/// itself, and every cast while the screen is open, so the cast covers it.
+#[must_use]
+pub fn reception_fullscreen(event_loop: &dyn ActiveEventLoop, monitor: Option<&str>) -> Fullscreen {
+    Fullscreen::Borderless(find_monitor(event_loop, monitor))
+}
+
+/// The reception screen's window: borderless full screen on the chosen
+/// monitor, its state cleared when the user closes it.
 #[must_use]
 pub fn screen_config(mut station: RadioStation<AppState, AppChannel>) -> WindowConfig {
-    let canvas = crate::services::Services::get().receiver_canvas();
+    let monitor = chosen_monitor(&station);
     crate::services::app_window(WindowConfig::new_app(screen::ReceiverScreen))
         .with_title("ferricast receiver")
         .with_app_id("rs.sergioribera.ferricast.Receiver")
         .with_size(1200., 720.)
-        .with_background(Color::from(canvas))
-        .with_window_attributes(|attrs, _| attrs.with_fullscreen(Some(Fullscreen::Borderless(None))))
+        .with_background(Color::from(tv::CANVAS))
+        .with_window_attributes(move |attrs, event_loop| {
+            attrs.with_fullscreen(Some(reception_fullscreen(event_loop, monitor.as_deref())))
+        })
         .with_on_close(move |_, _| {
             station.write_channel(AppChannel::Receiver).receiver.screen = None;
             CloseDecision::Close
         })
 }
 
-/// Close the receiver screen if it is open.
+/// Close the reception screen if it is open.
 fn close_screen(station: &mut RadioStation<AppState, AppChannel>) {
     let window = station.write_channel(AppChannel::Receiver).receiver.screen.take();
     if let Some(window) = window {
@@ -81,23 +135,38 @@ pub fn on_session(station: &RadioStation<AppState, AppChannel>, receiver_id: Uui
     }
 }
 
-/// Whether a live window should cover the screen: it does while the
-/// receiver screen is up, so the cast replaces the idle screen.
+/// The monitor an open reception screen is on, by name (`None`: the
+/// primary one).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceptionMonitor(pub Option<String>);
+
+/// Where a live window should go full screen: on the reception screen's
+/// monitor while that screen is up, so the cast covers it there.
 #[must_use]
-pub fn fullscreen_live(station: &RadioStation<AppState, AppChannel>) -> bool {
-    station.peek().receiver.screen.is_some()
+pub fn fullscreen_live(station: &RadioStation<AppState, AppChannel>) -> Option<ReceptionMonitor> {
+    station
+        .peek()
+        .receiver
+        .screen
+        .is_some()
+        .then(|| ReceptionMonitor(chosen_monitor(station)))
 }
 
-/// Toggle the borderless fullscreen of the current window.
+/// Toggle the borderless full screen of the current window.
 fn toggle_fullscreen() {
     Platform::get().with_window(Platform::window_id(), |window| {
         let next = if window.fullscreen().is_some() {
             None
         } else {
-            Some(Fullscreen::Borderless(None))
+            Some(Fullscreen::Borderless(window.current_monitor()))
         };
         window.set_fullscreen(next);
     });
+}
+
+/// Leave full screen; the screen itself stays until it is closed.
+fn leave_fullscreen() {
+    Platform::get().with_window(Platform::window_id(), |window| window.set_fullscreen(None));
 }
 
 /// Seconds as `m:ss`, the way the silence counter reads.
