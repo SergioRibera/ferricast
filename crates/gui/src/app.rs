@@ -54,7 +54,11 @@ impl App for FerricastApp {
                         while let Some(req) = rx.recv().await {
                             tracing::debug!(device_id = ?req.device_id, "daemon picker request");
                             let (picked_tx, picked_rx) = tokio::sync::oneshot::channel();
-                            picker::pick_source(platform.clone(), picked_tx);
+                            picker::pick_source(
+                                platform.clone(),
+                                picker::Requester::DBus(req.device_id),
+                                picked_tx,
+                            );
                             let _ = req.reply.send(picked_rx.await.ok().flatten());
                         }
                     });

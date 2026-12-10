@@ -314,7 +314,11 @@ impl Tray {
     pub fn change_source(&self, device_id: Uuid) {
         self.close_popup();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        crate::picker::pick_source(Platform::get(), tx);
+        crate::picker::pick_source(
+            Platform::get(),
+            crate::picker::Requester::Device(device_id),
+            tx,
+        );
         let manager = Services::get().manager.clone();
         spawn(async move {
             let Ok(Some(picked)) = rx.await else {
