@@ -1,8 +1,6 @@
 //! The main window: sidebar, the page it selects, and the toast stack.
 //!
-//! Geometry follows `design/spec/06a-window-devices-activity.md` §1 with
-//! the title bar left to the OS, so every y is 41 px less than the
-//! board's.
+//! The title bar is the OS's own.
 
 use std::time::Duration;
 

@@ -1,9 +1,8 @@
 //! Design tokens: colour palettes per theme, type scale, radii, spacing
 //! and motion.
 //!
-//! Values mirror `design/tokens.json` and the Penpot "Ferricast" file
-//! (`design/spec/01-foundations-components.md`). Change one here, change
-//! the other there.
+//! Values mirror `design/tokens.json`. Change one here, change the other
+//! there.
 
 use freya::prelude::Color;
 

@@ -82,7 +82,7 @@ impl ButtonKind {
 }
 
 /// A labelled button. Defaults to the 160×40 radius-8 shape with a 13 px
-/// label; screens resize it to the geometry their board uses.
+/// label; screens resize it where their layout needs another size.
 #[derive(Clone, PartialEq)]
 pub struct Button {
     label: Cow<'static, str>,

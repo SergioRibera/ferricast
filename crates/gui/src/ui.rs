@@ -1,6 +1,5 @@
 //! Styled primitives every ferricast surface is built from.
 //!
-//! Geometry and colours follow `design/spec/01-foundations-components.md`.
 //! Components read the palette through [`use_palette`]; plain builder
 //! functions take it as an argument.
 
