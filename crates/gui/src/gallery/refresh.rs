@@ -200,7 +200,7 @@ async fn read(source: &Source, fetcher: &Fetcher) -> Result<Vec<Item>, String> {
     let reach = |e: &OnlineError| format!("Couldn't reach {}: {e}", provider.service());
     let key = match provider.key() {
         KeyNeed::None => None,
-        KeyNeed::Optional | KeyNeed::Required => Keys::get().load(source.id).await,
+        KeyNeed::Required => Keys::get().load(source.id).await,
     };
     let remotes = fetcher
         .list(&source.kind, key.as_deref())

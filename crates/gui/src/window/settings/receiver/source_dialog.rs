@@ -179,14 +179,11 @@ async fn count(path: PathBuf, subfolders: bool) -> Result<(usize, usize), String
 /// What the dialog says under the key field.
 fn key_hint(provider: Provider) -> String {
     match provider {
-        Provider::Nasa => format!(
-            "Optional: without one NASA allows only a few requests an hour. Get one at api.nasa.gov. {KEPT_HINT}"
-        ),
         Provider::Unsplash => format!("{KEPT_HINT} Get one at unsplash.com/developers."),
         Provider::Immich => {
             format!("{KEPT_HINT} Create one in Immich under Account settings › API keys.")
         }
-        Provider::Bing | Provider::WebPage => KEPT_HINT.to_owned(),
+        Provider::Bing | Provider::Nasa | Provider::WebPage => KEPT_HINT.to_owned(),
     }
 }
 
@@ -386,9 +383,8 @@ impl Component for SourceDialog {
                 };
                 let stored = *has_key.read() == Some(true);
                 let key_field = (key_need != KeyNeed::None).then(|| {
-                    let caption = match (current_provider, key_need) {
-                        (Provider::Unsplash, _) => "Access key",
-                        (_, KeyNeed::Optional) => "API key (optional)",
+                    let caption = match current_provider {
+                        Provider::Unsplash => "Access key",
                         _ => "API key",
                     };
                     let field = if stored && !*replacing.read() {

@@ -69,8 +69,7 @@ impl Provider {
     #[must_use]
     pub const fn key(self) -> KeyNeed {
         match self {
-            Self::Bing | Self::WebPage => KeyNeed::None,
-            Self::Nasa => KeyNeed::Optional,
+            Self::Bing | Self::Nasa | Self::WebPage => KeyNeed::None,
             Self::Unsplash | Self::Immich => KeyNeed::Required,
         }
     }
@@ -97,7 +96,6 @@ impl Provider {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyNeed {
     None,
-    Optional,
     Required,
 }
 
@@ -270,17 +268,7 @@ impl Fetcher {
             SourceKind::Folder { .. } => Vec::new(),
             SourceKind::Bing => bing::parse(&self.listing(self.client.get(bing::URL)).await?)?,
             SourceKind::Nasa => {
-                let request = self
-                    .client
-                    .get(nasa::URL)
-                    .query(&nasa::query())
-                    // api.data.gov takes the key as a header, which keeps it
-                    // out of URLs (and of any error that quotes one).
-                    .header(
-                        "X-Api-Key",
-                        key.filter(|k| !k.is_empty()).unwrap_or(nasa::DEMO_KEY),
-                    );
-                nasa::parse(&self.listing(request).await?)?
+                nasa::parse(&self.listing(self.client.get(nasa::URL).query(&nasa::query())).await?)?
             }
             SourceKind::Unsplash { collection } => {
                 let id = unsplash::collection_id(collection)?;
@@ -327,7 +315,7 @@ mod tests {
     /// Reads the live providers that need no key:
     /// `cargo test -p ferricast-gui -- --ignored live_providers`.
     #[tokio::test]
-    #[ignore = "talks to bing.com, api.nasa.gov and wikipedia.org"]
+    #[ignore = "talks to bing.com, science.nasa.gov and wikipedia.org"]
     async fn live_providers() {
         let fetcher = Fetcher::new().expect("client builds");
         let bing = fetcher
@@ -349,10 +337,15 @@ mod tests {
                 .expect("the page answers")
                 .is_empty()
         );
-        // APOD is often down; this one only reports.
-        match fetcher.list(&SourceKind::Nasa, None).await {
-            Ok(days) => assert!(!days.is_empty()),
-            Err(e) => tracing::warn!("APOD: {e}"),
-        }
+        let apod = fetcher
+            .list(&SourceKind::Nasa, None)
+            .await
+            .expect("APOD answers");
+        assert!(apod.len() >= 5, "{apod:?}");
+        let picture = fetcher
+            .picture(&apod[0], 40 << 20)
+            .await
+            .expect("the APOD image downloads");
+        assert!(super::super::picture::dimensions(&picture).is_some_and(|(w, h)| w.max(h) >= 1280));
     }
 }
