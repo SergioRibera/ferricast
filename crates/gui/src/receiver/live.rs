@@ -330,7 +330,7 @@ fn use_silence(
 fn log_folder() -> Option<std::path::PathBuf> {
     let file = match std::env::var("FERRICAST_TRACE_LOG") {
         Ok(path) if !path.is_empty() => Some(std::path::PathBuf::from(path)),
-        _ => crate::default_trace_log_path(),
+        _ => Some(crate::default_trace_log_path()),
     }?;
     file.parent().map(std::path::Path::to_path_buf)
 }

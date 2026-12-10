@@ -46,13 +46,11 @@ const SIGNALS: [(&str, &str); 9] = [
     ("divide-by-zero", "division by zero"),
 ];
 
-/// Folder crash reports and exports are written to, next to the log.
+/// Folder crash reports, recordings and diagnostics bundles go to, in
+/// the app's state folder.
 #[must_use]
-pub fn data_dir() -> Option<PathBuf> {
-    let log = crate::log_file::active()
-        .map(Path::to_path_buf)
-        .or_else(crate::default_trace_log_path)?;
-    Some(log.parent()?.join("diagnostics"))
+pub fn data_dir() -> PathBuf {
+    istmo_core::path::state_dir().join("diagnostics")
 }
 
 /// Start, restart or stop the recorder as `wanted` says. Turning crash
@@ -75,10 +73,7 @@ pub fn apply(wanted: &Diagnostics) {
     if !wanted.crash_reports && !wanted.remote {
         return;
     }
-    let Some(dir) = data_dir() else {
-        tracing::warn!("diagnostics: no folder to keep reports in on this platform");
-        return;
-    };
+    let dir = data_dir();
     if let Err(err) = std::fs::create_dir_all(&dir) {
         tracing::warn!(dir = %dir.display(), "diagnostics folder: {err}");
         return;
@@ -171,9 +166,7 @@ pub fn export() -> std::io::Result<PathBuf> {
 }
 
 fn delete_crash_reports() {
-    let Some(dir) = data_dir() else {
-        return;
-    };
+    let dir = data_dir();
     for report in sismo::crash_reports(&dir) {
         if let Err(err) = sismo::delete_crash_report(&dir, &report.name) {
             tracing::warn!("cannot delete a crash report: {err}");
@@ -205,7 +198,7 @@ impl Crash {
     /// report for the panic message.
     #[must_use]
     pub fn newest_after(seen_ns: u64) -> Option<Self> {
-        let report = sismo::crash_reports(&data_dir()?)
+        let report = sismo::crash_reports(&data_dir())
             .into_iter()
             .find(|report| report.written_unix_ns > seen_ns)?;
         let panic = report

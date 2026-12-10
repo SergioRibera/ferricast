@@ -70,6 +70,9 @@ fn attach_parent_console() {
 fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
     attach_parent_console();
+    // istmo's per-app folders are named after this binary's app id, not
+    // istmo-core's; set it before anything resolves a path.
+    istmo_core::path::set_app_info(option_env!("ISTMO_APP_BUNDLE_ID"), env!("CARGO_PKG_NAME"));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -514,6 +517,8 @@ fn run_window(daemon: &mut Daemon) {
     state.receiver.code = pairing::idle_code();
     state.receiver.host = std::mem::take(&mut daemon.receiver_name);
     state.main_visible = !daemon.hidden;
+    state.os_dark = runtime::system_prefers_dark();
+    let state_os_dark = state.os_dark;
     let receive = daemon.receive;
     let theme_mode = state.theme;
     let station = RadioStation::create_global(state);
@@ -528,7 +533,7 @@ fn run_window(daemon: &mut Daemon) {
     // Pump → window listener: pairing prompts and receiver lifecycle.
     let (ui_cmd_tx, ui_cmd_rx) = mpsc::channel::<UiCommand>(16);
 
-    let canvas = theme::resolve(theme_mode, false).palette().bg_canvas;
+    let canvas = theme::resolve(theme_mode, state_os_dark).palette().bg_canvas;
     let tray = tray::Tray::default();
     let close_tray = tray.clone();
     let mut window_config = WindowConfig::new_app(FerricastApp {
@@ -582,6 +587,12 @@ fn run_window(daemon: &mut Daemon) {
                     let _ = proxy.post_callback(|ctx| ctx.exit()).await;
                 };
                 let clicks = notify::follow_clicks(proxy.clone(), pump_services.clone());
+                let mut theme_station = station;
+                let system_theme = runtime::follow_system_theme(move |dark| {
+                    if theme_station.peek().os_dark != dark {
+                        theme_station.write_channel(state::AppChannel::Theme).os_dark = dark;
+                    }
+                });
                 let pump = async {
                     while let Some(event) = ui_rx.recv().await {
                         notify::on_event(&event, &pump_station.peek());
@@ -639,7 +650,7 @@ fn run_window(daemon: &mut Daemon) {
                         }
                     }
                 };
-                tokio::join!(ctrl_c, pump, clicks);
+                tokio::join!(ctrl_c, pump, clicks, system_theme);
             })
             .with_window(window_config),
     );
@@ -714,14 +725,11 @@ fn init_tracing_for_daemon() {
     // File path resolution:
     //   * `FERRICAST_TRACE_LOG=` (empty)     → disable file output
     //   * `FERRICAST_TRACE_LOG=/path/file`  → explicit path
-    //   * otherwise                          → OS cache dir
-    //       Linux:   $XDG_CACHE_HOME or $HOME/.cache,  + /ferricast/ferricast.log
-    //       macOS:   $HOME/Library/Caches/ferricast/ferricast.log
-    //       Windows: alongside the running executable
+    //   * otherwise                          → the app's state folder
     let file_path: Option<std::path::PathBuf> = match std::env::var("FERRICAST_TRACE_LOG") {
         Ok(p) if p.is_empty() => None,
         Ok(p) => Some(std::path::PathBuf::from(p)),
-        Err(_) => default_trace_log_path(),
+        Err(_) => Some(default_trace_log_path()),
     };
 
     let file_layer = file_path.as_ref().and_then(|path| {
@@ -772,28 +780,11 @@ fn init_tracing_for_daemon() {
     }
 }
 
-/// Default trace-log path per platform. `None` only on platforms
-/// where we couldn't resolve a sensible location.
-fn default_trace_log_path() -> Option<std::path::PathBuf> {
-    let dir = if cfg!(windows) {
-        // Windows: same dir as the running .exe so the log is next to
-        // the binary the user launched.
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(std::path::Path::to_path_buf))?
-    } else if cfg!(target_os = "macos") {
-        let home = std::env::var_os("HOME")?;
-        std::path::PathBuf::from(home).join("Library/Caches/ferricast")
-    } else {
-        // Linux / BSD / other Unix → XDG cache.
-        std::env::var_os("XDG_CACHE_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache"))
-            })?
-            .join("ferricast")
-    };
-    Some(dir.join("ferricast.log"))
+/// Where the trace log goes: the app's state folder istmo resolves
+/// (`$XDG_STATE_HOME/<app id>` on Linux, Application Support on macOS,
+/// `%LOCALAPPDATA%` on Windows).
+fn default_trace_log_path() -> std::path::PathBuf {
+    istmo_core::path::state_dir().join("ferricast.log")
 }
 
 fn init_tracing_for_client() {

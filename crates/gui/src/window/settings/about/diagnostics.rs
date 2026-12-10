@@ -25,8 +25,7 @@ pub enum DiagnosticsError {
     TooLarge { name: &'static str },
 }
 
-/// Write the bundle into the downloads folder (else the temp folder) and
-/// return its path.
+/// Write the bundle into the diagnostics folder and return its path.
 ///
 /// # Errors
 /// The folder is not writable, or an entry exceeds the 4 GiB zip limit.
@@ -34,7 +33,7 @@ pub fn write_bundle(settings: Option<&Settings>, facts: &str) -> Result<PathBuf,
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let path = output_dir().join(format!("ferricast-diagnostics-{stamp}.zip"));
+    let path = output_dir()?.join(format!("ferricast-diagnostics-{stamp}.zip"));
     let settings = settings.map_or_else(
         || "settings store unavailable: defaults in use\n".to_owned(),
         |s| format!("{s:#?}\n"),
@@ -52,15 +51,14 @@ pub fn write_bundle(settings: Option<&Settings>, facts: &str) -> Result<PathBuf,
     Ok(path)
 }
 
-/// The user's downloads folder when it exists, else the temp folder.
-fn output_dir() -> PathBuf {
-    let home =
-        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-    let xdg = std::env::var_os("XDG_DOWNLOAD_DIR").map(PathBuf::from);
-    xdg.into_iter()
-        .chain(home.map(|h| h.join("Downloads")))
-        .find(|dir| dir.is_dir())
-        .unwrap_or_else(std::env::temp_dir)
+/// The diagnostics folder in the app's state folder, created on demand.
+fn output_dir() -> Result<PathBuf, DiagnosticsError> {
+    let dir = istmo_core::path::state_dir().join("diagnostics");
+    fs::create_dir_all(&dir).map_err(|source| DiagnosticsError::Write {
+        path: dir.clone(),
+        source,
+    })?;
+    Ok(dir)
 }
 
 /// The last `lines` lines of this session's log, reaching into the

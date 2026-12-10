@@ -277,6 +277,8 @@ pub struct NetworkState {
 #[derive(Default)]
 pub struct AppState {
     pub theme: ThemeMode,
+    /// Whether the system asks for dark mode; resolves [`ThemeMode::System`].
+    pub os_dark: bool,
     pub reduced_motion: bool,
     pub page: Page,
     pub devices_tab: DevicesTab,

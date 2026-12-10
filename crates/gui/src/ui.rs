@@ -39,9 +39,8 @@ pub use toggle::Toggle;
 /// shared state, `System` resolved against the OS preference.
 pub fn use_theme() -> ResolvedTheme {
     let radio = use_radio::<AppState, AppChannel>(AppChannel::Theme);
-    let os_dark =
-        *Platform::get().current_window().preferred_theme.read() == PreferredTheme::Dark;
-    resolve(radio.read().theme, os_dark)
+    let state = radio.read();
+    resolve(state.theme, state.os_dark)
 }
 
 /// Palette of the current window. See [`use_theme`].

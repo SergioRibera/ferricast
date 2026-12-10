@@ -25,6 +25,8 @@ use istmo_autostart::{
 use istmo_core::{Runtime, RuntimeConfig, RuntimeInit};
 use istmo_data_store::{DataStoreHost, DesktopDataStoreFactory};
 use istmo_notifications::{DesktopNotifications, NotificationsHost};
+use istmo_plugins::theme_preference::{ColorScheme, ThemePreferenceClient};
+use istmo_plugins::theme_preference_publisher::ThemePreferencePublisher;
 
 /// `[app] id` in `istmo.toml`: the autostart plugin reads it to name the
 /// desktop entry, `LaunchAgent` or Run-key value it writes.
@@ -92,6 +94,7 @@ pub fn start() -> Result<Started, StartError> {
         .is_some_and(LaunchReason::is_login);
 
     drain_outbound(outbound);
+    start_theme_sampler(&runtime);
 
     let _ = RUNTIME.set(runtime.clone());
     Ok(Started {
@@ -99,6 +102,61 @@ pub fn start() -> Result<Started, StartError> {
         args: args.into_iter().collect(),
         at_login,
     })
+}
+
+/// How often the light/dark preference is sampled; the publisher caps
+/// itself at once every two seconds.
+const THEME_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The desktop has no native observer: sample the light/dark preference
+/// on a thread of its own (the Linux sampler talks to D-Bus with
+/// blocking calls) and publish it on change.
+fn start_theme_sampler(runtime: &Arc<Runtime>) {
+    let mut theme = match ThemePreferencePublisher::install(runtime) {
+        Ok(theme) => theme,
+        Err(err) => {
+            tracing::warn!("theme preference unavailable: {err}");
+            return;
+        }
+    };
+    // First sample before the window opens, so it starts in the right
+    // theme.
+    std::thread::scope(|scope| {
+        scope.spawn(|| theme.tick());
+    });
+    let spawned = std::thread::Builder::new()
+        .name("ferricast-theme".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(THEME_SAMPLE_INTERVAL);
+                theme.tick();
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!("theme sampler thread: {err}");
+    }
+}
+
+/// Whether the system asks for dark mode, as istmo last sampled it.
+#[must_use]
+pub fn system_prefers_dark() -> bool {
+    current()
+        .and_then(|rt| ThemePreferenceClient::from_runtime(&rt).ok())
+        .and_then(|client| client.current().ok().flatten())
+        .is_some_and(|pref| pref.color_scheme == ColorScheme::Dark)
+}
+
+/// Every change of the system's light/dark preference, for the life of
+/// the app.
+pub async fn follow_system_theme(mut on_change: impl FnMut(bool)) {
+    let Some(client) = current().and_then(|rt| ThemePreferenceClient::from_runtime(&rt).ok())
+    else {
+        return;
+    };
+    let stream = client.stream();
+    while let Ok(pref) = stream.recv_async().await {
+        on_change(pref.color_scheme == ColorScheme::Dark);
+    }
 }
 
 /// The runtime bootstrapped by [`start`], if any.
