@@ -164,7 +164,7 @@ pub fn open_picker(
 
 /// Starts the stream of `picked` to `device_id` through the local
 /// `StreamManager`.
-async fn start_stream(
+pub(crate) async fn start_stream(
     stream_manager: SharedManager,
     device_id: Uuid,
     picked: PickedSource,

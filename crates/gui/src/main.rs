@@ -523,6 +523,7 @@ fn run_window(daemon: &mut Daemon) {
         ..AppState::default()
     };
     state.network.interfaces = system_sources::listening_interfaces();
+    state.network.discovery_since = Some(std::time::Instant::now());
     state.receiver.code = pairing::idle_code();
     state.receiver.host = std::mem::take(&mut daemon.receiver_name);
     let receive = daemon.receive;
@@ -540,6 +541,8 @@ fn run_window(daemon: &mut Daemon) {
     let (ui_cmd_tx, ui_cmd_rx) = mpsc::channel::<UiCommand>(16);
 
     let canvas = theme::resolve(theme_mode, false).palette().bg_canvas;
+    let tray = tray::Tray::default();
+    let close_tray = tray.clone();
     let mut window_config = WindowConfig::new_app(FerricastApp {
         #[cfg(target_os = "linux")]
         picker_req_rx: Rc::new(RefCell::new(daemon.picker_rx.take())),
@@ -552,14 +555,15 @@ fn run_window(daemon: &mut Daemon) {
     .with_min_size(960., 600.)
     .with_background(freya::prelude::Color::from(canvas))
     .with_root_context(station)
-    .with_root_context(services.clone());
+    .with_root_context(services.clone())
+    .with_on_close(move |ctx, id| close_tray.on_main_close(station, ctx, id));
     if daemon.hidden {
         // `--background`: the main window exists but never shows; the
         // tray, the picker and receiver windows are separate top-levels.
         window_config = window_config.with_window_attributes(|attrs, _| attrs.with_visible(false));
     }
 
-    launch(
+    let launch_config = tray.install(
         LaunchConfig::new()
             .with_font(theme::SANS, theme::SANS_BYTES)
             .with_font(theme::MONO, theme::MONO_BYTES)
@@ -649,6 +653,7 @@ fn run_window(daemon: &mut Daemon) {
             })
             .with_window(window_config),
     );
+    launch(launch_config);
 }
 
 async fn run_client(cmd: Command, sender: local::SenderOptions) -> anyhow::Result<()> {

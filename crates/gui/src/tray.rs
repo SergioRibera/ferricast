@@ -1,1 +1,474 @@
-//! System tray icon, its native menu and the rich popup window.
+//! System tray icon, its native menu, the rich popup window and the
+//! global shortcuts.
+//!
+//! Every input (icon clicks, menu picks, shortcut presses) lands in one
+//! channel drained on the UI thread, so all three surfaces act through
+//! the same code and see the same state.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use freya::prelude::*;
+use freya::radio::{RadioStation, use_radio};
+use freya::tray::menu::MenuId;
+use freya::tray::{
+    MouseButton, MouseButtonState, TrayEvent, TrayIcon, TrayIconBuilder, TrayIconEvent,
+};
+use freya::winit::window::WindowId;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use uuid::Uuid;
+
+use crate::services::Services;
+use crate::state::{AppChannel, AppState, NoticeLevel, Page};
+
+mod hotkeys;
+mod icon;
+mod menu;
+mod popup;
+
+use hotkeys::{Hotkey, Hotkeys};
+use icon::IconState;
+use menu::{MenuAction, TrayModel};
+pub use popup::Anchor;
+
+/// How often the listening interfaces are re-read.
+const NETWORK_POLL: Duration = Duration::from_secs(5);
+/// A click on the icon right after the popup closed itself (it lost
+/// focus to that very click) must not reopen it.
+const REOPEN_GUARD: Duration = Duration::from_millis(400);
+
+/// Something the user did on a tray surface.
+#[derive(Debug)]
+pub enum TrayInput {
+    Icon(TrayIconEvent),
+    Menu(MenuId),
+    Hotkey(u32),
+}
+
+/// Handle to the tray, shared through a global context. Lives on the UI
+/// thread only.
+#[derive(Clone)]
+pub struct Tray(Rc<RefCell<Inner>>);
+
+struct Inner {
+    icon: Option<TrayIcon>,
+    shown: Option<TrayModel>,
+    main_window: Option<WindowId>,
+    popup: Option<WindowId>,
+    popup_pending: bool,
+    popup_closed: Option<Instant>,
+    scale: f64,
+    events: UnboundedSender<TrayInput>,
+    inbox: Option<UnboundedReceiver<TrayInput>>,
+    hotkeys: Option<Hotkeys>,
+}
+
+impl Default for Tray {
+    fn default() -> Self {
+        let (events, inbox) = unbounded_channel();
+        Self(Rc::new(RefCell::new(Inner {
+            icon: None,
+            shown: None,
+            main_window: None,
+            popup: None,
+            popup_pending: false,
+            popup_closed: None,
+            scale: 1.,
+            events,
+            inbox: Some(inbox),
+            hotkeys: None,
+        })))
+    }
+}
+
+impl Tray {
+    /// The tray of the running app, from any code on the UI thread.
+    #[must_use]
+    pub fn get() -> Self {
+        GlobalContexts::get().get_context::<Self>()
+    }
+
+    /// Register the tray with the launch: the icon, its event handler
+    /// and the handle as a global context.
+    #[must_use]
+    pub fn install(self, config: LaunchConfig) -> LaunchConfig {
+        let handler = self.clone();
+        let on_event = move |event: TrayEvent, _: RendererContext| {
+            let input = match event {
+                TrayEvent::Icon(event) => TrayInput::Icon(event),
+                TrayEvent::Menu(event) => TrayInput::Menu(event.id),
+            };
+            let _ = handler.0.borrow().events.send(input);
+        };
+        let config = config.with_global_context(self.clone());
+        // macOS hands out status items only once the event loop runs, so
+        // the icon is built when Freya asks for it; elsewhere it is built
+        // now, and a failure leaves the app without a tray instead of
+        // aborting it.
+        #[cfg(target_os = "macos")]
+        {
+            let tray = self.clone();
+            config.with_tray(
+                move || {
+                    let icon = builder()
+                        .build()
+                        .expect("invariant: NSStatusBar always hands out a status item");
+                    tray.0.borrow_mut().icon = Some(icon.clone());
+                    icon
+                },
+                on_event,
+            )
+        }
+        #[cfg(not(target_os = "macos"))]
+        match builder().build() {
+            Ok(icon) => {
+                self.0.borrow_mut().icon = Some(icon.clone());
+                config.with_tray(move || icon, on_event)
+            }
+            Err(e) => {
+                tracing::warn!(%e, "no tray icon; the main window and shortcuts still work");
+                config
+            }
+        }
+    }
+
+    /// Keep the main window alive when the user closes it while the tray
+    /// can bring it back and the user asked to keep running.
+    pub fn on_main_close(
+        &self,
+        station: RadioStation<AppState, AppChannel>,
+        mut ctx: RendererContext,
+        id: WindowId,
+    ) -> CloseDecision {
+        let keep_running = station
+            .peek()
+            .settings
+            .as_ref()
+            .is_none_or(|s| s.general.keep_running);
+        if !keep_running || self.0.borrow().icon.is_none() {
+            return CloseDecision::Close;
+        }
+        if let Some(window) = ctx.windows_mut().get_mut(&id) {
+            window.window_mut().set_visible(false);
+        }
+        CloseDecision::KeepOpen
+    }
+
+    /// Apply a new snapshot to the icon, the menu and the shortcuts.
+    fn sync(&self, model: TrayModel, scale: f64) {
+        let mut inner = self.0.borrow_mut();
+        inner.scale = scale;
+        if inner.shown.as_ref() == Some(&model) {
+            return;
+        }
+        if let Some(icon) = &inner.icon {
+            let previous = inner.shown.as_ref().map(|m| m.icon);
+            if previous != Some(model.icon) {
+                set_icon(icon, model.icon);
+            }
+            icon.set_menu(Some(Box::new(model.menu())));
+            if let Err(e) = icon.set_tooltip(Some(model.tooltip())) {
+                tracing::debug!(%e, "tray tooltip");
+            }
+        }
+        let failures = inner
+            .hotkeys
+            .as_mut()
+            .map(|h| h.apply(&model.hotkeys.0, &model.hotkeys.1))
+            .unwrap_or_default();
+        inner.shown = Some(model);
+        drop(inner);
+        if !failures.is_empty() {
+            let mut state = Services::get().station.write_channel(AppChannel::Notices);
+            for e in failures {
+                state.notify(NoticeLevel::Warning, e.to_string(), None);
+            }
+        }
+    }
+
+    fn handle(&self, input: TrayInput) {
+        match input {
+            TrayInput::Icon(TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                position,
+                rect,
+                ..
+            }) => self.toggle_popup(Some(Anchor::from_click(position, rect))),
+            TrayInput::Icon(TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            }) => self.show_main_window(),
+            TrayInput::Icon(_) => {}
+            TrayInput::Menu(id) => match MenuAction::parse(&id) {
+                Some(MenuAction::Stop(device)) => Services::get().stop_stream(device),
+                Some(MenuAction::Cast(device)) => self.cast(device),
+                Some(MenuAction::Open) => self.show_main_window(),
+                Some(MenuAction::Discovery) => toggle_discovery(),
+                Some(MenuAction::Settings) => self.open_page(Page::Settings),
+                Some(MenuAction::Quit) => Platform::get().exit(),
+                None => {}
+            },
+            TrayInput::Hotkey(id) => {
+                let action = self.0.borrow().hotkeys.as_ref().and_then(|h| h.action(id));
+                match action {
+                    Some(Hotkey::Cast) => self.cast_default(),
+                    Some(Hotkey::Stop) => Services::get().stop_all(),
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// Show, un-minimise and raise the main window (hidden in
+    /// `--background` or after a close).
+    pub fn show_main_window(&self) {
+        self.close_popup();
+        let Some(id) = self.0.borrow().main_window else {
+            return;
+        };
+        Platform::get().with_window(id, |window| {
+            window.set_visible(true);
+            window.set_minimized(false);
+            window.focus_window();
+        });
+    }
+
+    /// Open the main window on `page`.
+    pub fn open_page(&self, page: Page) {
+        Services::get()
+            .station
+            .write_channel(AppChannel::Navigation)
+            .page = page;
+        self.show_main_window();
+    }
+
+    /// Open the popup, or close it when it is open.
+    pub fn toggle_popup(&self, anchor: Option<Anchor>) {
+        let (open, recently_closed, scale) = {
+            let inner = self.0.borrow();
+            (
+                inner.popup.is_some() || inner.popup_pending,
+                inner
+                    .popup_closed
+                    .is_some_and(|t| t.elapsed() < REOPEN_GUARD),
+                inner.scale,
+            )
+        };
+        if open {
+            self.close_popup();
+            return;
+        }
+        if recently_closed {
+            return;
+        }
+        self.0.borrow_mut().popup_pending = true;
+        let tray = self.clone();
+        spawn(async move {
+            let platform = Platform::get();
+            let id = platform.launch_window(popup::window(anchor, scale)).await;
+            platform.focus_window(id);
+            let mut inner = tray.0.borrow_mut();
+            inner.popup_pending = false;
+            inner.popup = Some(id);
+        });
+    }
+
+    /// Close the popup if it is open.
+    pub fn close_popup(&self) {
+        let popup = {
+            let mut inner = self.0.borrow_mut();
+            let popup = inner.popup.take();
+            if popup.is_some() {
+                inner.popup_closed = Some(Instant::now());
+            }
+            popup
+        };
+        if let Some(id) = popup {
+            Platform::get().close_window(id);
+        }
+    }
+
+    /// Cast to a device: pick the source, then start.
+    pub fn cast(&self, device_id: Uuid) {
+        self.close_popup();
+        let services = Services::get();
+        let mut station = services.station;
+        crate::picker::open_picker(
+            Platform::get(),
+            services.manager.clone(),
+            device_id,
+            move |message| {
+                station.write_channel(AppChannel::Notices).notify(
+                    NoticeLevel::Error,
+                    message,
+                    Some(device_id),
+                );
+            },
+        );
+    }
+
+    /// Pick another source for a running stream, then restart it on
+    /// that source. Cancelling the picker leaves the stream as it is.
+    pub fn change_source(&self, device_id: Uuid) {
+        self.close_popup();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        crate::picker::pick_source(Platform::get(), tx);
+        let manager = Services::get().manager.clone();
+        spawn(async move {
+            let Ok(Some(picked)) = rx.await else {
+                return;
+            };
+            // Capture and encoder start-up block; keep them off the UI thread.
+            tokio::spawn(async move {
+                if let Err(e) = manager.read().await.stop_stream(device_id).await {
+                    tracing::warn!(%e, ?device_id, "change source: stop");
+                }
+                if let Err(e) = crate::picker::start_stream(manager, device_id, picked).await {
+                    tracing::warn!(%e, ?device_id, "change source: start");
+                }
+            });
+        });
+    }
+
+    /// The cast shortcut: the default device when it is around and idle,
+    /// otherwise the popup to choose one.
+    pub fn cast_default(&self) {
+        let station = Services::get().station;
+        let target = {
+            let state = station.peek();
+            state.library.default_device.as_ref().and_then(|key| {
+                state
+                    .devices
+                    .values()
+                    .find(|d| &AppState::key_of(d) == key)
+                    .filter(|d| {
+                        !state
+                            .streams
+                            .get(&d.id)
+                            .is_some_and(|s| s.status.is_active())
+                    })
+                    .map(|d| d.id)
+            })
+        };
+        match target {
+            Some(id) => self.cast(id),
+            None => self.toggle_popup(None),
+        }
+    }
+}
+
+/// The icon as it first appears: idle, with an empty menu until the
+/// state arrives.
+fn builder() -> TrayIconBuilder {
+    let builder = TrayIconBuilder::new()
+        .with_id("ferricast")
+        .with_tooltip("ferricast")
+        .with_title("ferricast")
+        .with_menu(Box::new(TrayModel::default().menu()))
+        // Left click opens the popup; the menu stays on the right button.
+        .with_menu_on_left_click(false);
+    match IconState::Idle.icon() {
+        // The idle mark is a template on macOS, tinted to the menu bar.
+        #[cfg(target_os = "macos")]
+        Some(icon) => builder.with_icon_templated(icon),
+        #[cfg(not(target_os = "macos"))]
+        Some(icon) => builder.with_icon(icon),
+        None => builder,
+    }
+}
+
+fn set_icon(icon: &TrayIcon, state: IconState) {
+    let Some(image) = state.icon() else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    let result = if state == IconState::Idle {
+        icon.set_icon_templated(Some(image))
+    } else {
+        icon.set_icon(Some(image))
+    };
+    #[cfg(not(target_os = "macos"))]
+    let result = icon.set_icon(Some(image));
+    if let Err(e) = result {
+        tracing::warn!(%e, "tray icon update");
+    }
+}
+
+/// Stop or restart discovery from the tray.
+pub(crate) fn toggle_discovery() {
+    let mut services = Services::get();
+    let paused = {
+        let mut state = services.station.write_channel(AppChannel::Network);
+        let paused = !state.network.discovery_paused;
+        state.network.discovery_paused = paused;
+        if !paused {
+            state.network.discovery_since = Some(Instant::now());
+        }
+        paused
+    };
+    let manager = services.manager.clone();
+    tokio::spawn(async move {
+        let manager = manager.read().await;
+        let result = if paused {
+            manager.stop_discovery().await
+        } else {
+            manager.start_discovery().await
+        };
+        if let Err(e) = result {
+            tracing::warn!(%e, paused, "toggle discovery");
+        }
+    });
+}
+
+/// Keep the tray in step with the state. Called once, by the main
+/// window's root, which exists (hidden or not) for the whole run.
+pub fn use_tray() {
+    let devices = use_radio::<AppState, AppChannel>(AppChannel::Devices);
+    let _streams = use_radio::<AppState, AppChannel>(AppChannel::Streaming);
+    let _library = use_radio::<AppState, AppChannel>(AppChannel::Library);
+    let _settings = use_radio::<AppState, AppChannel>(AppChannel::Settings);
+    let _network = use_radio::<AppState, AppChannel>(AppChannel::Network);
+    let _receiver = use_radio::<AppState, AppChannel>(AppChannel::Receiver);
+    let tray = use_hook(Tray::get);
+    {
+        let tray = tray.clone();
+        use_hook(move || {
+            let inbox = {
+                let mut inner = tray.0.borrow_mut();
+                inner.main_window = Some(Platform::window_id());
+                inner.hotkeys = Hotkeys::start(inner.events.clone());
+                inner.inbox.take()
+            };
+            if let Some(mut inbox) = inbox {
+                let tray = tray.clone();
+                spawn(async move {
+                    while let Some(input) = inbox.recv().await {
+                        tray.handle(input);
+                    }
+                });
+            }
+            spawn(watch_network());
+        });
+    }
+    let scale = *Platform::get().current_window().scale_factor.read();
+    let model = TrayModel::from_state(&devices.read());
+    tray.sync(model, scale);
+}
+
+/// Re-read the listening interfaces so the offline state and the icon
+/// follow cables and Wi-Fi.
+async fn watch_network() {
+    let mut station = Services::get().station;
+    loop {
+        tokio::time::sleep(NETWORK_POLL).await;
+        let interfaces = crate::system_sources::listening_interfaces();
+        if station.peek().network.interfaces != interfaces {
+            station
+                .write_channel(AppChannel::Network)
+                .network
+                .interfaces = interfaces;
+        }
+    }
+}

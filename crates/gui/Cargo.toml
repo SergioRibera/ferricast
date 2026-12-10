@@ -79,7 +79,7 @@ uuid.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 
-freya = { version = "0.6.0-alpha.2", features = ["icons", "router", "radio", "engine"] }
+freya = { version = "0.6.0-alpha.2", features = ["icons", "router", "radio", "engine", "tray"] }
 rustls = { version = "0.23", features = ["ring"] }
 anyhow = "1"
 bytes.workspace = true
@@ -117,6 +117,9 @@ serde_json = "1.0"
 # Local time zone for the Activity table's `Mon 09:12`. Already in the
 # lockfile; `clock` reads the zone through iana-time-zone.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# System-wide cast and stop shortcuts (X11, Windows, macOS; Wayland has
+# no global grab for clients).
+global-hotkey = "0.11"
 
 # The D-Bus service and its client subcommands: there is no session bus
 # off Linux.

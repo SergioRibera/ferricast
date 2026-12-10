@@ -239,6 +239,10 @@ impl ReceiverState {
 pub struct NetworkState {
     /// Interfaces discovery listens on (`wlan0`).
     pub interfaces: Vec<String>,
+    /// Discovery was stopped from the tray.
+    pub discovery_paused: bool,
+    /// When discovery last (re)started: the `5 s · still searching` clock.
+    pub discovery_since: Option<Instant>,
 }
 
 #[derive(Default)]
