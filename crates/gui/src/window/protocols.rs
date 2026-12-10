@@ -1,6 +1,10 @@
+//! The sidebar's Protocols page: the Settings · Protocols cards on their
+//! own page.
+
 use freya::prelude::*;
 
 use super::{PAGE_PADDING, page_header};
+use super::settings::protocols::ProtocolsTab;
 use crate::ui::use_palette;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -13,5 +17,6 @@ impl Component for ProtocolsPage {
             .expanded()
             .padding(PAGE_PADDING)
             .child(page_header(&p, "Protocols", None))
+            .child(ProtocolsTab)
     }
 }

@@ -37,6 +37,8 @@ mod theme;
 mod library;
 mod services;
 mod state;
+mod receiver;
+mod tray;
 mod window;
 mod system_sources;
 mod ui;
