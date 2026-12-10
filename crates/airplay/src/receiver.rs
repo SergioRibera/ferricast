@@ -118,6 +118,10 @@ pub struct AirPlayReceiverConfig {
     pub height: u32,
     pub max_fps: u32,
     pub credentials: CredentialStorage,
+    /// The network interface (name or IP address) the mDNS
+    /// announcements are pinned to; `None` announces on every one.
+    /// `FERRICAST_AIRPLAY_INTERFACE`, when set, wins.
+    pub interface: Option<String>,
 }
 
 impl Default for AirPlayReceiverConfig {
@@ -137,6 +141,7 @@ impl Default for AirPlayReceiverConfig {
             height: 1080,
             max_fps: 60,
             credentials: CredentialStorage::Default,
+            interface: None,
         }
     }
 }

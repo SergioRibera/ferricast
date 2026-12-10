@@ -14,7 +14,8 @@ const AIRPLAY_SERVICE: &str = "_airplay._tcp.local.";
 const RAOP_SERVICE: &str = "_raop._tcp.local.";
 
 /// Pins announcements to one interface (name or IP), like the Chromecast
-/// receiver's `FERRICAST_CAST_INTERFACE`.
+/// receiver's `FERRICAST_CAST_INTERFACE`; wins over
+/// [`super::AirPlayReceiverConfig::interface`].
 const INTERFACE_VAR: &str = "FERRICAST_AIRPLAY_INTERFACE";
 
 /// Publishes the receiver over mDNS.
@@ -59,10 +60,16 @@ impl Advertiser for AirPlayReceiverAdvertiser {
         };
         let daemon = ServiceDaemon::new().map_err(mdns)?;
         let _ = daemon.disable_interface(IfKind::IPv6);
-        if let Ok(value) = std::env::var(INTERFACE_VAR)
-            && !value.trim().is_empty()
-        {
-            let value = value.trim();
+        let variable = std::env::var(INTERFACE_VAR).ok();
+        let interface = [
+            variable.as_deref(),
+            self.settings.config.interface.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|value| !value.is_empty());
+        if let Some(value) = interface {
             let kind = value
                 .parse::<std::net::IpAddr>()
                 .map_or_else(|_| IfKind::Name(value.to_owned()), IfKind::Addr);
