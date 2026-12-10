@@ -230,40 +230,55 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     let (receiver_window_tx, receiver_window_rx) = mpsc::channel::<ReceiverWindowReq>(16);
     let receiver_window_tx_factory = receiver_window_tx.clone();
 
+    // SAFETY: nothing has been spawned yet that reads the environment:
+    // the tokio workers are idle and no codec, receiver or discovery
+    // task exists before the manager below is built.
+    unsafe { config::apply_environment(&persisted) };
+    let enabled = &persisted.protocols;
+
     let manager_builder = StreamManager::builder();
     #[cfg(feature = "chromecast")]
-    let manager_builder = manager_builder.with_chromecast();
+    let manager_builder = if enabled.chromecast {
+        manager_builder.with_chromecast().with_chromecast_receiver()
+    } else {
+        manager_builder
+    };
     #[cfg(feature = "airplay")]
-    let manager_builder = manager_builder.with_airplay();
-    let manager_builder = manager_builder.with_miracast();
-    #[cfg(feature = "chromecast")]
-    let manager_builder = manager_builder.with_chromecast_receiver();
-    let manager_builder = {
+    let manager_builder = if enabled.airplay {
+        manager_builder.with_airplay()
+    } else {
+        manager_builder
+    };
+    let manager_builder = if enabled.miracast {
+        let manager_builder = manager_builder.with_miracast();
         let miracast_sink = ferricast::miracast::MiracastReceiver::new(
             args.receiver_name.clone(),
             uuid::Uuid::new_v4().to_string(),
         );
         #[cfg(target_os = "linux")]
-        let miracast_sink = if args.miracast_release_wifi {
-            miracast_sink.with_station_link(ferricast::miracast::StationLink::Release)
-        } else {
-            miracast_sink
-        };
+        let miracast_sink =
+            if args.miracast_release_wifi || persisted.protocols.miracast_release_wifi {
+                miracast_sink.with_station_link(ferricast::miracast::StationLink::Release)
+            } else {
+                miracast_sink
+            };
         let miracast_sink = match args.port_range()? {
             Some((min, max)) => miracast_sink.with_media_ports(min, max),
             None => miracast_sink,
         };
         manager_builder.with_miracast_receiver(miracast_sink)
+    } else {
+        manager_builder
     };
     #[cfg(feature = "airplay")]
-    let manager_builder = if args.no_airplay_receiver {
+    let manager_builder = if args.no_airplay_receiver || !enabled.airplay {
         manager_builder
     } else {
         let receiver =
             ferricast::airplay::AirPlayReceiver::new(ferricast::airplay::AirPlayReceiverConfig {
                 name: args.receiver_name.clone(),
-                require_pin: args.airplay_pin,
-                video: !args.no_airplay_video,
+                require_pin: args.airplay_pin || persisted.receiver.airplay_pin,
+                video: !args.no_airplay_video && persisted.receiver.advertise_video,
                 ..Default::default()
             })
             .await;
@@ -421,8 +436,8 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
 
     // Start receivers (Chromecast advertise + accept). Idempotent;
     // running on its own task so a slow mDNS bind doesn't block the
-    // window from coming up.
-    {
+    // window from coming up. Settings · General can leave them off.
+    if persisted.general.start_receiver {
         let sm = manager.clone();
         tokio::spawn(async move {
             if let Err(e) = sm.write().await.start_receivers().await {

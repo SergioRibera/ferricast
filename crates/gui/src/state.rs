@@ -193,6 +193,18 @@ pub struct ReceiverState {
     pub live: HashMap<Uuid, String>,
     /// Senders waiting for Accept/Reject.
     pub incoming: Vec<IncomingRequest>,
+    /// Protocol of every receiver session a sender opened, until it ends.
+    pub protocols: HashMap<Uuid, &'static str>,
+}
+
+impl ReceiverState {
+    /// Whether a sender is playing on a receiver of `protocol`.
+    #[must_use]
+    pub fn is_live(&self, protocol: &str) -> bool {
+        self.live
+            .keys()
+            .any(|id| self.protocols.get(id).is_some_and(|p| *p == protocol))
+    }
 }
 
 /// Network status for the sidebar footer and the no-network state.
@@ -457,6 +469,7 @@ impl AppState {
                 protocol,
                 remote,
             } => {
+                self.receiver.protocols.insert(*receiver_id, protocol);
                 self.receiver.incoming.push(IncomingRequest {
                     receiver_id: *receiver_id,
                     sender: remote.name.clone().unwrap_or_else(|| remote.addr.to_string()),
@@ -480,6 +493,7 @@ impl AppState {
             ManagerEvent::ReceiverStopped { receiver_id } => {
                 self.receiver.incoming.retain(|r| r.receiver_id != *receiver_id);
                 self.receiver.live.remove(receiver_id);
+                self.receiver.protocols.remove(receiver_id);
                 false
             }
             ManagerEvent::ReceiverError {
@@ -488,6 +502,7 @@ impl AppState {
             } => {
                 self.receiver.incoming.retain(|r| r.receiver_id != *receiver_id);
                 self.receiver.live.remove(receiver_id);
+                self.receiver.protocols.remove(receiver_id);
                 self.notify(
                     NoticeLevel::Error,
                     format!("Incoming cast failed: {message}"),

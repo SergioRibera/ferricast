@@ -41,7 +41,17 @@ pub struct General {
     pub reduced_motion: bool,
     /// Advertise this host as a receiver when ferricast starts.
     pub start_receiver: bool,
+    /// Global shortcut that casts to the default device, `Ctrl+Shift+C`
+    /// form (`Ctrl` is Command on macOS).
+    pub hotkey_cast: String,
+    /// Global shortcut that stops every cast.
+    pub hotkey_stop: String,
 }
+
+/// Default of [`General::hotkey_cast`].
+pub const DEFAULT_HOTKEY_CAST: &str = "Ctrl+Shift+C";
+/// Default of [`General::hotkey_stop`].
+pub const DEFAULT_HOTKEY_STOP: &str = "Ctrl+Shift+X";
 
 impl Default for General {
     fn default() -> Self {
@@ -52,6 +62,8 @@ impl Default for General {
             keep_running: true,
             reduced_motion: false,
             start_receiver: false,
+            hotkey_cast: DEFAULT_HOTKEY_CAST.to_owned(),
+            hotkey_stop: DEFAULT_HOTKEY_STOP.to_owned(),
         }
     }
 }
@@ -88,22 +100,98 @@ impl Default for Receiver {
     }
 }
 
-/// Protocol knobs that are not pure advertise on/off toggles.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Protocol knobs that are not pure advertise on/off toggles. The
+/// per-protocol switches register (or leave out) the sender and the
+/// receiver of that protocol at start-up.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one independent switch per protocol card in Settings · Protocols"
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Protocols {
+    pub airplay: bool,
+    pub chromecast: bool,
+    pub miracast: bool,
+    /// Offer Cast Streaming (RTP mirror) to Chromecasts that support it;
+    /// off sends every session over HLS.
+    pub cast_streaming: bool,
     pub airplay_interface: Option<String>,
     pub miracast_release_wifi: bool,
     pub port_min: Option<u16>,
     pub port_max: Option<u16>,
 }
 
-/// Codec backend preferences.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+impl Default for Protocols {
+    fn default() -> Self {
+        Self {
+            airplay: true,
+            chromecast: true,
+            miracast: true,
+            cast_streaming: true,
+            airplay_interface: None,
+            miracast_release_wifi: false,
+            port_min: None,
+            port_max: None,
+        }
+    }
+}
+
+/// Codec backend preferences. Each order is a comma-separated list of
+/// backend names in the grammar of the job's `FERRICAST_*_BACKEND`
+/// variable; `None` keeps automatic selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Codecs {
+    /// H.264 encode.
     pub video_encode_order: Option<String>,
     pub h264_decode_backend: Option<String>,
+    pub h265_encode_order: Option<String>,
+    pub h265_decode_order: Option<String>,
     pub aac_decoder: Option<String>,
     pub opus_encode_order: Option<String>,
+    /// Remember the backend that opened for a configuration and try it
+    /// first next time.
+    pub selection_cache: bool,
+}
+
+impl Default for Codecs {
+    fn default() -> Self {
+        Self {
+            video_encode_order: None,
+            h264_decode_backend: None,
+            h265_encode_order: None,
+            h265_decode_order: None,
+            aac_decoder: None,
+            opus_encode_order: None,
+            selection_cache: true,
+        }
+    }
+}
+
+/// What a cast captures when nothing else says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SourceKind {
+    #[default]
+    Screen,
+    Window,
+}
+
+impl SourceKind {
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Screen => "screen",
+            Self::Window => "window",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Self {
+        if key == "window" {
+            Self::Window
+        } else {
+            Self::Screen
+        }
+    }
 }
 
 /// Capture surface defaults.
@@ -111,6 +199,7 @@ pub struct Codecs {
 pub struct Capture {
     pub default_monitor: Option<String>,
     pub include_audio: bool,
+    pub source_kind: SourceKind,
 }
 
 impl Default for Capture {
@@ -118,6 +207,7 @@ impl Default for Capture {
         Self {
             default_monitor: None,
             include_audio: true,
+            source_kind: SourceKind::Screen,
         }
     }
 }
@@ -235,6 +325,8 @@ impl SettingsStore {
             keep_running:    self.read_bool("general.keep_running",    defaults.keep_running).await,
             reduced_motion:  self.read_bool("general.reduced_motion",  defaults.reduced_motion).await,
             start_receiver:  self.read_bool("general.start_receiver",  defaults.start_receiver).await,
+            hotkey_cast: self.read_string("general.hotkey_cast").await.unwrap_or_else(|| defaults.hotkey_cast.clone()),
+            hotkey_stop: self.read_string("general.hotkey_stop").await.unwrap_or_else(|| defaults.hotkey_stop.clone()),
         }
     }
 
@@ -252,6 +344,10 @@ impl SettingsStore {
 
     async fn load_protocols(&self, defaults: &Protocols) -> Protocols {
         Protocols {
+            airplay:        self.read_bool("protocols.airplay",        defaults.airplay).await,
+            chromecast:     self.read_bool("protocols.chromecast",     defaults.chromecast).await,
+            miracast:       self.read_bool("protocols.miracast",       defaults.miracast).await,
+            cast_streaming: self.read_bool("protocols.cast_streaming", defaults.cast_streaming).await,
             airplay_interface: self.read_optional_string("protocols.airplay_interface").await
                 .or_else(|| defaults.airplay_interface.clone()),
             miracast_release_wifi: self.read_bool("protocols.miracast_release_wifi", defaults.miracast_release_wifi).await,
@@ -266,6 +362,9 @@ impl SettingsStore {
             h264_decode_backend: self.read_optional_string("codecs.h264_decode_backend").await.or_else(|| defaults.h264_decode_backend.clone()),
             aac_decoder:         self.read_optional_string("codecs.aac_decoder").await.or_else(|| defaults.aac_decoder.clone()),
             opus_encode_order:   self.read_optional_string("codecs.opus_encode_order").await.or_else(|| defaults.opus_encode_order.clone()),
+            h265_encode_order:   self.read_optional_string("codecs.h265_encode_order").await.or_else(|| defaults.h265_encode_order.clone()),
+            h265_decode_order:   self.read_optional_string("codecs.h265_decode_order").await.or_else(|| defaults.h265_decode_order.clone()),
+            selection_cache:     self.read_bool("codecs.selection_cache", defaults.selection_cache).await,
         }
     }
 
@@ -273,6 +372,8 @@ impl SettingsStore {
         Capture {
             default_monitor: self.read_optional_string("capture.default_monitor").await.or_else(|| defaults.default_monitor.clone()),
             include_audio:   self.read_bool("capture.include_audio", defaults.include_audio).await,
+            source_kind: self.read_string("capture.source_kind").await
+                .map_or(defaults.source_kind, |key| SourceKind::from_key(&key)),
         }
     }
 
@@ -298,6 +399,8 @@ impl SettingsStore {
         self.write_bool("general.keep_running", g.keep_running).await;
         self.write_bool("general.reduced_motion", g.reduced_motion).await;
         self.write_bool("general.start_receiver", g.start_receiver).await;
+        self.write_string("general.hotkey_cast", g.hotkey_cast.clone()).await;
+        self.write_string("general.hotkey_stop", g.hotkey_stop.clone()).await;
     }
 
     async fn save_receiver(&self, r: &Receiver) {
@@ -311,6 +414,10 @@ impl SettingsStore {
     }
 
     async fn save_protocols(&self, p: &Protocols) {
+        self.write_bool("protocols.airplay", p.airplay).await;
+        self.write_bool("protocols.chromecast", p.chromecast).await;
+        self.write_bool("protocols.miracast", p.miracast).await;
+        self.write_bool("protocols.cast_streaming", p.cast_streaming).await;
         self.write_optional_string("protocols.airplay_interface", p.airplay_interface.as_deref()).await;
         self.write_bool("protocols.miracast_release_wifi", p.miracast_release_wifi).await;
         self.write_optional_port("protocols.port_min", p.port_min).await;
@@ -322,11 +429,15 @@ impl SettingsStore {
         self.write_optional_string("codecs.h264_decode_backend", c.h264_decode_backend.as_deref()).await;
         self.write_optional_string("codecs.aac_decoder",         c.aac_decoder.as_deref()).await;
         self.write_optional_string("codecs.opus_encode_order",   c.opus_encode_order.as_deref()).await;
+        self.write_optional_string("codecs.h265_encode_order",   c.h265_encode_order.as_deref()).await;
+        self.write_optional_string("codecs.h265_decode_order",   c.h265_decode_order.as_deref()).await;
+        self.write_bool("codecs.selection_cache", c.selection_cache).await;
     }
 
     async fn save_capture(&self, c: &Capture) {
         self.write_optional_string("capture.default_monitor", c.default_monitor.as_deref()).await;
         self.write_bool("capture.include_audio", c.include_audio).await;
+        self.write_string("capture.source_kind", c.source_kind.key().to_owned()).await;
     }
 
     async fn save_gpu(&self, g: &Gpu) {
@@ -399,6 +510,83 @@ impl SettingsStore {
         if let Err(err) = self.client.set_i64(key.to_owned(), value).await {
             tracing::warn!("save setting {key}: {err}");
         }
+    }
+}
+
+// --- Start-up overrides -----------------------------------------------
+
+/// Codec jobs whose backend order Settings · Codecs persists, with the
+/// order stored for each.
+#[must_use]
+pub fn codec_orders(codecs: &Codecs) -> [(ferricast::CodecTarget, Option<&str>); 6] {
+    use ferricast::{AudioCodec, Codec, CodecTarget};
+    [
+        (CodecTarget::encode(Codec::H264), codecs.video_encode_order.as_deref()),
+        (CodecTarget::decode(Codec::H264), codecs.h264_decode_backend.as_deref()),
+        (CodecTarget::encode(Codec::H265), codecs.h265_encode_order.as_deref()),
+        (CodecTarget::decode(Codec::H265), codecs.h265_decode_order.as_deref()),
+        (CodecTarget::decode(AudioCodec::Aac), codecs.aac_decoder.as_deref()),
+        (CodecTarget::encode(AudioCodec::Opus), codecs.opus_encode_order.as_deref()),
+    ]
+}
+
+/// The variable the AirPlay receiver's advertiser reads to pin its mDNS
+/// announcements to one interface.
+pub const AIRPLAY_INTERFACE_VAR: &str = "FERRICAST_AIRPLAY_INTERFACE";
+
+/// The process environment variables the persisted settings stand for,
+/// skipping every variable the user already set: the environment wins
+/// over the store, like the CLI flags do.
+#[must_use]
+pub fn environment(settings: &Settings) -> Vec<(String, String)> {
+    let set = |name: &str| std::env::var_os(name).is_some();
+    let mut vars = Vec::new();
+    for (target, order) in codec_orders(&settings.codecs) {
+        let Some(order) = order.map(str::trim).filter(|o| !o.is_empty()) else {
+            continue;
+        };
+        let canonical = target.env_var();
+        if set(&canonical) || target.legacy_env_vars().iter().any(|name| set(name)) {
+            continue;
+        }
+        vars.push((canonical, order.to_owned()));
+    }
+    if let Some(interface) = settings
+        .protocols
+        .airplay_interface
+        .as_deref()
+        .filter(|i| !i.is_empty())
+        && !set(AIRPLAY_INTERFACE_VAR)
+    {
+        vars.push((AIRPLAY_INTERFACE_VAR.to_owned(), interface.to_owned()));
+    }
+    #[cfg(feature = "chromecast")]
+    if !settings.protocols.cast_streaming && !set(ferricast::protocols::CAST_STREAMING_VAR) {
+        vars.push((
+            ferricast::protocols::CAST_STREAMING_VAR.to_owned(),
+            "off".to_owned(),
+        ));
+    }
+    vars
+}
+
+/// Apply the settings the codec and protocol crates read from the
+/// environment, and the codec selection-cache switch.
+///
+/// # Safety
+/// Writes the process environment: no other thread may read or write it
+/// while this runs. Call it during start-up, before any task that opens
+/// a codec or a receiver is spawned.
+pub unsafe fn apply_environment(settings: &Settings) {
+    for (name, value) in environment(settings) {
+        tracing::debug!(%name, %value, "applying persisted setting");
+        // SAFETY: the caller guarantees no concurrent environment access.
+        unsafe { std::env::set_var(name, value) };
+    }
+    if !settings.codecs.selection_cache
+        && std::env::var_os(ferricast::codec::cache::CACHE_ENV_VAR).is_none()
+    {
+        ferricast::codec::cache::install(Arc::new(ferricast::codec::NoCache));
     }
 }
 
