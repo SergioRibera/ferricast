@@ -54,3 +54,18 @@ pub async fn monitors() -> Vec<(String, String)> {
     }
     out
 }
+
+/// Interfaces discovery listens on: every non-loopback interface with an
+/// IPv4 address, in name order (`wlan0`, `eth0`).
+#[must_use]
+pub fn listening_interfaces() -> Vec<String> {
+    let Ok(ifs) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+    let names: std::collections::BTreeSet<String> = ifs
+        .into_iter()
+        .filter(|i| !i.is_loopback() && i.addr.ip().is_ipv4())
+        .map(|i| i.name)
+        .collect();
+    names.into_iter().collect()
+}

@@ -22,7 +22,7 @@ use uuid::Uuid;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Value};
 
-use crate::app::SharedManager;
+use crate::services::SharedManager;
 use crate::picker::{PickedSource, window_identifier};
 
 /// Build a [`DeviceDto`] from a core [`Device`]. The `protocol_icon`

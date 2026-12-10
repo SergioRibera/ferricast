@@ -1,0 +1,621 @@
+//! The state every window reads, split into radio channels so a manager
+//! event only re-renders what it touches.
+
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+use ferricast::prelude::*;
+use ferricast::{ManagerEvent, PairingChallenge, PairingResponse};
+use freya::radio::RadioChannel;
+use uuid::Uuid;
+
+use crate::config::Settings;
+use crate::library::{DeviceKey, Library, Quality, SessionRecord, now_secs};
+use crate::pairing::{self, PairingResponder};
+use crate::theme::ThemeMode;
+
+/// Work for the window listener, which owns `Platform`.
+pub enum UiCommand {
+    /// Ask the user for a PIN or password.
+    PairingPrompt {
+        device_name: String,
+        secret: pairing::Secret,
+        respond: PairingResponder,
+    },
+    /// A remote sender connected on a receiver.
+    ReceiverSession { receiver_id: Uuid, remote_id: Uuid },
+    /// That receiver's session ended: close its window.
+    ReceiverEnded { receiver_id: Uuid },
+    /// Show (`Some`) or withdraw (`None`) the pairing PIN a sender asked
+    /// for on that receiver session.
+    ReceiverPin {
+        receiver_id: Uuid,
+        pin: Option<String>,
+    },
+}
+
+/// Top-level page of the main window, one per sidebar entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Page {
+    #[default]
+    Devices,
+    Protocols,
+    Activity,
+    Settings,
+}
+
+impl Page {
+    pub const ALL: [Self; 4] = [Self::Devices, Self::Protocols, Self::Activity, Self::Settings];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Devices => "Devices",
+            Self::Protocols => "Protocols",
+            Self::Activity => "Activity",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+/// Tabs of the Devices page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DevicesTab {
+    #[default]
+    Nearby,
+    Paired,
+    Manual,
+}
+
+/// Tabs of the Settings page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Protocols,
+    Codecs,
+    Capture,
+    Gpu,
+    Receiver,
+    Permissions,
+    About,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 8] = [
+        Self::General,
+        Self::Protocols,
+        Self::Codecs,
+        Self::Capture,
+        Self::Gpu,
+        Self::Receiver,
+        Self::Permissions,
+        Self::About,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Protocols => "Protocols",
+            Self::Codecs => "Codecs",
+            Self::Capture => "Capture",
+            Self::Gpu => "GPU",
+            Self::Receiver => "Receiver",
+            Self::Permissions => "Permissions",
+            Self::About => "About",
+        }
+    }
+}
+
+/// Where a device's stream is. Devices without an entry are idle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamStatus {
+    Starting,
+    Streaming,
+    Reconnecting { attempt: u32 },
+    Failed(String),
+}
+
+impl StreamStatus {
+    /// A stream exists in the manager (the row offers Stop/Cancel).
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        matches!(
+            self,
+            Self::Starting | Self::Streaming | Self::Reconnecting { .. }
+        )
+    }
+}
+
+/// A device's stream and what the Activity log needs from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamInfo {
+    pub status: StreamStatus,
+    /// When frames started flowing; drives the `Casting · 02:14` clock.
+    pub since: Option<Instant>,
+    /// Unix seconds the cast started, for the log.
+    pub started_at: u64,
+    /// A warning was raised on the way (codec fallback, lost audio).
+    pub degraded: bool,
+    /// The latest warning text, for the fallback toast.
+    pub warning: Option<String>,
+}
+
+impl StreamInfo {
+    fn starting() -> Self {
+        Self {
+            status: StreamStatus::Starting,
+            since: None,
+            started_at: now_secs(),
+            degraded: false,
+            warning: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+/// A toast. `device` links it to a device row (codec fallback, failure).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub id: u64,
+    pub level: NoticeLevel,
+    pub text: String,
+    pub device: Option<Uuid>,
+    /// How many times in a row the same notice was raised.
+    pub repeats: u32,
+}
+
+/// Notices kept on screen; older ones are dropped.
+const MAX_NOTICES: usize = 3;
+
+/// A sender waiting for the receiver's Accept/Reject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingRequest {
+    pub receiver_id: Uuid,
+    pub sender: String,
+    pub protocol: &'static str,
+    pub addr: String,
+}
+
+/// What the receiver side shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReceiverState {
+    /// The 4-digit code on the idle screen.
+    pub code: String,
+    /// Sessions currently playing, by receiver id, with the sender name.
+    pub live: HashMap<Uuid, String>,
+    /// Senders waiting for Accept/Reject.
+    pub incoming: Vec<IncomingRequest>,
+}
+
+/// Network status for the sidebar footer and the no-network state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NetworkState {
+    /// Interfaces discovery listens on (`wlan0`).
+    pub interfaces: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct AppState {
+    pub theme: ThemeMode,
+    pub reduced_motion: bool,
+    pub page: Page,
+    pub devices_tab: DevicesTab,
+    pub settings_tab: SettingsTab,
+    pub devices: HashMap<Uuid, Device>,
+    /// Devices discovery lost while they still had a stream; their row
+    /// stays (so the stream can be stopped) until it ends.
+    pub lost: HashSet<Uuid>,
+    pub streams: HashMap<Uuid, StreamInfo>,
+    pub notices: Vec<Notice>,
+    pub library: Library,
+    pub settings: Option<Settings>,
+    pub receiver: ReceiverState,
+    pub network: NetworkState,
+    pub(crate) next_notice: u64,
+}
+
+#[derive(PartialEq, Eq, Clone, Debug, Copy, Hash)]
+pub enum AppChannel {
+    Theme,
+    Navigation,
+    Devices,
+    Streaming,
+    Notices,
+    Library,
+    Settings,
+    Receiver,
+    Network,
+}
+
+impl RadioChannel<AppState> for AppChannel {}
+
+impl AppState {
+    pub fn notify(&mut self, level: NoticeLevel, text: impl Into<String>, device: Option<Uuid>) {
+        let text = text.into();
+        // A failure that keeps happening is counted on one notice
+        // instead of pushing the others off screen.
+        if let Some(last) = self.notices.last_mut()
+            && last.level == level
+            && last.text == text
+        {
+            last.repeats = last.repeats.saturating_add(1);
+            return;
+        }
+        self.next_notice += 1;
+        self.notices.push(Notice {
+            id: self.next_notice,
+            level,
+            text,
+            device,
+            repeats: 1,
+        });
+        let excess = self.notices.len().saturating_sub(MAX_NOTICES);
+        self.notices.drain(..excess);
+    }
+
+    pub fn dismiss(&mut self, id: u64) {
+        self.notices.retain(|n| n.id != id);
+    }
+
+    /// Key the library knows `device` by.
+    #[must_use]
+    pub fn key_of(device: &Device) -> DeviceKey {
+        DeviceKey::of(device.protocol, &device.name)
+    }
+
+    /// Name shown for a device: its alias when renamed.
+    #[must_use]
+    pub fn display_name(&self, device: &Device) -> String {
+        self.library
+            .known(&Self::key_of(device))
+            .and_then(|k| k.alias.clone())
+            .unwrap_or_else(|| device.name.clone())
+    }
+
+    fn device_name(&self, id: Uuid) -> String {
+        self.devices
+            .get(&id)
+            .map_or_else(|| id.to_string(), |d| self.display_name(d))
+    }
+
+    /// Channels folding `event` in would change. Events that change
+    /// nothing must not re-render: a casting LAN produces one a second.
+    #[must_use]
+    pub fn channels_for(&self, event: &ManagerEvent) -> Vec<AppChannel> {
+        match event {
+            ManagerEvent::DeviceFound(device) => {
+                if self.lost.contains(&device.id) || self.devices.get(&device.id) != Some(device) {
+                    vec![AppChannel::Devices]
+                } else {
+                    vec![]
+                }
+            }
+            ManagerEvent::DeviceLost(id) => {
+                if self.devices.contains_key(id) {
+                    vec![AppChannel::Devices]
+                } else {
+                    vec![]
+                }
+            }
+            ManagerEvent::StreamStarting { .. }
+            | ManagerEvent::StreamStarted { .. }
+            | ManagerEvent::StreamReconnecting { .. } => vec![AppChannel::Streaming],
+            ManagerEvent::StreamError { .. }
+            | ManagerEvent::StreamWarning { .. }
+            | ManagerEvent::StreamStopped { .. } => vec![
+                AppChannel::Streaming,
+                AppChannel::Notices,
+                AppChannel::Library,
+                AppChannel::Devices,
+            ],
+            ManagerEvent::DiscoveryError { .. } => vec![AppChannel::Notices],
+            ManagerEvent::ReceiverIncoming { .. }
+            | ManagerEvent::ReceiverStarted { .. }
+            | ManagerEvent::ReceiverStopped { .. } => vec![AppChannel::Receiver],
+            ManagerEvent::ReceiverError { .. } => vec![AppChannel::Receiver, AppChannel::Notices],
+            ManagerEvent::PairingRequired { .. }
+            | ManagerEvent::ReceiverPin { .. }
+            | ManagerEvent::ReceiverStateChanged { .. } => vec![],
+        }
+    }
+
+    /// Fold a manager event into the state. Returns whether the library
+    /// changed and should be saved.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per manager event; splitting would scatter the event table"
+    )]
+    pub fn apply(&mut self, event: &ManagerEvent) -> bool {
+        match event {
+            ManagerEvent::DeviceFound(device) => {
+                self.lost.remove(&device.id);
+                self.devices.insert(device.id, device.clone());
+                let key = Self::key_of(device);
+                if let Some(known) = self.library.known.iter_mut().find(|k| k.key == key) {
+                    known.last_seen = now_secs();
+                }
+                false
+            }
+            ManagerEvent::DeviceLost(id) => {
+                if self.streams.get(id).is_some_and(|s| s.status.is_active()) {
+                    self.lost.insert(*id);
+                } else {
+                    self.devices.remove(id);
+                    self.streams.remove(id);
+                }
+                false
+            }
+            ManagerEvent::StreamStarting { device_id } => {
+                self.streams.insert(*device_id, StreamInfo::starting());
+                false
+            }
+            ManagerEvent::StreamStarted { device_id, .. } => {
+                let info = self
+                    .streams
+                    .entry(*device_id)
+                    .or_insert_with(StreamInfo::starting);
+                info.status = StreamStatus::Streaming;
+                info.since.get_or_insert_with(Instant::now);
+                if let Some(device) = self.devices.get(device_id).cloned() {
+                    let known = self.library.known_mut(
+                        &Self::key_of(&device),
+                        &device.name,
+                        device.protocol,
+                    );
+                    known.paired = true;
+                    known.last_seen = now_secs();
+                    return true;
+                }
+                false
+            }
+            ManagerEvent::StreamReconnecting {
+                device_id,
+                attempt,
+                reason,
+            } => {
+                if let Some(info) = self.streams.get_mut(device_id) {
+                    info.status = StreamStatus::Reconnecting { attempt: *attempt };
+                }
+                if *attempt == 1 {
+                    let name = self.device_name(*device_id);
+                    self.notify(
+                        NoticeLevel::Warning,
+                        format!("Lost {name}, reconnecting: {reason}"),
+                        Some(*device_id),
+                    );
+                }
+                false
+            }
+            ManagerEvent::StreamError { device_id, message } => {
+                let saved = self.close_session(*device_id, Quality::Failed);
+                self.streams.insert(
+                    *device_id,
+                    StreamInfo {
+                        status: StreamStatus::Failed(message.clone()),
+                        ..StreamInfo::starting()
+                    },
+                );
+                let name = self.device_name(*device_id);
+                self.notify(NoticeLevel::Error, format!("{name}: {message}"), Some(*device_id));
+                saved
+            }
+            ManagerEvent::StreamWarning { device_id, message } => {
+                if let Some(info) = self.streams.get_mut(device_id) {
+                    info.degraded = true;
+                    info.warning = Some(message.clone());
+                }
+                self.notify(NoticeLevel::Warning, message.clone(), Some(*device_id));
+                false
+            }
+            ManagerEvent::StreamStopped { device_id, reason } => {
+                let quality = if self.streams.get(device_id).is_some_and(|s| s.degraded) {
+                    Quality::Fallback
+                } else {
+                    Quality::Ok
+                };
+                let saved = self.close_session(*device_id, quality);
+                // A failure stays on the row until the next attempt.
+                if self
+                    .streams
+                    .get(device_id)
+                    .is_some_and(|s| s.status.is_active())
+                {
+                    self.streams.remove(device_id);
+                }
+                if let Some(reason) = reason {
+                    let name = self.device_name(*device_id);
+                    self.notify(
+                        NoticeLevel::Info,
+                        format!("{name} stopped: {reason}"),
+                        Some(*device_id),
+                    );
+                }
+                if self.lost.remove(device_id) {
+                    self.devices.remove(device_id);
+                    self.streams.remove(device_id);
+                }
+                saved
+            }
+            ManagerEvent::DiscoveryError { protocol, message } => {
+                self.notify(
+                    NoticeLevel::Warning,
+                    format!("{protocol} discovery: {message}"),
+                    None,
+                );
+                false
+            }
+            ManagerEvent::ReceiverIncoming {
+                receiver_id,
+                protocol,
+                remote,
+            } => {
+                self.receiver.incoming.push(IncomingRequest {
+                    receiver_id: *receiver_id,
+                    sender: remote.name.clone().unwrap_or_else(|| remote.addr.to_string()),
+                    protocol,
+                    addr: remote.addr.to_string(),
+                });
+                false
+            }
+            ManagerEvent::ReceiverStarted {
+                receiver_id,
+                remote,
+                ..
+            } => {
+                self.receiver.incoming.retain(|r| r.receiver_id != *receiver_id);
+                self.receiver.live.insert(
+                    *receiver_id,
+                    remote.name.clone().unwrap_or_else(|| remote.addr.to_string()),
+                );
+                false
+            }
+            ManagerEvent::ReceiverStopped { receiver_id } => {
+                self.receiver.incoming.retain(|r| r.receiver_id != *receiver_id);
+                self.receiver.live.remove(receiver_id);
+                false
+            }
+            ManagerEvent::ReceiverError {
+                receiver_id,
+                message,
+            } => {
+                self.receiver.incoming.retain(|r| r.receiver_id != *receiver_id);
+                self.receiver.live.remove(receiver_id);
+                self.notify(
+                    NoticeLevel::Error,
+                    format!("Incoming cast failed: {message}"),
+                    None,
+                );
+                false
+            }
+            ManagerEvent::PairingRequired { .. }
+            | ManagerEvent::ReceiverPin { .. }
+            | ManagerEvent::ReceiverStateChanged { .. } => false,
+        }
+    }
+
+    /// Log the session of `device_id` if one ran. Returns whether one
+    /// was recorded.
+    fn close_session(&mut self, device_id: Uuid, quality: Quality) -> bool {
+        let Some(info) = self.streams.get(&device_id) else {
+            return false;
+        };
+        let Some(since) = info.since else {
+            return false;
+        };
+        let Some(device) = self.devices.get(&device_id) else {
+            return false;
+        };
+        let record = SessionRecord {
+            started: info.started_at,
+            device: self.display_name(device),
+            protocol: protocol_label(device.protocol).to_owned(),
+            codec: session_codec(device),
+            duration_secs: since.elapsed().as_secs(),
+            quality,
+        };
+        self.library.record(record);
+        true
+    }
+
+    /// Route a pairing challenge: a PIN or password goes to the dialog,
+    /// the rest is answered here.
+    pub fn pairing_prompt(
+        &self,
+        device_id: Uuid,
+        challenge: &PairingChallenge,
+        respond: &PairingResponder,
+    ) -> Option<UiCommand> {
+        match challenge {
+            PairingChallenge::Pin { digits } => Some(UiCommand::PairingPrompt {
+                device_name: self.device_name(device_id),
+                secret: pairing::Secret::Pin { digits: *digits },
+                respond: respond.clone(),
+            }),
+            PairingChallenge::None => {
+                pairing::answer(respond, PairingResponse::Confirmed);
+                None
+            }
+            PairingChallenge::Credential { rejected } => Some(UiCommand::PairingPrompt {
+                device_name: self.device_name(device_id),
+                secret: pairing::Secret::Password {
+                    rejected: *rejected,
+                },
+                respond: respond.clone(),
+            }),
+        }
+    }
+}
+
+/// Human protocol name for a discovery protocol id.
+#[must_use]
+pub fn protocol_label(protocol: &str) -> &'static str {
+    match protocol {
+        "chromecast" => "Chromecast",
+        "airplay" => "AirPlay 2",
+        "miracast" => "Miracast",
+        "ferricast" => "ferricast",
+        _ => "Cast",
+    }
+}
+
+/// Two-letter tile code for a protocol (`CC`, `AP`, `MC`, `FR`).
+#[must_use]
+pub fn protocol_code(protocol: &str) -> &'static str {
+    match protocol {
+        "chromecast" => "CC",
+        "airplay" => "AP",
+        "miracast" => "MC",
+        "ferricast" => "FR",
+        _ => "··",
+    }
+}
+
+/// Codec pair a session to `device` runs with, as the log shows it.
+fn session_codec(device: &Device) -> String {
+    match device.protocol {
+        "ferricast" => "H.264 · Opus",
+        "miracast" => "H.264 · LPCM",
+        _ => "H.264 · AAC",
+    }
+    .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_notices_collapse_into_one() {
+        let mut state = AppState::default();
+        state.notify(NoticeLevel::Error, "boom", None);
+        state.notify(NoticeLevel::Error, "boom", None);
+        assert_eq!(state.notices.len(), 1);
+        assert_eq!(state.notices[0].repeats, 2);
+    }
+
+    #[test]
+    fn notices_keep_only_the_newest() {
+        let mut state = AppState::default();
+        for i in 0..5 {
+            state.notify(NoticeLevel::Info, format!("n{i}"), None);
+        }
+        assert_eq!(state.notices.len(), MAX_NOTICES);
+        assert_eq!(state.notices[0].text, "n2");
+    }
+
+    #[test]
+    fn protocol_codes_match_the_avatar_tiles() {
+        assert_eq!(protocol_code("chromecast"), "CC");
+        assert_eq!(protocol_code("airplay"), "AP");
+        assert_eq!(protocol_code("miracast"), "MC");
+        assert_eq!(protocol_code("ferricast"), "FR");
+    }
+}

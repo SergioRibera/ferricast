@@ -1,23 +1,16 @@
-//! Resolves a `ThemeMode` + the OS light/dark preference into a flat
-//! colour palette the window reads.
+//! Design tokens: colour palettes per theme, type scale, radii, spacing
+//! and motion.
 //!
-//! Values mirror `design/tokens.json`. Change one here, change the other
-//! there — keeping them in sync is a build-time concern; a runtime
-//! generator would hide drift.
+//! Values mirror `design/tokens.json` and the Penpot "Ferricast" file
+//! (`design/spec/01-foundations-components.md`). Change one here, change
+//! the other there.
 
-// `palette` is consumed by the Settings surface that lands in a later
-// change in this series; keep the module compiling until the window
-// wires it in.
-#![allow(
-    dead_code,
-    reason = "surface is wired into Settings · General by the Freya window pass; keeping the module compilable in the meantime"
-)]
+use freya::prelude::Color;
 
-/// The theme the window is set to. `System` resolves to [`ResolvedTheme::Light`]
-/// or [`ResolvedTheme::Dark`] at render time against the OS preference.
+/// The theme the user picked. `System` resolves to [`ResolvedTheme::Light`]
+/// or [`ResolvedTheme::Dark`] against the OS preference.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemeMode {
-    /// Follow the OS light / dark preference.
     #[default]
     System,
     Light,
@@ -26,10 +19,38 @@ pub enum ThemeMode {
     HcDark,
 }
 
-/// 8-bit RGB. Freya accepts `(u8, u8, u8)` straight into its builders,
-/// so no conversion is needed at call sites.
+impl ThemeMode {
+    pub const ALL: [Self; 5] = [
+        Self::System,
+        Self::Light,
+        Self::Dark,
+        Self::HcLight,
+        Self::HcDark,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::System => "Follow system",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+            Self::HcLight => "High contrast light",
+            Self::HcDark => "High contrast dark",
+        }
+    }
+}
+
+/// 8-bit RGB. Converts into Freya's [`Color`] at the call site.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
+
+impl Rgb {
+    /// The same colour with an alpha channel, for scrims and dims.
+    #[must_use]
+    pub const fn alpha(self, a: u8) -> Color {
+        Color::from_argb(a, self.0, self.1, self.2)
+    }
+}
 
 impl From<Rgb> for (u8, u8, u8) {
     fn from(c: Rgb) -> Self {
@@ -37,15 +58,14 @@ impl From<Rgb> for (u8, u8, u8) {
     }
 }
 
-macro_rules! rgb {
-    ($r:expr, $g:expr, $b:expr) => {
-        Rgb($r, $g, $b)
-    };
+impl From<Rgb> for Color {
+    fn from(c: Rgb) -> Self {
+        Self::from_rgb(c.0, c.1, c.2)
+    }
 }
 
-/// Semantic colour tokens the window renders with. Component code reads
-/// `fg_default`, `bg_canvas`, etc. — never a hex value directly.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Semantic colour tokens. Component code reads these, never a hex value.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub bg_canvas: Rgb,
     pub bg_surface: Rgb,
@@ -57,6 +77,8 @@ pub struct Palette {
     pub accent: Rgb,
     pub accent_hover: Rgb,
     pub accent_pressed: Rgb,
+    /// The lighter ember used for links and actions on the inverted toast.
+    pub accent_soft: Rgb,
     pub border: Rgb,
     pub border_strong: Rgb,
     pub focus_ring: Rgb,
@@ -64,10 +86,16 @@ pub struct Palette {
     pub signal_warn: Rgb,
     pub signal_error: Rgb,
     pub signal_cast: Rgb,
+    /// Inverted surface for toasts and the Linux shell menu.
+    pub inverse_bg: Rgb,
+    pub inverse_fg: Rgb,
+    /// Thumbnail placeholder behind captured frames.
+    pub thumb: Rgb,
+    /// Width of card strokes: 1 px, 2 px on the high-contrast themes.
+    pub card_stroke: f32,
 }
 
-/// The resolved mode a `Palette` was built for. `System` is never the
-/// answer: it resolves to `Light` or `Dark` at lookup time.
+/// A theme with `System` already resolved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResolvedTheme {
     Light,
@@ -77,127 +105,150 @@ pub enum ResolvedTheme {
 }
 
 impl ResolvedTheme {
-    /// Dark, high-contrast dark and AMOLED all read as dark surfaces for
-    /// the purposes of OS chrome and media.
     #[must_use]
     pub const fn is_dark(self) -> bool {
         matches!(self, Self::Dark | Self::HcDark)
     }
+
+    #[must_use]
+    pub const fn palette(self) -> Palette {
+        match self {
+            Self::Light => LIGHT,
+            Self::Dark => DARK,
+            Self::HcLight => HC_LIGHT,
+            Self::HcDark => HC_DARK,
+        }
+    }
 }
 
-/// Resolve the configured `mode` against an observed OS preference. The
-/// OS flag only matters when the user picked `System`.
+/// Resolve `mode` against the OS preference, which only matters for
+/// `System`.
 #[must_use]
 pub const fn resolve(mode: ThemeMode, os_prefers_dark: bool) -> ResolvedTheme {
     match mode {
-        ThemeMode::System => {
-            if os_prefers_dark {
-                ResolvedTheme::Dark
-            } else {
-                ResolvedTheme::Light
-            }
-        }
-        ThemeMode::Light => ResolvedTheme::Light,
+        ThemeMode::System if os_prefers_dark => ResolvedTheme::Dark,
+        ThemeMode::System | ThemeMode::Light => ResolvedTheme::Light,
         ThemeMode::Dark => ResolvedTheme::Dark,
         ThemeMode::HcLight => ResolvedTheme::HcLight,
         ThemeMode::HcDark => ResolvedTheme::HcDark,
     }
 }
 
-/// Palette for a resolved theme.
-#[must_use]
-pub const fn palette(theme: ResolvedTheme) -> Palette {
-    match theme {
-        ResolvedTheme::Light => LIGHT,
-        ResolvedTheme::Dark => DARK,
-        ResolvedTheme::HcLight => HC_LIGHT,
-        ResolvedTheme::HcDark => HC_DARK,
+/// Receiver fullscreen look. `Amoled` is the true-black override for
+/// OLED panels (`receiver.amoled` token set).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReceiverPalette {
+    pub canvas: Rgb,
+    pub wordmark: Rgb,
+    pub host: Rgb,
+    pub accent: Rgb,
+    pub caption: Rgb,
+    pub hint: Rgb,
+}
+
+impl ReceiverPalette {
+    #[must_use]
+    pub const fn for_theme(theme: ResolvedTheme, amoled: bool) -> Self {
+        if amoled {
+            return Self {
+                canvas: BLACK,
+                wordmark: WHITE,
+                host: STEEL_400,
+                accent: EMBER_300,
+                caption: STEEL_400,
+                hint: STEEL_400,
+            };
+        }
+        let p = theme.palette();
+        Self {
+            canvas: p.bg_canvas,
+            wordmark: p.fg_default,
+            host: p.fg_muted,
+            accent: p.accent,
+            caption: p.fg_muted,
+            hint: p.fg_muted,
+        }
     }
 }
 
-// ── Global resolved theme ─────────────────────────────────────────
-//
-// The main process resolves the user's chosen mode once at boot and
-// writes it here; standalone top-levels (picker, Settings) read it
-// without needing to re-open the data-store. Later changes from
-// Settings call [`set_current`] again so new top-levels spawned after
-// pick up the new palette.
+// ------------------------------------------------------------------ type
 
-use std::sync::atomic::{AtomicU8, Ordering};
+/// Font family names registered with `LaunchConfig::with_font`.
+pub const SANS: &str = "Inter";
+pub const MONO: &str = "JetBrains Mono";
 
-static CURRENT: AtomicU8 = AtomicU8::new(THEME_SENTINEL_UNSET);
+pub const SANS_BYTES: &[u8] =
+    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/fonts/Inter.ttf"));
+pub const MONO_BYTES: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/fonts/JetBrainsMono-Regular.ttf"
+));
 
-const THEME_SENTINEL_UNSET: u8 = 255;
-const THEME_LIGHT_CODE: u8 = 0;
-const THEME_DARK_CODE: u8 = 1;
-const THEME_HC_LIGHT_CODE: u8 = 2;
-const THEME_HC_DARK_CODE: u8 = 3;
-
-const fn encode(theme: ResolvedTheme) -> u8 {
-    match theme {
-        ResolvedTheme::Light => THEME_LIGHT_CODE,
-        ResolvedTheme::Dark => THEME_DARK_CODE,
-        ResolvedTheme::HcLight => THEME_HC_LIGHT_CODE,
-        ResolvedTheme::HcDark => THEME_HC_DARK_CODE,
-    }
+/// Type scale in px. The file sets every text at weight 400 and a 1.2
+/// line height.
+pub mod size {
+    pub const MICRO: f32 = 10.;
+    pub const CAPTION: f32 = 11.;
+    pub const LABEL: f32 = 12.;
+    pub const BODY: f32 = 13.;
+    pub const BODY_LG: f32 = 15.;
+    pub const H2: f32 = 18.;
+    pub const H1: f32 = 24.;
+    pub const CODE: f32 = 28.;
+    pub const DISPLAY: f32 = 40.;
 }
 
-const fn decode(code: u8) -> Option<ResolvedTheme> {
-    match code {
-        THEME_LIGHT_CODE => Some(ResolvedTheme::Light),
-        THEME_DARK_CODE => Some(ResolvedTheme::Dark),
-        THEME_HC_LIGHT_CODE => Some(ResolvedTheme::HcLight),
-        THEME_HC_DARK_CODE => Some(ResolvedTheme::HcDark),
-        _ => None,
-    }
+pub mod radius {
+    pub const XS: f32 = 4.;
+    pub const THUMB: f32 = 6.;
+    pub const SM: f32 = 8.;
+    pub const ROW: f32 = 10.;
+    pub const MD: f32 = 12.;
+    pub const LG: f32 = 16.;
+    pub const PILL: f32 = 999.;
 }
 
-/// Record the theme the main window was launched with. Subsequent
-/// `current()` calls return the matching palette instead of the
-/// fallback [`DARK`]. Called from `main` and from the Settings `General`
-/// tab when the user switches modes.
-pub fn set_current(theme: ResolvedTheme) {
-    CURRENT.store(encode(theme), Ordering::Relaxed);
+pub mod motion {
+    /// Row hover, button press.
+    pub const STATE_MS: u64 = 120;
+    /// Popups and overlays appearing.
+    pub const ENTER_MS: u64 = 180;
+    /// Overlays leaving.
+    pub const EXIT_MS: u64 = 140;
+    /// The live badge breathing loop, the one decorative motion.
+    pub const BREATHING_MS: u64 = 1600;
 }
 
-/// The palette standalone windows (picker, Settings) render with.
-/// Falls back to [`DARK`] before `main` has set one.
-#[must_use]
-pub fn current_palette() -> Palette {
-    decode(CURRENT.load(Ordering::Relaxed)).map_or(DARK, palette)
-}
+// ------------------------------------------------------------ primitives
+const IRON_50: Rgb = Rgb(0xF6, 0xF1, 0xEC);
+const IRON_100: Rgb = Rgb(0xE8, 0xDE, 0xD2);
+const IRON_300: Rgb = Rgb(0xB0, 0xA0, 0x90);
+const IRON_500: Rgb = Rgb(0x6C, 0x5D, 0x4E);
+const IRON_700: Rgb = Rgb(0x3A, 0x31, 0x28);
+const IRON_900: Rgb = Rgb(0x1C, 0x18, 0x14);
 
-// ---------------------------------------------------------------- primitives
-const IRON_50: Rgb = rgb!(0xF6, 0xF1, 0xEC);
-const IRON_100: Rgb = rgb!(0xE8, 0xDE, 0xD2);
-const IRON_300: Rgb = rgb!(0xB0, 0xA0, 0x90);
-const IRON_500: Rgb = rgb!(0x6C, 0x5D, 0x4E);
-const IRON_700: Rgb = rgb!(0x3A, 0x31, 0x28);
-const IRON_900: Rgb = rgb!(0x1C, 0x18, 0x14);
+const EMBER_300: Rgb = Rgb(0xE8, 0x80, 0x57);
+const EMBER_500: Rgb = Rgb(0xC8, 0x5A, 0x2D);
+const EMBER_700: Rgb = Rgb(0x8A, 0x3B, 0x1A);
 
-const EMBER_300: Rgb = rgb!(0xE8, 0x80, 0x57);
-const EMBER_500: Rgb = rgb!(0xC8, 0x5A, 0x2D);
-const EMBER_700: Rgb = rgb!(0x8A, 0x3B, 0x1A);
+const STEEL_50: Rgb = Rgb(0xF2, 0xF5, 0xF8);
+const STEEL_400: Rgb = Rgb(0x9A, 0xA4, 0xB1);
+const STEEL_500: Rgb = Rgb(0x5F, 0x6B, 0x78);
+const STEEL_600: Rgb = Rgb(0x26, 0x2C, 0x35);
+const STEEL_700: Rgb = Rgb(0x1D, 0x23, 0x2C);
+const STEEL_800: Rgb = Rgb(0x16, 0x1B, 0x22);
+const STEEL_900: Rgb = Rgb(0x0E, 0x12, 0x18);
 
-const STEEL_50: Rgb = rgb!(0xF2, 0xF5, 0xF8);
-const STEEL_400: Rgb = rgb!(0x9A, 0xA4, 0xB1);
-const STEEL_500: Rgb = rgb!(0x5F, 0x6B, 0x78);
-const STEEL_600: Rgb = rgb!(0x26, 0x2C, 0x35);
-const STEEL_700: Rgb = rgb!(0x1D, 0x23, 0x2C);
-const STEEL_800: Rgb = rgb!(0x16, 0x1B, 0x22);
-const STEEL_900: Rgb = rgb!(0x0E, 0x12, 0x18);
+const WHITE: Rgb = Rgb(0xFF, 0xFF, 0xFF);
+const BLACK: Rgb = Rgb(0x00, 0x00, 0x00);
+const PAPER_OFF: Rgb = Rgb(0xF9, 0xF6, 0xF1);
+const INK_OFF: Rgb = Rgb(0x05, 0x05, 0x05);
 
-const WHITE: Rgb = rgb!(0xFF, 0xFF, 0xFF);
-const BLACK: Rgb = rgb!(0x00, 0x00, 0x00);
-const PAPER_OFF: Rgb = rgb!(0xF9, 0xF6, 0xF1);
-const INK_OFF: Rgb = rgb!(0x05, 0x05, 0x05);
+const SIGNAL_READY: Rgb = Rgb(0x4F, 0x8F, 0x6B);
+const SIGNAL_WARN: Rgb = Rgb(0xC8, 0x9A, 0x2D);
+const SIGNAL_ERROR: Rgb = Rgb(0xB7, 0x31, 0x1F);
 
-const SIGNAL_READY: Rgb = rgb!(0x4F, 0x8F, 0x6B);
-const SIGNAL_WARN: Rgb = rgb!(0xC8, 0x9A, 0x2D);
-const SIGNAL_ERROR: Rgb = rgb!(0xB7, 0x31, 0x1F);
-const SIGNAL_CAST: Rgb = EMBER_500;
-
-// ---------------------------------------------------------------- semantic
+// -------------------------------------------------------------- semantic
 const LIGHT: Palette = Palette {
     bg_canvas: IRON_50,
     bg_surface: WHITE,
@@ -209,13 +260,18 @@ const LIGHT: Palette = Palette {
     accent: EMBER_500,
     accent_hover: EMBER_300,
     accent_pressed: EMBER_700,
+    accent_soft: EMBER_300,
     border: IRON_100,
     border_strong: IRON_300,
     focus_ring: EMBER_500,
     signal_ready: SIGNAL_READY,
     signal_warn: SIGNAL_WARN,
     signal_error: SIGNAL_ERROR,
-    signal_cast: SIGNAL_CAST,
+    signal_cast: EMBER_500,
+    inverse_bg: IRON_900,
+    inverse_fg: WHITE,
+    thumb: STEEL_900,
+    card_stroke: 1.,
 };
 
 const DARK: Palette = Palette {
@@ -229,13 +285,18 @@ const DARK: Palette = Palette {
     accent: EMBER_500,
     accent_hover: EMBER_300,
     accent_pressed: EMBER_700,
+    accent_soft: EMBER_300,
     border: STEEL_600,
     border_strong: STEEL_500,
     focus_ring: EMBER_300,
     signal_ready: SIGNAL_READY,
     signal_warn: SIGNAL_WARN,
     signal_error: SIGNAL_ERROR,
-    signal_cast: SIGNAL_CAST,
+    signal_cast: EMBER_500,
+    inverse_bg: IRON_50,
+    inverse_fg: IRON_900,
+    thumb: BLACK,
+    card_stroke: 1.,
 };
 
 const HC_LIGHT: Palette = Palette {
@@ -249,13 +310,18 @@ const HC_LIGHT: Palette = Palette {
     accent: EMBER_700,
     accent_hover: EMBER_500,
     accent_pressed: IRON_900,
+    accent_soft: EMBER_300,
     border: BLACK,
     border_strong: BLACK,
     focus_ring: EMBER_700,
-    signal_ready: SIGNAL_READY,
+    signal_ready: IRON_900,
     signal_warn: SIGNAL_WARN,
     signal_error: SIGNAL_ERROR,
     signal_cast: EMBER_700,
+    inverse_bg: BLACK,
+    inverse_fg: WHITE,
+    thumb: STEEL_900,
+    card_stroke: 2.,
 };
 
 const HC_DARK: Palette = Palette {
@@ -269,13 +335,18 @@ const HC_DARK: Palette = Palette {
     accent: EMBER_300,
     accent_hover: EMBER_500,
     accent_pressed: WHITE,
+    accent_soft: EMBER_300,
     border: WHITE,
     border_strong: WHITE,
     focus_ring: EMBER_300,
-    signal_ready: SIGNAL_READY,
+    signal_ready: WHITE,
     signal_warn: SIGNAL_WARN,
     signal_error: SIGNAL_ERROR,
     signal_cast: EMBER_300,
+    inverse_bg: WHITE,
+    inverse_fg: BLACK,
+    thumb: STEEL_900,
+    card_stroke: 2.,
 };
 
 #[cfg(test)]
@@ -295,38 +366,30 @@ mod tests {
     }
 
     #[test]
-    fn hc_light_fg_is_pure_black_for_max_contrast() {
-        let p = palette(ResolvedTheme::HcLight);
-        assert_eq!(p.fg_default, Rgb(0, 0, 0));
-        assert_eq!(p.border, Rgb(0, 0, 0));
+    fn high_contrast_themes_use_pure_ink_and_thick_strokes() {
+        let light = ResolvedTheme::HcLight.palette();
+        assert_eq!(light.fg_default, BLACK);
+        assert_eq!(light.border, BLACK);
+        assert!((light.card_stroke - 2.).abs() < f32::EPSILON);
+        let dark = ResolvedTheme::HcDark.palette();
+        assert_eq!(dark.fg_default, WHITE);
+        assert_eq!(dark.bg_canvas, BLACK);
     }
 
     #[test]
-    fn hc_dark_fg_is_pure_white_for_max_contrast() {
-        let p = palette(ResolvedTheme::HcDark);
-        assert_eq!(p.fg_default, Rgb(0xFF, 0xFF, 0xFF));
-        assert_eq!(p.bg_canvas, Rgb(0, 0, 0));
+    fn amoled_receiver_is_true_black() {
+        let r = ReceiverPalette::for_theme(ResolvedTheme::Dark, true);
+        assert_eq!(r.canvas, BLACK);
+        assert_eq!(r.accent, EMBER_300);
     }
 
     #[test]
-    fn every_dark_theme_reports_dark() {
-        assert!(ResolvedTheme::Dark.is_dark());
-        assert!(ResolvedTheme::HcDark.is_dark());
-        assert!(!ResolvedTheme::Light.is_dark());
-        assert!(!ResolvedTheme::HcLight.is_dark());
-    }
-
-    #[test]
-    fn every_theme_mode_resolves_to_a_palette() {
-        for mode in [
-            ThemeMode::System,
-            ThemeMode::Light,
-            ThemeMode::Dark,
-            ThemeMode::HcLight,
-            ThemeMode::HcDark,
-        ] {
-            let p = palette(resolve(mode, false));
-            assert_ne!(p.fg_default, p.bg_canvas, "fg must differ from bg");
+    fn every_mode_resolves_to_a_readable_palette() {
+        for mode in ThemeMode::ALL {
+            for os_dark in [false, true] {
+                let p = resolve(mode, os_dark).palette();
+                assert_ne!(p.fg_default, p.bg_canvas);
+            }
         }
     }
 }

@@ -1,0 +1,106 @@
+use std::borrow::Cow;
+
+use freya::components::InputColorsThemePartial;
+use freya::prelude::*;
+
+use super::{stroke, text, use_palette};
+use crate::theme::{MONO, SANS, radius, size};
+
+/// A single-line text field: surface fill, `border` stroke, radius 8,
+/// 16 px inset. The search box, IP entry and settings fields.
+#[derive(Clone, PartialEq)]
+pub struct TextField {
+    value: State<String>,
+    placeholder: Cow<'static, str>,
+    width: Size,
+    height: f32,
+    monospace: bool,
+    leading: Option<Cow<'static, str>>,
+    on_submit: Option<EventHandler<String>>,
+    auto_focus: bool,
+}
+
+impl TextField {
+    pub fn new(value: State<String>, placeholder: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            value,
+            placeholder: placeholder.into(),
+            width: Size::fill(),
+            height: 40.,
+            monospace: false,
+            leading: None,
+            on_submit: None,
+            auto_focus: false,
+        }
+    }
+
+    #[must_use]
+    pub fn size(mut self, width: impl Into<Size>, height: f32) -> Self {
+        self.width = width.into();
+        self.height = height;
+        self
+    }
+
+    #[must_use]
+    pub fn monospace(mut self) -> Self {
+        self.monospace = true;
+        self
+    }
+
+    /// Muted prefix drawn before the text (`⌘F ·`).
+    #[must_use]
+    pub fn leading(mut self, leading: impl Into<Cow<'static, str>>) -> Self {
+        self.leading = Some(leading.into());
+        self
+    }
+
+    #[must_use]
+    pub fn on_submit(mut self, handler: impl FnMut(String) + 'static) -> Self {
+        self.on_submit = Some(EventHandler::new(handler));
+        self
+    }
+
+    #[must_use]
+    pub fn auto_focus(mut self) -> Self {
+        self.auto_focus = true;
+        self
+    }
+}
+
+impl Component for TextField {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let transparent = Preference::Specific(Color::TRANSPARENT);
+        let colors = InputColorsThemePartial {
+            background: Some(transparent.clone()),
+            focus_background: Some(transparent.clone()),
+            border_fill: Some(transparent.clone()),
+            focus_border_fill: Some(transparent),
+            color: Some(Preference::Specific(Color::from(p.fg_default))),
+            placeholder_color: Some(Preference::Specific(Color::from(p.fg_subtle))),
+        };
+        let input = Input::new(self.value)
+            .placeholder(self.placeholder.clone())
+            .width(Size::fill())
+            .auto_focus(self.auto_focus)
+            .theme_colors(colors)
+            .map(self.on_submit.clone(), Input::on_submit);
+        rect()
+            .width(self.width.clone())
+            .height(Size::px(self.height))
+            .background(Color::from(p.bg_surface))
+            .border(stroke(p.border, p.card_stroke))
+            .corner_radius(radius::SM)
+            .padding(Gaps::new(0., 8., 0., 8.))
+            .horizontal()
+            .cross_align(Alignment::Center)
+            .font_family(if self.monospace { MONO } else { SANS })
+            .font_size(size::BODY)
+            .maybe_child(
+                self.leading
+                    .clone()
+                    .map(|lead| text(lead, size::BODY, p.fg_subtle).margin(Gaps::new(0., 0., 0., 8.))),
+            )
+            .child(input)
+    }
+}

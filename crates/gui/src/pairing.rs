@@ -31,6 +31,17 @@ pub fn answer(respond: &PairingResponder, response: PairingResponse) {
     }
 }
 
+/// The 4-digit code the receiver's idle screen shows and incoming
+/// requests repeat, so the person at the sender can tell this machine
+/// from another one with the same name. Stable per host.
+#[must_use]
+pub fn idle_code() -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    gethostname::gethostname().hash(&mut hasher);
+    format!("{:04}", hasher.finish() % 10_000)
+}
+
 /// What the pairing dialog asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Secret {

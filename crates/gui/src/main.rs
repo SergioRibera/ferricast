@@ -34,11 +34,15 @@ mod config;
 mod device_name;
 mod runtime;
 mod theme;
-mod settings;
+mod library;
+mod services;
+mod state;
+mod window;
 mod system_sources;
 mod ui;
 
-use crate::app::{AppChannel, AppState, FerricastApp, SharedManager, UiCommand};
+use crate::app::{AppState, FerricastApp, UiCommand};
+use crate::services::{Services, SharedManager};
 use crate::cli::{Cli, Command};
 
 /// Connects the standard streams to the console of the shell that started
@@ -61,7 +65,7 @@ fn main() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let Some(daemon) = runtime.block_on(start())? else {
+    let Some(mut daemon) = runtime.block_on(start())? else {
         return Ok(());
     };
     {
@@ -73,15 +77,7 @@ fn main() -> anyhow::Result<()> {
         // floods the loop with wake-ups (exponentially, as `join!`
         // wakes on both branches) until memory runs out.
         let _runtime = runtime.enter();
-        run_window(
-            daemon.manager.clone(),
-            daemon.ui_rx,
-            #[cfg(target_os = "linux")]
-            daemon.picker_rx,
-            daemon.receiver_window_rx,
-            daemon.hidden,
-            daemon.theme_mode,
-        );
+        run_window(&mut daemon);
     }
     runtime.block_on(shutdown_manager(&daemon.manager));
     Ok(())
@@ -90,15 +86,18 @@ fn main() -> anyhow::Result<()> {
 /// What the window needs from the start-up, which runs on the runtime.
 struct Daemon {
     manager: SharedManager,
-    ui_rx: mpsc::Receiver<ManagerEvent>,
+    /// Taken by the window when it starts.
+    ui_rx: Option<mpsc::Receiver<ManagerEvent>>,
     #[cfg(target_os = "linux")]
-    picker_rx: mpsc::Receiver<PickerRequest>,
-    receiver_window_rx: mpsc::Receiver<ReceiverWindowReq>,
+    picker_rx: Option<mpsc::Receiver<PickerRequest>>,
+    receiver_window_rx: Option<mpsc::Receiver<ReceiverWindowReq>>,
     hidden: bool,
-    /// Theme the window renders with on first paint. Comes from the
-    /// persisted `general.theme` so the user's choice applies before
-    /// anything else runs.
-    theme_mode: theme::ThemeMode,
+    /// Persisted preferences, read before the window opens so the first
+    /// paint already uses the user's theme.
+    settings: config::Settings,
+    settings_store: Option<config::SettingsStore>,
+    library: library::Library,
+    library_store: Option<library::LibraryStore>,
     /// Owns the bus name for as long as the window runs.
     #[cfg(target_os = "linux")]
     _bus: zbus::Connection,
@@ -163,12 +162,21 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
 
     // Load persisted preferences next so the window-open decision sees
     // the user's "Start minimised" choice alongside the autostart hints.
-    let persisted = match config::SettingsStore::open(&istmo.runtime).await {
-        Ok(store) => store.load().await,
-        Err(err) => {
-            tracing::warn!("settings store unavailable: {err}; using defaults");
-            config::Settings::default()
-        }
+    let settings_store = config::SettingsStore::open(&istmo.runtime)
+        .await
+        .inspect_err(|err| tracing::warn!("settings store unavailable: {err}; using defaults"))
+        .ok();
+    let persisted = match &settings_store {
+        Some(store) => store.load().await,
+        None => config::Settings::default(),
+    };
+    let library_store = library::LibraryStore::open(&istmo.runtime)
+        .await
+        .inspect_err(|err| tracing::warn!("library store unavailable: {err}"))
+        .ok();
+    let library = match &library_store {
+        Some(store) => store.load().await,
+        None => library::Library::default(),
     };
 
     // `--autostart` is the hint-of-last-resort when the OS has no
@@ -436,12 +444,15 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     }
     Ok(Some(Daemon {
         manager,
-        ui_rx,
+        ui_rx: Some(ui_rx),
         #[cfg(target_os = "linux")]
-        picker_rx,
-        receiver_window_rx,
+        picker_rx: Some(picker_rx),
+        receiver_window_rx: Some(receiver_window_rx),
         hidden: args.background,
-        theme_mode: persisted.general.theme,
+        settings: persisted,
+        settings_store,
+        library,
+        library_store,
         #[cfg(target_os = "linux")]
         _bus: bus,
         _istmo: istmo.runtime.clone(),
@@ -469,67 +480,73 @@ async fn shutdown_manager(manager: &SharedManager) {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "window bring-up wires radio station, window config, event pumps and the Ctrl-C handler; split would just move the pieces"
+    reason = "window bring-up wires the state, the window config, the event pump and the Ctrl-C handler; split would just move the pieces"
 )]
-fn run_window(
-    stream_manager: SharedManager,
-    mut ui_rx: mpsc::Receiver<ManagerEvent>,
-    #[cfg(target_os = "linux")] picker_rx: mpsc::Receiver<PickerRequest>,
-    receiver_window_rx: mpsc::Receiver<ReceiverWindowReq>,
-    hidden: bool,
-    theme_mode: theme::ThemeMode,
-) {
-    let radio_station = RadioStation::create_global(AppState::default());
-    let mut radio_events = radio_station;
+fn run_window(daemon: &mut Daemon) {
+    let Some(mut ui_rx) = daemon.ui_rx.take() else {
+        return;
+    };
+    let mut state = AppState {
+        theme: daemon.settings.general.theme,
+        reduced_motion: daemon.settings.general.reduced_motion,
+        settings: Some(daemon.settings.clone()),
+        library: std::mem::take(&mut daemon.library),
+        ..AppState::default()
+    };
+    state.network.interfaces = system_sources::listening_interfaces();
+    state.receiver.code = pairing::idle_code();
+    let theme_mode = state.theme;
+    let station = RadioStation::create_global(state);
+    let mut pump_station = station;
+    let services = Services {
+        manager: daemon.manager.clone(),
+        station,
+        settings: daemon.settings_store.clone(),
+        library: daemon.library_store.clone(),
+    };
+    let pump_services = services.clone();
     // Pump → window listener: pairing prompts and receiver lifecycle.
     let (ui_cmd_tx, ui_cmd_rx) = mpsc::channel::<UiCommand>(16);
 
-    let resolved = theme::resolve(theme_mode, true);
-    theme::set_current(resolved);
-    let palette = theme::palette(resolved);
+    let canvas = theme::resolve(theme_mode, false).palette().bg_canvas;
     let mut window_config = WindowConfig::new_app(FerricastApp {
-        stream_manager,
-        radio_station,
-        theme_mode,
-        // `Rc<RefCell<Option<_>>>` because the receiver isn't
-        // `Clone` and `App::render` takes `&self`. The first render
-        // `take()`s it from inside `use_hook` and starts the
-        // listener; subsequent renders see `None` and skip.
         #[cfg(target_os = "linux")]
-        picker_req_rx: Rc::new(RefCell::new(Some(picker_rx))),
-        receiver_req_rx: Rc::new(RefCell::new(Some(receiver_window_rx))),
+        picker_req_rx: Rc::new(RefCell::new(daemon.picker_rx.take())),
+        receiver_req_rx: Rc::new(RefCell::new(daemon.receiver_window_rx.take())),
         ui_cmd_rx: Rc::new(RefCell::new(Some(ui_cmd_rx))),
     })
     .with_title("ferricast")
+    .with_app_id("rs.sergioribera.ferricast")
     .with_size(1280., 800.)
-    .with_background(<(u8, u8, u8)>::from(palette.bg_canvas));
-    if hidden {
-        // `--background`: open the main window invisible. winit
-        // accepts `with_visible(false)` at creation; the surface
-        // never appears in the user's task switcher / task bar.
-        // Picker windows opened via `Platform::launch_window` are
-        // separate top-levels and DO appear normally — that's the
-        // whole point of this mode.
+    .with_min_size(960., 600.)
+    .with_background(freya::prelude::Color::from(canvas))
+    .with_root_context(station)
+    .with_root_context(services.clone());
+    if daemon.hidden {
+        // `--background`: the main window exists but never shows; the
+        // tray, the picker and receiver windows are separate top-levels.
         window_config = window_config.with_window_attributes(|attrs, _| attrs.with_visible(false));
     }
 
     launch(
         LaunchConfig::new()
+            .with_font(theme::SANS, theme::SANS_BYTES)
+            .with_font(theme::MONO, theme::MONO_BYTES)
+            .with_default_font(theme::SANS)
+            .with_global_context(services)
+            .with_global_context(station)
             .with_task(move |proxy| async move {
-                // Two concurrent jobs on the Freya local runtime:
-                // - drain the manager-events channel into the radio
-                //   station so the device list updates live;
-                // - listen for Ctrl-C and request a clean exit so
-                //   `--background` (hidden main window) can still
-                //   be terminated from the launching terminal.
+                // Drain manager events into the state, and exit cleanly
+                // on Ctrl-C so `--background` can still be stopped from
+                // the launching terminal.
                 let ctrl_c = async {
                     let _ = tokio::signal::ctrl_c().await;
                     tracing::info!("Ctrl-C received, exiting");
-                    let _ = proxy
-                        .post_callback(|ctx| {
-                            ctx.exit();
-                        })
-                        .await;
+                    #[expect(
+                        clippy::redundant_closure_for_method_calls,
+                        reason = "the method path is not general over the context lifetime"
+                    )]
+                    let _ = proxy.post_callback(|ctx| ctx.exit()).await;
                 };
                 let pump = async {
                     while let Some(event) = ui_rx.recv().await {
@@ -538,19 +555,15 @@ fn run_window(
                                 device_id,
                                 challenge,
                                 respond,
-                            } => radio_events
-                                .write_channel(AppChannel::Notices)
+                            } => pump_station
+                                .peek()
                                 .pairing_prompt(*device_id, challenge, respond),
                             ManagerEvent::ReceiverIncoming {
                                 receiver_id,
                                 protocol,
                                 remote,
                             } => {
-                                tracing::info!(
-                                    protocol,
-                                    sender = %remote.addr,
-                                    "receiver: sender connected — waiting for LOAD"
-                                );
+                                tracing::info!(protocol, sender = %remote.addr, "receiver: sender connected");
                                 Some(UiCommand::ReceiverSession {
                                     receiver_id: *receiver_id,
                                     remote_id: remote.id,
@@ -562,21 +575,6 @@ fn run_window(
                                     pin: pin.clone(),
                                 })
                             }
-                            ManagerEvent::ReceiverStarted { remote, info, .. } => {
-                                // The window was already requested by
-                                // the sink factory.
-                                tracing::info!(
-                                    sender = %remote.addr,
-                                    audio = info.audio.is_some(),
-                                    video = info.video.is_some(),
-                                    "receiver: LOAD acknowledged, pipeline running"
-                                );
-                                None
-                            }
-                            ManagerEvent::ReceiverStateChanged { receiver_id, state } => {
-                                tracing::debug!(?receiver_id, ?state, "receiver state");
-                                None
-                            }
                             ManagerEvent::ReceiverStopped { receiver_id }
                             | ManagerEvent::ReceiverError { receiver_id, .. } => {
                                 Some(UiCommand::ReceiverEnded {
@@ -585,10 +583,18 @@ fn run_window(
                             }
                             _ => None,
                         };
-                        if radio_events.peek().changed_by(&event) {
-                            radio_events
-                                .write_channel(AppChannel::Devices)
-                                .apply(&event);
+                        let channels = pump_station.peek().channels_for(&event);
+                        if let Some((first, rest)) = channels.split_first() {
+                            let library_changed = {
+                                let mut state = pump_station.write_channel(*first);
+                                state.apply(&event)
+                            };
+                            for channel in rest {
+                                pump_station.write_channel(*channel);
+                            }
+                            if library_changed {
+                                pump_services.persist_library();
+                            }
                         }
                         if let Some(command) = command
                             && ui_cmd_tx.send(command).await.is_err()

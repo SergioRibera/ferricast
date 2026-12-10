@@ -1,0 +1,302 @@
+//! The main window: sidebar, the page it selects, and the toast stack.
+//!
+//! Geometry follows `design/spec/06a-window-devices-activity.md` §1 with
+//! the title bar left to the OS, so every y is 41 px less than the
+//! board's.
+
+use std::time::Duration;
+
+use freya::prelude::*;
+use freya::radio::use_radio;
+
+use crate::services::Services;
+use crate::state::{AppChannel, AppState, NoticeLevel, Page, StreamStatus};
+use crate::theme::{Palette, size};
+use crate::ui::{Toast, ToastTone, text, use_interaction, use_palette};
+
+mod activity;
+mod devices;
+mod onboarding;
+mod protocols;
+mod settings;
+
+pub use devices::DevicesPage;
+
+/// Width of the sidebar, its right rule included.
+pub const SIDEBAR_WIDTH: f32 = 220.;
+/// Inset of every page from the content edges.
+pub const PAGE_PADDING: Gaps = Gaps::new(24., 32., 24., 32.);
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct MainWindow;
+
+impl Component for MainWindow {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let mut nav = use_radio::<AppState, AppChannel>(AppChannel::Navigation);
+        let library = use_radio::<AppState, AppChannel>(AppChannel::Library);
+        let page = nav.read().page;
+        let onboarded = library.read().library.onboarded;
+
+        let on_key = move |e: Event<KeyboardEventData>| {
+            let mods = e.modifiers;
+            if !(mods.ctrl() || mods.meta()) {
+                return;
+            }
+            let target = match &e.key {
+                Key::Character(c) if c == "1" => Some(Page::Devices),
+                Key::Character(c) if c == "2" => Some(Page::Protocols),
+                Key::Character(c) if c == "3" => Some(Page::Activity),
+                Key::Character(c) if c == "4" || c == "," => Some(Page::Settings),
+                _ => None,
+            };
+            if let Some(target) = target {
+                nav.write().page = target;
+            }
+        };
+
+        rect()
+            .expanded()
+            .background(Color::from(p.bg_canvas))
+            .font_family(crate::theme::SANS)
+            .color(Color::from(p.fg_default))
+            .on_global_key_down(on_key)
+            .child(if onboarded {
+                rect()
+                    .expanded()
+                    .horizontal()
+                    .content(Content::Flex)
+                    .child(Sidebar)
+                    .child(
+                        rect()
+                            .width(Size::flex(1.))
+                            .height(Size::fill())
+                            .child(match page {
+                                Page::Devices => DevicesPage.into_element(),
+                                Page::Protocols => protocols::ProtocolsPage.into_element(),
+                                Page::Activity => activity::ActivityPage.into_element(),
+                                Page::Settings => settings::SettingsPage.into_element(),
+                            }),
+                    )
+            } else {
+                rect().expanded().child(onboarding::Onboarding)
+            })
+            .child(ToastStack)
+    }
+}
+
+/// Left navigation: brand, the four pages, the listening status.
+#[derive(Clone, Copy, PartialEq)]
+struct Sidebar;
+
+impl Component for Sidebar {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let nav = use_radio::<AppState, AppChannel>(AppChannel::Navigation);
+        let devices = use_radio::<AppState, AppChannel>(AppChannel::Devices);
+        let streams = use_radio::<AppState, AppChannel>(AppChannel::Streaming);
+        let receiver = use_radio::<AppState, AppChannel>(AppChannel::Receiver);
+        let network = use_radio::<AppState, AppChannel>(AppChannel::Network);
+        let services = use_consume::<Services>();
+        let mut protocols = use_state(|| None::<usize>);
+        use_hook(move || {
+            let manager = services.manager.clone();
+            spawn(async move {
+                let n = manager.read().await.registered_protocols().len();
+                protocols.set(Some(n));
+            });
+        });
+
+        let page = nav.read().page;
+        let device_count = devices.read().devices.len();
+        let casting = streams
+            .read()
+            .streams
+            .values()
+            .filter(|s| s.status == StreamStatus::Streaming)
+            .count();
+        let sessions = casting + receiver.read().receiver.live.len();
+        let interfaces = network.read().network.interfaces.join(", ");
+
+        rect()
+            .width(Size::px(SIDEBAR_WIDTH))
+            .height(Size::fill())
+            .background(Color::from(p.bg_canvas))
+            .horizontal()
+            .content(Content::Flex)
+            .child(
+                rect()
+                    .width(Size::flex(1.))
+                    .height(Size::fill())
+                    .padding(Gaps::new(20., 12., 1., 12.))
+                    .content(Content::Flex)
+                    .child(
+                        rect()
+                            .padding(Gaps::new(0., 0., 0., 8.))
+                            .spacing(2.)
+                            .child(text("ferricast", size::BODY_LG, p.fg_default))
+                            .child(text("cast hub", size::CAPTION, p.fg_muted)),
+                    )
+                    .child(
+                        rect()
+                            .margin(Gaps::new(34., 0., 0., 0.))
+                            .spacing(8.)
+                            .children(Page::ALL.into_iter().map(|target| {
+                                let count = match target {
+                                    Page::Devices => Some(device_count),
+                                    Page::Protocols => *protocols.read(),
+                                    Page::Activity | Page::Settings => None,
+                                };
+                                NavRow {
+                                    page: target,
+                                    active: target == page,
+                                    count,
+                                }
+                                .into_element()
+                            })),
+                    )
+                    .child(rect().height(Size::flex(1.)))
+                    .child(
+                        rect()
+                            .padding(Gaps::new(0., 0., 0., 8.))
+                            .spacing(2.)
+                            .child(text(
+                                if interfaces.is_empty() {
+                                    "No network interface".to_owned()
+                                } else {
+                                    format!("Listening on {interfaces}")
+                                },
+                                size::CAPTION,
+                                p.fg_muted,
+                            ))
+                            .child(text(
+                                match sessions {
+                                    0 => "no sessions".to_owned(),
+                                    1 => "1 session".to_owned(),
+                                    n => format!("{n} sessions"),
+                                },
+                                size::CAPTION,
+                                p.fg_subtle,
+                            )),
+                    ),
+            )
+            .child(
+                rect()
+                    .width(Size::px(1.))
+                    .height(Size::fill())
+                    .background(Color::from(p.border)),
+            )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct NavRow {
+    page: Page,
+    active: bool,
+    count: Option<usize>,
+}
+
+impl Component for NavRow {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let interaction = use_interaction();
+        let mut nav = use_radio::<AppState, AppChannel>(AppChannel::Navigation);
+        let target = self.page;
+        let bg = if self.active || interaction.hovered() {
+            p.bg_surface_alt
+        } else {
+            p.bg_canvas
+        };
+        let fg = if self.active { p.fg_default } else { p.fg_muted };
+        let el = rect()
+            .width(Size::fill())
+            .height(Size::px(36.))
+            .corner_radius(crate::theme::radius::SM)
+            .background(Color::from(bg))
+            .padding(Gaps::new(0., 16., 0., 12.))
+            .horizontal()
+            .content(Content::Flex)
+            .cross_align(Alignment::Center)
+            .maybe(interaction.keyboard_focused(), |el| {
+                el.border(crate::ui::stroke(p.focus_ring, 2.))
+            })
+            .child(
+                rect()
+                    .width(Size::flex(1.))
+                    .child(text(target.label(), size::BODY, fg)),
+            )
+            .maybe_child(
+                self.count
+                    .map(|n| text(n.to_string(), size::CAPTION, p.fg_muted)),
+            );
+        interaction.attach(
+            el,
+            true,
+            AccessibilityRole::Tab,
+            Some(EventHandler::new(move |()| nav.write().page = target)),
+        )
+    }
+}
+
+/// Page title (`Devices`, `Activity`, `Settings`) and the line under it.
+pub fn page_header(p: &Palette, title: &'static str, subtitle: Option<String>) -> Rect {
+    rect()
+        .width(Size::fill())
+        .spacing(3.)
+        .child(text(title, size::H1, p.fg_default))
+        .maybe_child(subtitle.map(|s| text(s, size::BODY, p.fg_muted)))
+}
+
+/// Toasts stacked in the bottom-right corner; each leaves after 4 s.
+#[derive(Clone, Copy, PartialEq)]
+struct ToastStack;
+
+impl Component for ToastStack {
+    fn render(&self) -> impl IntoElement {
+        let notices = use_radio::<AppState, AppChannel>(AppChannel::Notices);
+        let list = notices.read().notices.clone();
+        rect()
+            .position(Position::new_absolute().right(24.).bottom(24.))
+            .layer(Layer::Overlay)
+            .spacing(8.)
+            .children(list.into_iter().map(|n| {
+                rect().key(n.id).child(ToastItem {
+                    id: n.id,
+                    tone: match n.level {
+                        NoticeLevel::Info => ToastTone::Info,
+                        NoticeLevel::Warning => ToastTone::Warn,
+                        NoticeLevel::Error => ToastTone::Error,
+                    },
+                    text: if n.repeats > 1 {
+                        format!("{} (×{})", n.text, n.repeats)
+                    } else {
+                        n.text
+                    },
+                })
+                .into_element()
+            }))
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct ToastItem {
+    id: u64,
+    tone: ToastTone,
+    text: String,
+}
+
+impl Component for ToastItem {
+    fn render(&self) -> impl IntoElement {
+        let mut notices = use_radio::<AppState, AppChannel>(AppChannel::Notices);
+        let id = self.id;
+        use_hook(move || {
+            spawn(async move {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                notices.write().dismiss(id);
+            });
+        });
+        Toast::new(self.tone, self.text.clone()).action("Dismiss", move |()| {
+            notices.write().dismiss(id);
+        })
+    }
+}

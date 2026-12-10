@@ -1,201 +1,215 @@
-//! Small reusable UI primitives (inputs, segmented control, select
-//! trigger). All take a `&Palette` and paint their own chrome — none of
-//! them rely on freya's default theme so they match `design/tokens.json`.
+//! Styled primitives every ferricast surface is built from.
+//!
+//! Geometry and colours follow `design/spec/01-foundations-components.md`.
+//! Components read the palette through [`use_palette`]; plain builder
+//! functions take it as an argument.
 
-use freya::components::InputColorsThemePartial;
+use std::borrow::Cow;
+
 use freya::prelude::*;
+use freya::radio::use_radio;
 
-use crate::theme::Palette;
+use crate::app::{AppChannel, AppState};
+use crate::theme::{MONO, Palette, ResolvedTheme, Rgb, SANS, resolve};
 
-#[inline]
-fn rgb(c: crate::theme::Rgb) -> (u8, u8, u8) {
-    c.into()
+mod avatar;
+mod button;
+mod chip;
+mod countdown;
+mod field;
+mod menu;
+mod progress;
+mod segmented;
+mod select;
+mod toast;
+mod toggle;
+
+pub use avatar::Avatar;
+pub use button::{Button, ButtonKind};
+pub use chip::{Chip, ChipTone};
+pub use countdown::CountdownButton;
+pub use field::TextField;
+pub use menu::{Menu, MenuEntry};
+pub use progress::progress_bar;
+pub use segmented::Segmented;
+pub use select::Select;
+pub use toast::{Toast, ToastTone};
+pub use toggle::Toggle;
+
+/// The resolved theme of the current window: the user's choice from the
+/// shared state, `System` resolved against the OS preference.
+pub fn use_theme() -> ResolvedTheme {
+    let radio = use_radio::<AppState, AppChannel>(AppChannel::Theme);
+    let os_dark =
+        *Platform::get().current_window().preferred_theme.read() == PreferredTheme::Dark;
+    resolve(radio.read().theme, os_dark)
 }
 
-/// Styled text input matching the design's 40-px rows (surface bg,
-/// 1-px border, radius 8, 12-px left/right padding, text vertically
-/// centered). Fills its parent's width.
-pub fn text_input(p: &Palette, state: State<String>, placeholder: impl Into<String>) -> Rect {
-    let as_color = |c: crate::theme::Rgb| -> Color {
-        let (r, g, b) = c.into();
-        Color::from_rgb(r, g, b)
-    };
-    let transparent = Preference::Specific(Color::TRANSPARENT);
-    let theme = InputColorsThemePartial {
-        background: Some(transparent.clone()),
-        focus_background: Some(transparent.clone()),
-        border_fill: Some(transparent.clone()),
-        focus_border_fill: Some(transparent),
-        color: Some(Preference::Specific(as_color(p.fg_default))),
-        placeholder_color: Some(Preference::Specific(as_color(p.fg_subtle))),
-    };
+/// Palette of the current window. See [`use_theme`].
+pub fn use_palette() -> Palette {
+    use_theme().palette()
+}
+
+/// Single-line Inter text at the file's 1.2 line height, ellipsised when
+/// it does not fit.
+pub fn text(content: impl Into<Cow<'static, str>>, size: f32, color: Rgb) -> Label {
+    label()
+        .text(content)
+        .font_family(SANS)
+        .font_size(size)
+        .line_height(1.2)
+        .color(Color::from(color))
+        .max_lines(1)
+        .text_overflow(TextOverflow::Ellipsis)
+}
+
+/// Single-line JetBrains Mono text.
+pub fn mono(content: impl Into<Cow<'static, str>>, size: f32, color: Rgb) -> Label {
+    text(content, size, color).font_family(MONO)
+}
+
+/// Wrapping Inter text for hints and body copy.
+pub fn paragraph_text(content: impl Into<Cow<'static, str>>, size: f32, color: Rgb) -> Label {
+    label()
+        .text(content)
+        .font_family(SANS)
+        .font_size(size)
+        .line_height(1.2)
+        .color(Color::from(color))
+        .width(Size::fill())
+}
+
+/// A 1 px inner stroke in `color`.
+#[must_use]
+pub fn stroke(color: Rgb, width: f32) -> Border {
+    Border::new()
+        .fill(Color::from(color))
+        .width(width)
+        .alignment(BorderAlignment::Inner)
+}
+
+/// The white card every list row and settings block sits in: surface
+/// fill, `border` stroke, radius 10.
+pub fn card(p: &Palette) -> Rect {
     rect()
         .width(Size::fill())
-        .height(Size::px(40.))
-        .background(rgb(p.bg_surface))
-        .border(Border::new().fill(rgb(p.border)).width(1.))
-        .corner_radius(8.)
-        .padding(Gaps::new(0., 12., 0., 12.))
-        .cross_align(Alignment::center())
-        .child(
-            Input::new(state)
-                .placeholder(placeholder.into())
-                .width(Size::fill())
-                .theme_colors(theme),
-        )
+        .background(Color::from(p.bg_surface))
+        .border(stroke(p.border, p.card_stroke))
+        .corner_radius(crate::theme::radius::ROW)
 }
 
-/// Segmented control (win.A `seg` / picker tabs): an outer bar on
-/// `bg.surfaceAlt` + inner pills that are white when selected. Use
-/// when the option set fits on one line (≤ 4 options).
-#[expect(
-    dead_code,
-    reason = "callers are being migrated to it tab by tab — this primitive ships ahead of its first call site"
-)]
+/// A filled rect used as a 1 px divider.
+pub fn divider(p: &Palette) -> Rect {
+    rect()
+        .width(Size::fill())
+        .height(Size::px(1.))
+        .background(Color::from(p.border))
+}
+
+/// A round status dot (permissions, codec rows).
+pub fn dot(color: Rgb, size: f32) -> Rect {
+    rect()
+        .width(Size::px(size))
+        .height(Size::px(size))
+        .corner_radius(size / 2.)
+        .background(Color::from(color))
+}
+
+/// Upper-case section caption (`NEARBY`, `VIDEO · ENCODE`, …).
+pub fn caption(content: impl Into<Cow<'static, str>>, p: &Palette) -> Label {
+    text(content, crate::theme::size::CAPTION, p.fg_muted)
+}
+
+/// Keyboard focus ring drawn over a control while it has keyboard focus.
 #[must_use]
-pub fn segmented<T: Clone + Copy + PartialEq + 'static>(
-    p: &Palette,
-    options: &[(T, &'static str)],
-    selected: T,
-    on_change: impl Fn(T) + Clone + 'static,
-) -> Rect {
-    let mut bar = rect()
-        .height(Size::px(32.))
-        .corner_radius(10.)
-        .background(rgb(p.bg_surface_alt))
-        .padding(Gaps::new(4., 4., 4., 4.))
-        .horizontal()
-        .content(Content::Flex)
-        .spacing(4.);
-    for (value, text) in options {
-        let is_active = *value == selected;
-        let (bg, fg) = if is_active {
-            (p.bg_surface, p.fg_default)
-        } else {
-            (p.bg_surface_alt, p.fg_muted)
-        };
-        let v = *value;
-        let on_change = on_change.clone();
-        bar = bar.child(
-            rect()
-                .width(Size::flex(1.))
-                .height(Size::fill())
-                .corner_radius(8.)
-                .background(rgb(bg))
-                .center()
-                .on_press(move |_| on_change(v))
-                .child(
-                    label()
-                        .text((*text).to_owned())
-                        .font_size(12.)
-                        .color(rgb(fg)),
-                ),
-        );
+pub fn focus_ring(p: &Palette, focus: Focus) -> Option<Border> {
+    (focus == Focus::Keyboard).then(|| stroke(p.focus_ring, 2.))
+}
+
+/// Hover, press and keyboard-focus state of one control.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Interaction {
+    pub hovering: State<bool>,
+    pub pressing: State<bool>,
+    pub a11y: AccessibilityId,
+    pub focus: Memo<Focus>,
+}
+
+/// State for a pressable control. Call once at the top of `render`.
+pub fn use_interaction() -> Interaction {
+    let a11y = use_a11y();
+    Interaction {
+        hovering: use_state(|| false),
+        pressing: use_state(|| false),
+        a11y,
+        focus: use_focus(a11y),
     }
-    bar
 }
 
-/// Select trigger (win.I `sel.*`): 200×32 white rect with a border, a
-/// label on the left and a chevron on the right. Used as the target
-/// surface for a (future) dropdown popover; today it cycles through
-/// the given options on click, which is the right affordance when the
-/// list is short and finite.
-#[expect(
-    dead_code,
-    reason = "callers are being migrated to it tab by tab — this primitive ships ahead of its first call site"
-)]
-pub fn select_trigger<T: Clone + Copy + PartialEq + 'static>(
-    p: &Palette,
-    options: &'static [(T, &'static str)],
-    selected: T,
-    on_change: impl Fn(T) + 'static,
-) -> Rect {
-    let current_label = options
-        .iter()
-        .find(|(v, _)| *v == selected)
-        .map_or("", |(_, l)| l);
-    rect()
-        .width(Size::px(200.))
-        .height(Size::px(32.))
-        .corner_radius(8.)
-        .background(rgb(p.bg_surface))
-        .border(Border::new().fill(rgb(p.border)).width(1.))
-        .padding(Gaps::new(0., 12., 0., 12.))
-        .horizontal()
-        .content(Content::Flex)
-        .cross_align(Alignment::center())
-        .on_press(move |_| {
-            if options.is_empty() {
-                return;
-            }
-            let idx = options
-                .iter()
-                .position(|(v, _)| *v == selected)
-                .unwrap_or(0);
-            let next = options[(idx + 1) % options.len()].0;
-            on_change(next);
-        })
-        .child(
-            label()
-                .text(current_label.to_owned())
-                .font_size(13.)
-                .color(rgb(p.fg_default)),
-        )
-        .child(rect().width(Size::flex(1.)))
-        .child(
-            label()
-                .text("⌄")
-                .font_size(13.)
-                .color(rgb(p.fg_muted)),
-        )
-}
+impl Interaction {
+    #[must_use]
+    pub fn hovered(&self) -> bool {
+        *self.hovering.read()
+    }
 
-/// Chevron-select variant for runtime-detected option lists (e.g. the
-/// list of monitors the system reports). Same visuals as
-/// [`select_trigger`] but carries owned strings instead of a static
-/// slice.
-pub fn select_trigger_dynamic(
-    p: &Palette,
-    options: Vec<(String, String)>,
-    selected_key: String,
-    on_change: impl Fn(String) + 'static,
-) -> Rect {
-    let current_label = options
-        .iter()
-        .find(|(k, _)| *k == selected_key)
-        .map_or_else(|| selected_key.clone(), |(_, l)| l.clone());
-    rect()
-        .width(Size::px(240.))
-        .height(Size::px(32.))
-        .corner_radius(8.)
-        .background(rgb(p.bg_surface))
-        .border(Border::new().fill(rgb(p.border)).width(1.))
-        .padding(Gaps::new(0., 12., 0., 12.))
-        .horizontal()
-        .content(Content::Flex)
-        .cross_align(Alignment::center())
-        .on_press(move |_| {
-            if options.is_empty() {
-                return;
-            }
-            let idx = options
-                .iter()
-                .position(|(k, _)| *k == selected_key)
-                .unwrap_or(0);
-            let next = options[(idx + 1) % options.len()].0.clone();
-            on_change(next);
-        })
-        .child(
-            label()
-                .text(current_label)
-                .font_size(13.)
-                .color(rgb(p.fg_default)),
-        )
-        .child(rect().width(Size::flex(1.)))
-        .child(
-            label()
-                .text("⌄")
-                .font_size(13.)
-                .color(rgb(p.fg_muted)),
-        )
+    #[must_use]
+    pub fn pressed(&self) -> bool {
+        *self.pressing.read()
+    }
+
+    #[must_use]
+    pub fn keyboard_focused(&self) -> bool {
+        (self.focus)() == Focus::Keyboard
+    }
+
+    /// Wire pointer, keyboard and accessibility handlers onto `el`.
+    /// Primary click, Enter and Space call `on_press`.
+    pub fn attach(
+        self,
+        el: Rect,
+        enabled: bool,
+        role: AccessibilityRole,
+        on_press: Option<EventHandler<()>>,
+    ) -> Rect {
+        let Self {
+            mut hovering,
+            mut pressing,
+            a11y,
+            ..
+        } = self;
+        el.a11y_id(a11y)
+            .a11y_role(role)
+            .a11y_focusable(enabled)
+            .a11y_enabled(enabled)
+            .on_pointer_over(move |_| hovering.set_if_modified(true))
+            .on_pointer_out(move |_| {
+                hovering.set_if_modified(false);
+                pressing.set_if_modified(false);
+            })
+            .on_global_pointer_up(move |_| pressing.set_if_modified(false))
+            .cursor(if enabled {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::NotAllowed
+            })
+            .maybe(enabled, move |el| {
+                el.on_pointer_down(move |e: Event<PointerEventData>| {
+                    if e.data().is_primary() {
+                        pressing.set_if_modified(true);
+                    }
+                })
+                .on_all_press(move |e: Event<PressEventData>| {
+                    let primary = match e.data() {
+                        PressEventData::Mouse(data) => data.button == Some(MouseButton::Left),
+                        PressEventData::Touch(_)
+                        | PressEventData::Keyboard(_)
+                        | PressEventData::Accessibility(_) => true,
+                    };
+                    if primary && let Some(handler) = &on_press {
+                        a11y.request_focus();
+                        handler.call(());
+                    }
+                })
+            })
+    }
 }

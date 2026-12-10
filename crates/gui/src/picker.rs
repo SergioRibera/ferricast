@@ -42,8 +42,9 @@ use tokio::sync::oneshot;
 use tracing::warn;
 use uuid::Uuid;
 
-use crate::app::SharedManager;
-use crate::theme::{Palette, Rgb, current_palette};
+use crate::services::SharedManager;
+use crate::services::Services;
+use crate::theme::{Palette, Rgb};
 
 #[inline]
 fn palette_rgb(c: Rgb) -> (u8, u8, u8) {
@@ -92,8 +93,8 @@ pub fn pick_source(platform: Platform, reply_tx: oneshot::Sender<Option<PickedSo
             sender: Rc::new(RefCell::new(Some(tx))),
         };
 
-        let p = current_palette();
-        let config = WindowConfig::new_app(app)
+        let p = Services::get().palette();
+        let config = crate::services::app_window(WindowConfig::new_app(app))
             .with_title("Pick a source")
             .with_size(680., 520.)
             .with_background(palette_rgb(p.bg_surface))
@@ -321,7 +322,7 @@ impl Component for SourcePicker {
         // back to the portal flow.
         let compact_windows = !snapshot.can_capture_window;
 
-        let palette = current_palette();
+        let palette = crate::ui::use_palette();
         rect()
             .expanded()
             .background(palette_rgb(palette.bg_surface))
