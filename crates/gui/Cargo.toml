@@ -82,7 +82,9 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
-uuid.workspace = true
+# `serde`: the saved manual devices carry their id. On Linux zbus turns it
+# on as well; Windows and macOS builds need it named here.
+uuid = { workspace = true, features = ["serde"] }
 clap.workspace = true
 futures-util.workspace = true
 # Runs the notification calls on their own thread: the Linux backend
