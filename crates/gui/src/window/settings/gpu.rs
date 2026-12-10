@@ -397,13 +397,12 @@ fn custom_field(
             .is_none_or(|rows| rows.iter().filter_map(|row| row.gpu.as_ref()).any(|gpu| gpu.matches(id)))
     };
     let status = match parsed {
-        CustomInput::Empty => None,
         CustomInput::Invalid(reason) => Some((reason.clone(), p.signal_error)),
         CustomInput::Valid(GpuPreference::Device(id)) if !found(id) => Some((
             format!("No GPU here matches {id}: hardware codecs will not open, software takes over."),
             p.signal_warn,
         )),
-        CustomInput::Valid(_) => None,
+        CustomInput::Empty | CustomInput::Valid(_) => None,
     };
     rect()
         .width(Size::fill())
