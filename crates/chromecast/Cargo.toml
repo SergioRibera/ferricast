@@ -44,13 +44,19 @@ ctr = "0.9"
 
 # Self-signed cert for the receiver-side TLS server. Modern Cast
 # senders (YouTube, Spotify) require device auth signed by Google's
-# Cast CA — without that, those apps' `LOAD` calls won't reach us,
-# but generic Cast-aware media players (VLC, casttube,
-# BubbleUPnP receivers, the Default Media Receiver simulator)
-# connect fine. The self-signed cert is regenerated per-launch and
-# embedded in the TLS handshake; nothing persists to disk.
+# Cast CA — without that (or a device certificate the user owns),
+# those apps' `LOAD` calls won't reach us, but generic Cast-aware
+# media players (VLC, casttube, BubbleUPnP receivers, the Default
+# Media Receiver simulator) connect fine. The self-signed cert is
+# generated in memory and embedded in the TLS handshake; nothing
+# persists to disk.
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 socket2 = { version = "0.6", features = ["all"] }
+# Signs device-auth challenges with the user's RSA device key (PKCS#1
+# v1.5, blinded); already the TLS provider underneath rustls.
+ring = "0.17"
+# Validity window of the short-lived TLS certificate (rcgen's type).
+time = { version = "0.3", default-features = false }
 rand = "0.8"
 
 [dev-dependencies]

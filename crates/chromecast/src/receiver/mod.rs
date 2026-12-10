@@ -15,24 +15,29 @@
 //!    the playlist + segments and demuxes them into
 //!    [`ferricast_core::MediaPacket`]s.
 //!
-//! Device-auth caveat: Chrome and the Android / iOS Cast SDKs send a
-//! `deviceauth` challenge right after connecting and only continue
-//! when it is signed by a device certificate chaining to Google's
-//! Cast root CA. Those certificates are issued to licensed hardware
-//! only, so this receiver answers with an auth error and those
-//! senders drop it. Senders that skip device authentication drive it
-//! fine: ferricast's own Chromecast sender, pychromecast-based tools
-//! (catt, mkchromecast), go-chromecast, and anything else that speaks
-//! plain CASTV2 to the Default Media Receiver (`CC1AD845`).
+//! Device authentication: Chrome and the Android / iOS Cast SDKs send
+//! a `deviceauth` challenge right after connecting and only continue
+//! when it is signed by a device certificate chaining to Google's Cast
+//! root CA. Those certificates are issued to licensed hardware only, so
+//! by default this receiver answers with an auth error and those
+//! senders drop it. A user who owns such a certificate (and its key)
+//! can hand it over with [`ChromecastReceiver::with_device_auth`]; see
+//! [`DeviceAuth`]. Senders that skip device authentication drive the
+//! receiver either way: ferricast's own Chromecast sender,
+//! pychromecast-based tools (catt, mkchromecast), go-chromecast, and
+//! anything else that speaks plain CASTV2 to the Default Media Receiver
+//! (`CC1AD845`).
 
 mod advertiser;
 mod control;
+mod device_auth;
 mod listener;
 mod tls;
 mod util;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::SystemTime;
 
 use ferricast_core::{
     AdvertiseInfo, Codec, DeviceCapabilities, FerricastError, H264Profile, H265Profile,
@@ -44,6 +49,9 @@ use uuid::Uuid;
 
 pub use advertiser::ChromecastReceiverAdvertiser;
 pub use control::ChromecastReceiverControl;
+pub use device_auth::{DeviceAuth, DeviceAuthError, DeviceAuthFiles, FileKind, X509Error};
+
+use tls::{Lifetime, TlsIdentity};
 
 /// Receiver-side protocol handler. Construct via [`Self::new`] or
 /// `Default` — both pick port 8009 (the canonical Cast TLS port)
@@ -58,6 +66,7 @@ struct Inner {
     port: u16,
     device_id: String,
     friendly_name: String,
+    device_auth: Option<DeviceAuth>,
     /// The bound TLS listener, shared by every live control. Held
     /// weakly so the port is released once all controls are gone
     /// (receivers stopped) and re-bound by the next `create_control`.
@@ -85,11 +94,40 @@ impl Default for Volume {
 /// State shared by every control of one receiver: one TLS identity
 /// and one volume, whichever sender is asking.
 pub(crate) struct Shared {
-    tls_config: Arc<rustls::server::ServerConfig>,
+    tls: Mutex<Arc<TlsIdentity>>,
+    advertise_ips: Vec<std::net::IpAddr>,
+    device_auth: Option<DeviceAuth>,
     volume: Mutex<Volume>,
 }
 
 impl Shared {
+    /// The identity to present to a new connection, replaced first when
+    /// a short-lived one is due.
+    pub(crate) fn tls_identity(&self) -> Arc<TlsIdentity> {
+        let mut tls = self.tls.lock().unwrap_or_else(PoisonError::into_inner);
+        if tls.is_due(SystemTime::now()) {
+            match TlsIdentity::generate(&self.advertise_ips, Lifetime::ShortLived) {
+                Ok(fresh) => *tls = Arc::new(fresh),
+                Err(e) => tracing::warn!(%e, "Chromecast receiver: renewing the TLS certificate"),
+            }
+        }
+        tls.clone()
+    }
+
+    /// Whether challenges get a signed answer.
+    pub(crate) fn is_signed(&self) -> bool {
+        self.device_auth.is_some()
+    }
+
+    /// The encoded reply to a `deviceauth` payload, `None` to stay
+    /// silent. `tls_cert_der` is the certificate the sender saw.
+    pub(crate) fn device_auth_reply(&self, payload: &[u8], tls_cert_der: &[u8]) -> Option<Vec<u8>> {
+        match &self.device_auth {
+            Some(auth) => auth.answer(payload, tls_cert_der),
+            None => Some(device_auth::unsigned_reply()),
+        }
+    }
+
     pub(crate) fn volume(&self) -> Volume {
         *self.volume.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -120,10 +158,34 @@ impl ChromecastReceiver {
                 port,
                 device_id: Uuid::new_v4().simple().to_string(),
                 friendly_name: friendly_name.into(),
+                device_auth: None,
                 listener: Mutex::new(Weak::new()),
                 shared: Mutex::new(Weak::new()),
             }),
         }
+    }
+
+    /// Answer device-authentication challenges with `auth`, so senders
+    /// that require it (Chrome, the Android Cast SDK) accept this
+    /// receiver. Keeps the name, port and device id.
+    #[must_use]
+    pub fn with_device_auth(self, auth: DeviceAuth) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                port: self.inner.port,
+                device_id: self.inner.device_id.clone(),
+                friendly_name: self.inner.friendly_name.clone(),
+                device_auth: Some(auth),
+                listener: Mutex::new(Weak::new()),
+                shared: Mutex::new(Weak::new()),
+            }),
+        }
+    }
+
+    /// The device authentication this receiver answers with, if any.
+    #[must_use]
+    pub fn device_auth(&self) -> Option<&DeviceAuth> {
+        self.inner.device_auth.as_ref()
     }
 
     /// The TLS listener, bound on first use and shared until every
@@ -179,8 +241,17 @@ impl ChromecastReceiver {
         // (VLC mobile's GnuTLS in particular) abort the handshake.
         // `FERRICAST_CAST_INTERFACE` pins the IP like the advertiser.
         let ips = util::detect_advertise_ips();
+        // A signed answer covers the TLS certificate, which senders then
+        // hold to a short validity window.
+        let lifetime = if self.inner.device_auth.is_some() {
+            Lifetime::ShortLived
+        } else {
+            Lifetime::LongLived
+        };
         let shared = Arc::new(Shared {
-            tls_config: tls::build_server_config(&ips)?,
+            tls: Mutex::new(Arc::new(TlsIdentity::generate(&ips, lifetime)?)),
+            advertise_ips: ips,
+            device_auth: self.inner.device_auth.clone(),
             volume: Mutex::new(Volume::default()),
         });
         *slot = Arc::downgrade(&shared);

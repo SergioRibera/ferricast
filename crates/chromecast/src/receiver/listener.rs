@@ -35,6 +35,7 @@ use super::Shared;
 use super::control::{
     DEVICE_AUTH_NAMESPACE, ServerStream, ServerWriter, answer_device_auth, server_recv,
 };
+use super::tls::TlsIdentity;
 
 /// How long a TLS handshake may take before the connection is dropped.
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -61,6 +62,8 @@ pub(crate) struct Admitted {
     pub(crate) buf: BytesMut,
     /// The first message past device authentication.
     pub(crate) first: CastMessage,
+    /// The TLS identity the connection was accepted with.
+    pub(crate) tls: Arc<TlsIdentity>,
 }
 
 /// How a connection's admission ended.
@@ -233,7 +236,8 @@ async fn handshake(
     peer: SocketAddr,
     shared: &Shared,
 ) -> std::result::Result<Admitted, Outcome> {
-    let acceptor = tokio_rustls::TlsAcceptor::from(shared.tls_config.clone());
+    let identity = shared.tls_identity();
+    let acceptor = tokio_rustls::TlsAcceptor::from(identity.config.clone());
     let tls = match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
         Ok(Ok(tls)) => tls,
         Ok(Err(e)) => {
@@ -280,10 +284,11 @@ async fn handshake(
                 writer,
                 buf,
                 first: msg,
+                tls: identity,
             });
         }
         authed = true;
-        if let Err(e) = answer_device_auth(&writer, &msg).await {
+        if let Err(e) = answer_device_auth(&writer, shared, &identity.cert_der, &msg).await {
             tracing::debug!(%peer, %e, "Chromecast receiver: device-auth reply failed");
             return Err(Outcome::AuthOnly);
         }

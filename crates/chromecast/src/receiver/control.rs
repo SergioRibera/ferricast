@@ -12,10 +12,11 @@
 //! - `tp.connection` — `CONNECT` opens a virtual channel; `CLOSE`
 //!   tears it down. Neither gets a reply.
 //! - `tp.heartbeat` — every `PING` gets an immediate `PONG`.
-//! - `tp.deviceauth` — answered with an `AuthError`: the challenge
-//!   must be signed by a Google-issued device certificate, which
-//!   third-party receivers cannot have. Senders that enforce device
-//!   authentication (Chrome, Android Cast SDK) therefore give up;
+//! - `tp.deviceauth` — signed with the user's device certificate when
+//!   the receiver has one ([`super::DeviceAuth`]); otherwise answered
+//!   with an `AuthError`, as third-party receivers cannot have a
+//!   Google-issued certificate of their own. Senders that enforce
+//!   device authentication (Chrome, Android Cast SDK) then give up;
 //!   senders that skip it keep going.
 //! - `receiver` — `GET_STATUS`, `GET_APP_AVAILABILITY`, `LAUNCH`,
 //!   `STOP`, `SET_VOLUME`, answered with `RECEIVER_STATUS` /
@@ -51,13 +52,11 @@ use crate::castv2::{CastMessage, DEFAULT_MEDIA_RECEIVER_APP_ID, MAX_MESSAGE_SIZE
 
 use super::Shared;
 use super::listener::{Admitted, Listener};
+use super::tls::TlsIdentity;
 
 /// Device-authentication namespace. Senders issue an `AuthChallenge`
 /// here right after connecting.
 pub(super) const DEVICE_AUTH_NAMESPACE: &str = "urn:x-cast:com.google.cast.tp.deviceauth";
-/// `DeviceAuthMessage { error: AuthError { error_type: INTERNAL_ERROR } }`
-/// in protobuf wire format (field 3, length 2, { field 1 = 0 }).
-const DEVICE_AUTH_ERROR: [u8; 4] = [0x1a, 0x02, 0x08, 0x00];
 /// The id this receiver answers platform messages from.
 const PLATFORM_ID: &str = "receiver-0";
 
@@ -84,22 +83,33 @@ async fn server_send(writer: &ServerWriter, msg: &CastMessage) -> Result<()> {
     Ok(())
 }
 
-/// Answers a device-auth challenge with an auth error: the challenge
-/// must be signed by a Google-issued device certificate, which
-/// third-party receivers cannot have.
+/// Answers a device-auth message: signed with the receiver's device
+/// certificate when it has one, an auth error otherwise. `tls_cert_der`
+/// is the certificate this connection's sender saw.
 pub(super) async fn answer_device_auth(
     writer: &ServerWriter,
+    shared: &Shared,
+    tls_cert_der: &[u8],
     challenge: &CastMessage,
 ) -> Result<()> {
+    let payload = challenge.payload_binary.as_deref().unwrap_or_default();
+    let Some(reply) = shared.device_auth_reply(payload, tls_cert_der) else {
+        tracing::debug!(
+            source = %challenge.source_id,
+            "Chromecast receiver: device-auth message without a challenge ignored"
+        );
+        return Ok(());
+    };
     tracing::debug!(
         source = %challenge.source_id,
-        "Chromecast receiver: device-auth challenge, answering with AuthError"
+        signed = shared.is_signed(),
+        "Chromecast receiver: device-auth challenge answered"
     );
     let reply = CastMessage::new_binary(
         &challenge.destination_id,
         &challenge.source_id,
         DEVICE_AUTH_NAMESPACE,
-        DEVICE_AUTH_ERROR.to_vec(),
+        reply,
     );
     server_send(writer, &reply).await
 }
@@ -341,6 +351,7 @@ impl ControlSession for ChromecastReceiverControl {
             writer,
             buf,
             first,
+            tls,
         } = self.listener.next().await?;
         self.writer = Some(writer.clone());
 
@@ -348,6 +359,7 @@ impl ControlSession for ChromecastReceiverControl {
         self.commands_rx = Some(cmd_rx);
         let ctx = Ctx {
             writer,
+            tls,
             cmd_tx,
             state: self.state.clone(),
             shared: self.shared.clone(),
@@ -472,6 +484,8 @@ impl ChromecastReceiverControl {
 /// What the reader task needs to answer and forward messages.
 struct Ctx {
     writer: ServerWriter,
+    /// The TLS identity this connection was accepted with.
+    tls: Arc<TlsIdentity>,
     cmd_tx: mpsc::Sender<Result<MediaCommand>>,
     state: StateRef,
     shared: Arc<Shared>,
@@ -527,7 +541,7 @@ async fn dispatch(msg: &CastMessage, ctx: &Ctx) -> Result<()> {
     let ns = msg.namespace.as_str();
 
     if ns == DEVICE_AUTH_NAMESPACE {
-        return answer_device_auth(&ctx.writer, msg).await;
+        return answer_device_auth(&ctx.writer, &ctx.shared, &ctx.tls.cert_der, msg).await;
     }
 
     let Some(payload) = msg.payload_utf8.as_deref() else {

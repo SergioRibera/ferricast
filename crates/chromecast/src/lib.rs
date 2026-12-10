@@ -16,7 +16,10 @@ pub use castv2::{
 };
 pub use discovery::ChromecastDiscovery;
 pub use mirroring::{ChromecastMirrorSession, MirrorFailure};
-pub use receiver::{ChromecastReceiver, ChromecastReceiverAdvertiser, ChromecastReceiverControl};
+pub use receiver::{
+    ChromecastReceiver, ChromecastReceiverAdvertiser, ChromecastReceiverControl, DeviceAuth,
+    DeviceAuthError, DeviceAuthFiles,
+};
 pub use session::ChromecastSession;
 
 use ferricast_core::{
