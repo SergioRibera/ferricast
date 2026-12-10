@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -166,6 +166,9 @@ impl Drop for Reservation {
 struct DiscoveryState {
     handles: Vec<Box<dyn ErasedDiscovery>>,
     running: bool,
+    /// Devices added with [`StreamManager::add_device`]; discovery
+    /// stopping does not lose them.
+    added: HashSet<Uuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -506,15 +509,19 @@ impl StreamManager {
             }
         }
         state.running = false;
+        let added = state.added.clone();
         drop(state);
 
-        let lost: Vec<Uuid> = self
-            .devices
-            .write()
-            .await
-            .drain()
-            .map(|(id, _)| id)
+        let mut devices = self.devices.write().await;
+        let lost: Vec<Uuid> = devices
+            .keys()
+            .filter(|id| !added.contains(id))
+            .copied()
             .collect();
+        for id in &lost {
+            devices.remove(id);
+        }
+        drop(devices);
         for id in lost {
             let _ = self.event_tx.send(ManagerEvent::DeviceLost(id)).await;
         }
@@ -572,6 +579,47 @@ impl StreamManager {
     /// the session is already gone.
     pub fn stop_receiver_session(&self, receiver_id: Uuid) -> bool {
         self.receiver.stop_session(receiver_id)
+    }
+
+    /// Add a receiver discovery does not see, such as one entered by
+    /// address. It is reported as [`ManagerEvent::DeviceFound`] like a
+    /// discovered one and stays until [`Self::remove_device`], also
+    /// across [`Self::stop_discovery`]. Adding it again replaces it.
+    ///
+    /// # Errors
+    ///
+    /// [`FerricastError::Protocol`] when no handler for the device's
+    /// protocol is registered, since it could never be cast to.
+    pub async fn add_device(&self, device: Device) -> Result<()> {
+        if !self.protocols.iter().any(|p| p.protocol == device.protocol) {
+            return Err(FerricastError::Protocol(format!(
+                "No handler for {}",
+                device.protocol
+            )));
+        }
+        self.discovery.lock().await.added.insert(device.id);
+        let previous = self
+            .devices
+            .write()
+            .await
+            .insert(device.id, device.clone());
+        if previous.as_ref() != Some(&device) {
+            tracing::info!(name = %device.name, protocol = device.protocol, "Device added");
+            let _ = self.event_tx.send(ManagerEvent::DeviceFound(device)).await;
+        }
+        Ok(())
+    }
+
+    /// Remove a device, reporting [`ManagerEvent::DeviceLost`]. Returns
+    /// whether it was known.
+    pub async fn remove_device(&self, device_id: Uuid) -> bool {
+        self.discovery.lock().await.added.remove(&device_id);
+        let removed = self.devices.write().await.remove(&device_id).is_some();
+        if removed {
+            tracing::info!(?device_id, "Device removed");
+            let _ = self.event_tx.send(ManagerEvent::DeviceLost(device_id)).await;
+        }
+        removed
     }
 
     pub async fn devices(&self) -> Vec<Device> {
@@ -1073,6 +1121,53 @@ mod tests {
         fn stop(&mut self) -> BoxFut<'_, Result<()>> {
             Box::pin(async { Ok(()) })
         }
+    }
+
+    #[tokio::test]
+    async fn added_devices_are_reported_and_survive_discovery_stop() {
+        let (mut manager, discovered) = manager_with(Vec::new()).await;
+        let mut events = manager.take_event_rx().unwrap();
+        let added = device(DeviceCapabilities::default());
+        manager.add_device(added.clone()).await.unwrap();
+        manager.add_device(added.clone()).await.unwrap();
+        let found: Vec<_> = drain(&mut events)
+            .into_iter()
+            .filter_map(|e| match e {
+                ManagerEvent::DeviceFound(d) => Some(d.id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, [added.id], "an unchanged re-add is not news");
+
+        manager.stop_discovery().await.unwrap();
+        let ids: Vec<_> = manager.devices().await.iter().map(|d| d.id).collect();
+        assert_eq!(ids, [added.id]);
+        assert!(
+            drain(&mut events)
+                .iter()
+                .any(|e| matches!(e, ManagerEvent::DeviceLost(id) if *id == discovered.id))
+        );
+
+        assert!(manager.remove_device(added.id).await);
+        assert!(!manager.remove_device(added.id).await);
+        assert!(manager.devices().await.is_empty());
+        let lost: Vec<_> = drain(&mut events)
+            .into_iter()
+            .filter_map(|e| match e {
+                ManagerEvent::DeviceLost(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lost, [added.id]);
+    }
+
+    #[tokio::test]
+    async fn adding_a_device_without_a_handler_fails() {
+        let manager = StreamManager::default();
+        let mut orphan = device(DeviceCapabilities::default());
+        orphan.protocol = "nobody";
+        assert!(manager.add_device(orphan).await.is_err());
+        assert!(manager.devices().await.is_empty());
     }
 
     #[tokio::test]
