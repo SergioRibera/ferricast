@@ -354,6 +354,7 @@ impl Component for CodecsTab {
                     .margin(Gaps::new(24., 0., 0., 0.))
                     .child(IstmoCard {
                         cache: codecs.selection_cache,
+                        publish: codecs.publish_plugin,
                     }),
             )
     }
@@ -483,10 +484,14 @@ impl Component for CodecRow {
     }
 }
 
+/// Whether this build has the istmo codec plugin.
+const PLUGIN: bool = cfg!(feature = "istmo");
+
 /// The istmo codec plugin card and the selection-cache switch.
 #[derive(Clone, Copy, PartialEq)]
 struct IstmoCard {
     cache: bool,
+    publish: bool,
 }
 
 impl Component for IstmoCard {
@@ -496,6 +501,13 @@ impl Component for IstmoCard {
             edit_settings(|s| s.codecs.selection_cache = on);
             notify_restart("The backend-selection cache");
         });
+        let publish = Toggle::new(PLUGIN && self.publish)
+            .enabled(PLUGIN)
+            .on_change(|on| {
+                edit_settings(|s| s.codecs.publish_plugin = on);
+                #[cfg(feature = "istmo")]
+                crate::codec_plugin::set_published(on);
+            });
         let line = |content: &'static str, color: Rgb| text(content, size::LABEL, color);
         card(&p)
             .height(Size::px(160.))
@@ -505,7 +517,11 @@ impl Component for IstmoCard {
                 rect()
                     .margin(Gaps::new(4., 0., 0., 0.))
                     .child(line(
-                        "feature: istmo · crate: ferricast-codec · not in this build",
+                        if PLUGIN {
+                            "feature: istmo · crate: ferricast-codec · on the app's istmo runtime"
+                        } else {
+                            "feature: istmo · crate: ferricast-codec · not in this build"
+                        },
                         p.fg_muted,
                     )),
             )
@@ -523,8 +539,12 @@ impl Component for IstmoCard {
             )
             .child(switch_line(
                 &p,
-                "Publish plugin on daemon start · needs a build with the istmo feature",
-                Toggle::new(false).enabled(false),
+                if PLUGIN {
+                    "Publish the plugin · answers calls to ferricast.codec"
+                } else {
+                    "Publish the plugin · needs a build with the istmo feature"
+                },
+                publish,
                 9.,
             ))
             .child(switch_line(&p, "Backend-selection cache (per-GPU)", cache, 0.))

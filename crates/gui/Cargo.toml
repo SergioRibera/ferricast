@@ -32,8 +32,12 @@ default = [
     "videotoolbox",
     "audiotoolbox",
     "mediacodec",
+    "istmo",
 ]
 chromecast = ["ferricast/chromecast"]
+# The codecs as the istmo plugin `ferricast.codec`, published on the
+# app's runtime while Settings · Codecs has it on.
+istmo = ["ferricast/istmo"]
 airplay = [ "ferricast/airplay" ]
 
 # Encoder backends — forwarded through the umbrella to ferricast-encoder.

@@ -20,6 +20,8 @@ use crate::daemon::PickerRequest;
 
 mod app;
 mod cli;
+#[cfg(feature = "istmo")]
+mod codec_plugin;
 #[cfg(target_os = "linux")]
 mod client;
 #[cfg(target_os = "linux")]
@@ -192,6 +194,8 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     };
     // Before anything else runs, so a crash from here on is recorded.
     recorder::apply(&persisted.diagnostics);
+    #[cfg(feature = "istmo")]
+    codec_plugin::install(&istmo.runtime, persisted.codecs.publish_plugin);
     let library_store = library::LibraryStore::open(&istmo.runtime)
         .await
         .inspect_err(|err| tracing::warn!("library store unavailable: {err}"))
