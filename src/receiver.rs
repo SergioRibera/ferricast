@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{Mutex, mpsc, watch};
@@ -30,6 +30,35 @@ use ferricast_core::{
 };
 
 use crate::manager::ManagerEvent;
+use session::{Notice, SessionRegistry};
+
+/// The user's answer to an incoming cast that asked for confirmation
+/// ([`ManagerEvent::ReceiverIncoming`] with `confirm_within` set).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IncomingDecision {
+    Accept,
+    Reject,
+}
+
+/// How long a new sender waits for the user's Accept/Reject; zero
+/// means senders are accepted without asking. Shared with running
+/// supervisors so a change applies to the next sender.
+#[derive(Default)]
+pub(crate) struct ConfirmWindow(AtomicU64);
+
+impl ConfirmWindow {
+    pub(crate) fn set(&self, window: Option<Duration>) {
+        let ms = window.map_or(0, |w| u64::try_from(w.as_millis()).unwrap_or(u64::MAX).max(1));
+        self.0.store(ms, Ordering::Relaxed);
+    }
+
+    pub(crate) fn get(&self) -> Option<Duration> {
+        match self.0.load(Ordering::Relaxed) {
+            0 => None,
+            ms => Some(Duration::from_millis(ms)),
+        }
+    }
+}
 
 type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -191,7 +220,9 @@ pub(crate) struct ReceiverHost {
     active_receivers: Arc<Mutex<HashMap<Uuid, ActiveReceiver>>>,
     receivers_running: bool,
     /// Sessions alive across every protocol.
-    sessions: Arc<AtomicUsize>,
+    sessions: Arc<SessionRegistry>,
+    /// Whether new senders wait for the user's confirmation.
+    confirm: Arc<ConfirmWindow>,
     /// Which GPU the video decoders run on.
     pub(crate) gpu: GpuPreference,
 }
@@ -209,7 +240,9 @@ struct PipelineCtx {
     /// latest LOAD wins, the previous one is interrupted).
     playback: session::PlaybackOwner,
     /// Sessions alive across every protocol.
-    sessions: Arc<AtomicUsize>,
+    sessions: Arc<SessionRegistry>,
+    /// Whether new senders wait for the user's confirmation.
+    confirm: Arc<ConfirmWindow>,
     /// Which GPU the video decoders run on.
     gpu: GpuPreference,
 }
@@ -286,7 +319,24 @@ impl ReceiverHost {
     }
 
     pub(crate) fn session_count(&self) -> usize {
-        self.sessions.load(Ordering::Relaxed)
+        self.sessions.len()
+    }
+
+    /// Make new senders wait up to `window` for the user's
+    /// Accept/Reject (`None`: accept them at once).
+    pub(crate) fn set_confirm_window(&self, window: Option<Duration>) {
+        self.confirm.set(window);
+    }
+
+    /// Answer the confirmation of session `receiver_id`; `false` when
+    /// that session is gone.
+    pub(crate) fn answer_incoming(&self, receiver_id: Uuid, decision: IncomingDecision) -> bool {
+        self.sessions.notify(receiver_id, Notice::Decision(decision))
+    }
+
+    /// End session `receiver_id`; `false` when it is gone.
+    pub(crate) fn stop_session(&self, receiver_id: Uuid) -> bool {
+        self.sessions.notify(receiver_id, Notice::Stop)
     }
 
     pub(crate) fn registered_receivers(&self) -> Vec<&'static str> {
@@ -353,6 +403,7 @@ impl ReceiverHost {
                 event_tx: event_tx.clone(),
                 playback: session::PlaybackOwner::default(),
                 sessions: self.sessions.clone(),
+                confirm: self.confirm.clone(),
                 gpu: self.gpu.clone(),
             });
             let (cancel_tx, cancel_rx) = mpsc::channel::<()>(1);

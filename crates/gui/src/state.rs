@@ -468,6 +468,7 @@ impl AppState {
                 receiver_id,
                 protocol,
                 remote,
+                ..
             } => {
                 self.receiver.protocols.insert(*receiver_id, protocol);
                 self.receiver.incoming.push(IncomingRequest {

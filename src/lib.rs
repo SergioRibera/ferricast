@@ -44,6 +44,7 @@ mod stream;
 mod test_support;
 
 pub use manager::{ManagerEvent, StreamManager, StreamManagerBuilder};
+pub use receiver::IncomingDecision;
 
 // Re-export the entirety of `ferricast-core`. This crate is the
 // trait + type contract that every other crate in the workspace

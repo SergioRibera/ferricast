@@ -16,7 +16,7 @@ use ferricast_core::{
     VideoEncoder,
 };
 
-use crate::receiver::ReceiverHost;
+use crate::receiver::{IncomingDecision, ReceiverHost};
 
 type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -241,10 +241,17 @@ pub enum ManagerEvent {
     /// control channel. Fired before any LOAD command arrives — at
     /// this point we know who connected but not what they want to
     /// play. UI can open a "Connecting…" placeholder.
+    ///
+    /// `confirm_within` is set when the manager asks for confirmation
+    /// ([`StreamManager::set_incoming_confirmation`]): the session
+    /// holds the sender until [`StreamManager::answer_incoming`] is
+    /// called with its `receiver_id`, and rejects it when that window
+    /// runs out. `None`: the sender is already accepted.
     ReceiverIncoming {
         receiver_id: Uuid,
         protocol: &'static str,
         remote: RemoteSender,
+        confirm_within: Option<Duration>,
     },
     /// A sender asks to pair with a PIN (AirPlay `pair-pin-start`, Wi-Fi
     /// Direct provisioning): show `Some(pin)` to the user, who types it
@@ -540,6 +547,31 @@ impl StreamManager {
     #[must_use]
     pub fn receiver_session_count(&self) -> usize {
         self.receiver.session_count()
+    }
+
+    /// Make every new sender wait up to `window` for the user to accept
+    /// it ([`ManagerEvent::ReceiverIncoming`] carries the window, and
+    /// silence until it ends is a rejection). `None`, the default,
+    /// accepts senders at once, which is what headless hosts want.
+    /// Applies to senders that connect from now on.
+    pub fn set_incoming_confirmation(&self, window: Option<Duration>) {
+        self.receiver.set_confirm_window(window);
+    }
+
+    /// Accept or reject the sender of receiver session `receiver_id`.
+    /// A rejected sender's control connection is closed and the session
+    /// ends with [`ManagerEvent::ReceiverStopped`]. Returns `false` when
+    /// the session is gone (the sender left, the window ran out).
+    pub fn answer_incoming(&self, receiver_id: Uuid, decision: IncomingDecision) -> bool {
+        self.receiver.answer_incoming(receiver_id, decision)
+    }
+
+    /// End receiver session `receiver_id` from this side: playback
+    /// stops, the sender's connection is closed and
+    /// [`ManagerEvent::ReceiverStopped`] follows. Returns `false` when
+    /// the session is already gone.
+    pub fn stop_receiver_session(&self, receiver_id: Uuid) -> bool {
+        self.receiver.stop_session(receiver_id)
     }
 
     pub async fn devices(&self) -> Vec<Device> {
@@ -935,6 +967,14 @@ impl StreamManagerBuilder {
         self
     }
 
+    /// Make new senders wait up to `window` for the user's Accept or
+    /// Reject. See [`StreamManager::set_incoming_confirmation`].
+    #[must_use]
+    pub fn with_incoming_confirmation(self, window: Duration) -> Self {
+        self.manager.set_incoming_confirmation(Some(window));
+        self
+    }
+
     /// Run the hardware encoders and decoders on `gpu` (see
     /// [`GpuPreference`]; `FERRICAST_GPU` overrides `Auto` at run time).
     #[must_use]
@@ -1208,5 +1248,294 @@ mod tests {
             manager.stop_stream(device.id).await,
             Err(FerricastError::NoActiveSession)
         ));
+    }
+
+    /// A receiver protocol whose senders are scripted by the test: each
+    /// [`FakeConn`] sent on `incoming` is one sender connecting.
+    mod fake_receiver {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use ferricast_core::{
+            AdvertiseInfo, Advertiser, Codec, ControlSession, MediaCommand, MediaInfo,
+            MediaPacket, MediaPuller, PlaybackState, PullSpec, ReceiverProtocol,
+        };
+
+        use super::*;
+
+        pub(super) struct FakeConn {
+            pub(super) remote: RemoteSender,
+            pub(super) commands: mpsc::Receiver<MediaCommand>,
+            pub(super) closed: Arc<AtomicBool>,
+        }
+
+        pub(super) struct FakeAdvertiser;
+
+        impl Advertiser for FakeAdvertiser {
+            const PROTOCOL: &'static str = "fake";
+            async fn start(&mut self, _info: AdvertiseInfo) -> Result<()> {
+                Ok(())
+            }
+            async fn stop(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn is_running(&self) -> bool {
+                true
+            }
+        }
+
+        pub(super) struct FakeControl {
+            incoming: Arc<Mutex<mpsc::Receiver<FakeConn>>>,
+            conn: Option<FakeConn>,
+        }
+
+        impl ControlSession for FakeControl {
+            async fn accept(&mut self) -> Result<RemoteSender> {
+                let conn = self.incoming.lock().await.recv().await;
+                let conn =
+                    conn.ok_or_else(|| FerricastError::Receiver("no more senders".into()))?;
+                let remote = conn.remote.clone();
+                self.conn = Some(conn);
+                Ok(remote)
+            }
+            async fn next_command(&mut self) -> Result<MediaCommand> {
+                let Some(conn) = self.conn.as_mut() else {
+                    return std::future::pending().await;
+                };
+                conn.commands
+                    .recv()
+                    .await
+                    .ok_or_else(|| FerricastError::RemoteStopped("sender left".into()))
+            }
+            async fn report_state(&mut self, _state: PlaybackState) -> Result<()> {
+                Ok(())
+            }
+            async fn close(&mut self) -> Result<()> {
+                if let Some(conn) = &self.conn {
+                    conn.closed.store(true, Ordering::SeqCst);
+                }
+                Ok(())
+            }
+            fn is_alive(&self) -> bool {
+                self.conn.is_some()
+            }
+        }
+
+        pub(super) struct FakePuller;
+
+        impl MediaPuller for FakePuller {
+            async fn open(&mut self, _spec: PullSpec) -> Result<MediaInfo> {
+                Err(FerricastError::Receiver("nothing to pull".into()))
+            }
+            async fn next(&mut self) -> Result<MediaPacket> {
+                Err(FerricastError::Receiver("nothing to pull".into()))
+            }
+            async fn seek(&mut self, _position_us: u64) -> Result<()> {
+                Ok(())
+            }
+            async fn close(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        pub(super) struct FakeReceiver {
+            pub(super) incoming: Arc<Mutex<mpsc::Receiver<FakeConn>>>,
+        }
+
+        impl ReceiverProtocol for FakeReceiver {
+            const PROTOCOL: &'static str = "fake";
+            const SUPPORTED_CODECS: &'static [Codec] = &[Codec::H264];
+            type Advertiser = FakeAdvertiser;
+            type Control = FakeControl;
+            type Puller = FakePuller;
+
+            fn create_advertiser(&self) -> FakeAdvertiser {
+                FakeAdvertiser
+            }
+            fn create_control(&self) -> Result<FakeControl> {
+                Ok(FakeControl {
+                    incoming: self.incoming.clone(),
+                    conn: None,
+                })
+            }
+            fn create_puller(&self) -> Result<FakePuller> {
+                Ok(FakePuller)
+            }
+            fn advertise_info(&self) -> AdvertiseInfo {
+                AdvertiseInfo {
+                    friendly_name: "fake".into(),
+                    port: 0,
+                    capabilities: DeviceCapabilities::default(),
+                    device_id: "fake".into(),
+                    icon: bytes::Bytes::new(),
+                    txt: HashMap::new(),
+                }
+            }
+        }
+    }
+
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use fake_receiver::{FakeConn, FakeReceiver};
+    use ferricast_core::MediaCommand;
+
+    /// One connected sender: feed it commands, see whether we closed it.
+    struct Sender {
+        commands: mpsc::Sender<MediaCommand>,
+        closed: Arc<AtomicBool>,
+    }
+
+    struct ReceiverHarness {
+        manager: StreamManager,
+        events: mpsc::Receiver<ManagerEvent>,
+        connect: mpsc::Sender<FakeConn>,
+    }
+
+    impl ReceiverHarness {
+        async fn start(confirm: Option<Duration>) -> Self {
+            let (connect, incoming) = mpsc::channel(4);
+            let mut manager = StreamManager::default();
+            manager.register_receiver_instance(FakeReceiver {
+                incoming: Arc::new(Mutex::new(incoming)),
+            });
+            manager.set_sink_factory(|_, _| async {
+                Err::<Box<dyn FrameSink>, _>(FerricastError::Receiver("no sink".into()))
+            });
+            manager.set_incoming_confirmation(confirm);
+            let events = manager.take_event_rx().unwrap();
+            manager.start_receivers().await.unwrap();
+            Self {
+                manager,
+                events,
+                connect,
+            }
+        }
+
+        async fn connect(&self) -> Sender {
+            let (commands, rx) = mpsc::channel(8);
+            let closed = Arc::new(AtomicBool::new(false));
+            self.connect
+                .send(FakeConn {
+                    remote: RemoteSender {
+                        id: Uuid::new_v4(),
+                        addr: std::net::IpAddr::from([192, 168, 1, 20]),
+                        name: Some("Sergio's Mac".into()),
+                    },
+                    commands: rx,
+                    closed: closed.clone(),
+                })
+                .await
+                .unwrap();
+            Sender { commands, closed }
+        }
+
+        async fn next_event(&mut self) -> ManagerEvent {
+            tokio::time::timeout(Duration::from_mins(1), self.events.recv())
+                .await
+                .expect("an event in time")
+                .expect("event channel open")
+        }
+
+        /// The incoming event of the next sender: its id and window.
+        async fn incoming(&mut self) -> (Uuid, Option<Duration>) {
+            loop {
+                if let ManagerEvent::ReceiverIncoming {
+                    receiver_id,
+                    confirm_within,
+                    ..
+                } = self.next_event().await
+                {
+                    return (receiver_id, confirm_within);
+                }
+            }
+        }
+
+        async fn stopped(&mut self) -> Uuid {
+            loop {
+                match self.next_event().await {
+                    ManagerEvent::ReceiverStopped { receiver_id } => return receiver_id,
+                    ManagerEvent::ReceiverError { message, .. } => panic!("error: {message}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn without_confirmation_senders_are_accepted_at_once() {
+        let mut h = ReceiverHarness::start(None).await;
+        let sender = h.connect().await;
+        let (_, confirm_within) = h.incoming().await;
+        assert_eq!(confirm_within, None);
+        // The session reads commands right away: a disconnect ends it.
+        drop(sender.commands);
+        h.stopped().await;
+        h.manager.stop_receivers().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejected_sender_is_closed_and_the_session_ends() {
+        let mut h = ReceiverHarness::start(Some(Duration::from_secs(15))).await;
+        let sender = h.connect().await;
+        let (id, confirm_within) = h.incoming().await;
+        assert_eq!(confirm_within, Some(Duration::from_secs(15)));
+        assert_eq!(h.manager.receiver_session_count(), 1);
+        assert!(h.manager.answer_incoming(id, IncomingDecision::Reject));
+        assert_eq!(h.stopped().await, id);
+        assert!(sender.closed.load(Ordering::SeqCst));
+        assert_eq!(h.manager.receiver_session_count(), 0);
+        assert!(!h.manager.answer_incoming(id, IncomingDecision::Accept));
+        h.manager.stop_receivers().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn accepted_sender_keeps_its_session_until_stopped_here() {
+        let mut h = ReceiverHarness::start(Some(Duration::from_secs(15))).await;
+        let sender = h.connect().await;
+        let (id, _) = h.incoming().await;
+        // Commands sent while the user decides wait for the answer.
+        sender.commands.send(MediaCommand::GetStatus).await.unwrap();
+        assert!(h.manager.answer_incoming(id, IncomingDecision::Accept));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!sender.closed.load(Ordering::SeqCst));
+        assert_eq!(h.manager.receiver_session_count(), 1);
+        assert!(h.manager.stop_receiver_session(id));
+        assert_eq!(h.stopped().await, id);
+        assert!(sender.closed.load(Ordering::SeqCst));
+        h.manager.stop_receivers().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unanswered_sender_is_rejected_when_the_window_ends() {
+        let mut h = ReceiverHarness::start(Some(Duration::from_secs(15))).await;
+        let sender = h.connect().await;
+        let (id, _) = h.incoming().await;
+        tokio::time::sleep(Duration::from_secs(14)).await;
+        assert!(!sender.closed.load(Ordering::SeqCst));
+        assert_eq!(h.stopped().await, id);
+        assert!(sender.closed.load(Ordering::SeqCst));
+        h.manager.stop_receivers().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pairing_codes_reach_the_user_while_the_cast_waits() {
+        let mut h = ReceiverHarness::start(Some(Duration::from_secs(15))).await;
+        let sender = h.connect().await;
+        let (id, _) = h.incoming().await;
+        sender
+            .commands
+            .send(MediaCommand::PairingPin(Some("4821".into())))
+            .await
+            .unwrap();
+        let pin = loop {
+            if let ManagerEvent::ReceiverPin { receiver_id, pin } = h.next_event().await {
+                assert_eq!(receiver_id, id);
+                break pin;
+            }
+        };
+        assert_eq!(pin.as_deref(), Some("4821"));
+        // The sender leaving while the user decides ends the session.
+        drop(sender.commands);
+        assert_eq!(h.stopped().await, id);
+        h.manager.stop_receivers().await.unwrap();
     }
 }

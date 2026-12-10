@@ -579,6 +579,7 @@ fn run_window(daemon: &mut Daemon) {
                                 receiver_id,
                                 protocol,
                                 remote,
+                                ..
                             } => {
                                 tracing::info!(protocol, sender = %remote.addr, "receiver: sender connected");
                                 Some(UiCommand::ReceiverSession {

@@ -5,8 +5,8 @@
 //! Every exit path stops the pump, and a LOAD that fails is reported
 //! to the sender (`LOAD_FAILED`) without dropping the connection.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -22,7 +22,8 @@ use ferricast_demuxer::ProgressivePuller;
 
 use super::pump::{self, PumpCmd, PumpEnd, PumpParts, Timeline};
 use super::{
-    ErasedAudioDecoder, ErasedControlSession, ErasedPuller, ErasedVideoDecoder, PipelineCtx,
+    ErasedAudioDecoder, ErasedControlSession, ErasedPuller, ErasedVideoDecoder, IncomingDecision,
+    PipelineCtx,
 };
 use crate::manager::ManagerEvent;
 
@@ -30,10 +31,49 @@ use crate::manager::ManagerEvent;
 /// decoder setup + sink). The puller's own retries end well before.
 const LOAD_TIMEOUT: Duration = Duration::from_mins(1);
 
-/// Messages one session sends another.
-enum Notice {
+/// Messages a session gets from another session or from the manager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Notice {
     /// Another session loaded media: stop playing.
     Preempted,
+    /// The user answered the incoming-cast confirmation.
+    Decision(IncomingDecision),
+    /// The user ended the session from this side.
+    Stop,
+}
+
+/// Every live session by receiver id, so the manager can reach one
+/// (answer its confirmation, stop it) and count them.
+#[derive(Default)]
+pub(super) struct SessionRegistry {
+    live: Mutex<HashMap<Uuid, mpsc::Sender<Notice>>>,
+}
+
+impl SessionRegistry {
+    fn register(self: &Arc<Self>, id: Uuid, notices: mpsc::Sender<Notice>) -> LiveSession {
+        self.live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, notices);
+        LiveSession {
+            registry: self.clone(),
+            id,
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
+    /// Hands `notice` to the session `id`; `false` when no such session
+    /// is alive (or its queue is full, which only a flood can cause).
+    pub(super) fn notify(&self, id: Uuid, notice: Notice) -> bool {
+        self.live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .is_some_and(|tx| tx.try_send(notice).is_ok())
+    }
 }
 
 /// Tracks which session owns playback. Cast semantics: the latest
@@ -186,20 +226,28 @@ enum End {
     Failed(FerricastError),
 }
 
-/// Counts a session as alive from creation until it is dropped.
-struct LiveSession(Arc<AtomicUsize>);
-
-impl LiveSession {
-    fn new(counter: &Arc<AtomicUsize>) -> Self {
-        counter.fetch_add(1, Ordering::Relaxed);
-        Self(counter.clone())
-    }
+/// Keeps a session in the registry from creation until it is dropped.
+struct LiveSession {
+    registry: Arc<SessionRegistry>,
+    id: Uuid,
 }
 
 impl Drop for LiveSession {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.registry
+            .live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
     }
+}
+
+/// How the wait for the user's Accept/Reject ended.
+enum Gate {
+    Accepted,
+    Rejected,
+    /// The sender left or the receiver shut down while waiting.
+    Ended(End),
 }
 
 pub(super) struct Session {
@@ -222,6 +270,8 @@ pub(super) struct Session {
     volume: Volume,
     /// The loaded media, kept for status reports after the pump ends.
     media: Option<LoadedMedia>,
+    /// Commands the sender sent while the user was still deciding.
+    held: VecDeque<MediaCommand>,
 }
 
 /// What status reports say about the loaded media.
@@ -240,12 +290,13 @@ impl Session {
         shutdown: watch::Receiver<bool>,
     ) -> Self {
         let (notice_tx, notice_rx) = mpsc::channel(4);
+        let receiver_id = Uuid::new_v4();
         Self {
-            _live: LiveSession::new(&ctx.sessions),
+            _live: ctx.sessions.register(receiver_id, notice_tx.clone()),
             ctx,
             control,
             remote,
-            receiver_id: Uuid::new_v4(),
+            receiver_id,
             seq: NEXT_SESSION_SEQ.fetch_add(1, Ordering::Relaxed),
             shutdown,
             notice_tx,
@@ -259,6 +310,7 @@ impl Session {
                 muted: false,
             },
             media: None,
+            held: VecDeque::new(),
         }
     }
 
@@ -270,14 +322,27 @@ impl Session {
             sender_addr = %self.remote.addr,
             "receiver: remote sender connected"
         );
+        let confirm_within = self.ctx.confirm.get();
         self.event(ManagerEvent::ReceiverIncoming {
             receiver_id: self.receiver_id,
             protocol,
             remote: self.remote.clone(),
+            confirm_within,
         })
         .await;
 
-        let end = self.command_loop().await;
+        let gate = match confirm_within {
+            Some(window) => self.await_decision(window).await,
+            None => Gate::Accepted,
+        };
+        let end = match gate {
+            Gate::Accepted => self.command_loop().await,
+            Gate::Rejected => {
+                tracing::info!(protocol, sender_addr = %self.remote.addr, "receiver: incoming cast rejected");
+                End::Normal
+            }
+            Gate::Ended(end) => end,
+        };
 
         // Whatever ended the loop, the pump and any pending load go.
         self.loading = None;
@@ -321,7 +386,57 @@ impl Session {
         .await;
     }
 
+    /// Holds the connection until the user accepts or rejects it, or
+    /// `window` runs out (a rejection). The sender's commands keep
+    /// being read so the connection stays responsive; pairing codes go
+    /// out at once (the user may need one to finish connecting), the
+    /// rest wait for the answer.
+    async fn await_decision(&mut self, window: Duration) -> Gate {
+        let deadline = tokio::time::sleep(window);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                () = &mut deadline => {
+                    tracing::info!(receiver_id = %self.receiver_id, "receiver: nobody answered the incoming cast");
+                    return Gate::Rejected;
+                }
+                changed = self.shutdown.changed() => {
+                    if changed.is_err() || *self.shutdown.borrow() {
+                        return Gate::Ended(End::Normal);
+                    }
+                }
+                Some(notice) = self.notice_rx.recv() => match notice {
+                    Notice::Decision(IncomingDecision::Accept) => return Gate::Accepted,
+                    Notice::Decision(IncomingDecision::Reject) | Notice::Stop => {
+                        return Gate::Rejected;
+                    }
+                    Notice::Preempted => {}
+                },
+                cmd = self.control.next_command() => match cmd {
+                    Ok(MediaCommand::PairingPin(pin)) => {
+                        self.event(ManagerEvent::ReceiverPin {
+                            receiver_id: self.receiver_id,
+                            pin,
+                        })
+                        .await;
+                    }
+                    Ok(cmd) => self.held.push_back(cmd),
+                    Err(FerricastError::RemoteStopped(reason)) => {
+                        tracing::info!(%reason, "receiver: sender left before the cast was accepted");
+                        return Gate::Ended(End::Normal);
+                    }
+                    Err(e) => return Gate::Ended(End::Failed(e)),
+                },
+            }
+        }
+    }
+
     async fn command_loop(&mut self) -> End {
+        while let Some(cmd) = self.held.pop_front() {
+            if let Some(end) = self.on_command(cmd).await {
+                return end;
+            }
+        }
         loop {
             tokio::select! {
                 changed = self.shutdown.changed() => {
@@ -329,13 +444,21 @@ impl Session {
                         return End::Normal;
                     }
                 }
-                Some(Notice::Preempted) = self.notice_rx.recv() => {
-                    tracing::info!(receiver_id = %self.receiver_id, "receiver: playback taken over by another sender");
-                    let had_media = self.loading.take().is_some() | self.stop_pump().await;
-                    if had_media {
-                        self.report(PlaybackState::Idle).await;
+                Some(notice) = self.notice_rx.recv() => match notice {
+                    Notice::Preempted => {
+                        tracing::info!(receiver_id = %self.receiver_id, "receiver: playback taken over by another sender");
+                        let had_media = self.loading.take().is_some() | self.stop_pump().await;
+                        if had_media {
+                            self.report(PlaybackState::Idle).await;
+                        }
                     }
-                }
+                    Notice::Stop => {
+                        tracing::info!(receiver_id = %self.receiver_id, "receiver: session stopped on this side");
+                        return End::Normal;
+                    }
+                    // Late answer to a confirmation already settled.
+                    Notice::Decision(_) => {}
+                },
                 loaded = join_loading(&mut self.loading) => {
                     self.loading = None;
                     self.on_loaded(loaded).await;
