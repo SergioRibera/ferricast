@@ -43,14 +43,17 @@ impl App for ReceiverScreen {
         let bounds = use_state(HashMap::<u32, Bounds>::new);
         let inputs = Inputs::use_ids();
 
-        let (incoming, pin, host) = {
+        let (incoming, pin, host, casting) = {
             let state = radio.read();
             (
                 state.receiver.incoming.first().cloned(),
                 state.receiver.pin.clone(),
                 state.receiver.host.clone(),
+                state.receiver.on_screen,
             )
         };
+        // A cast takes the whole screen; the gallery waits under nothing.
+        let cast = casting.and_then(|_| super::screen_cast());
         let waiting = incoming.as_ref().map(|r| r.receiver_id);
 
         // Settings asked for the editor.
@@ -73,7 +76,7 @@ impl App for ReceiverScreen {
 
         let on_key = move |e: Event<KeyboardEventData>| {
             let mut station = Services::get().station;
-            if waiting.is_none() {
+            if waiting.is_none() && casting.is_none() {
                 let typing = inputs.typing();
                 let ctrl = e.modifiers.ctrl() || e.modifiers.meta();
                 if editor.peek().is_some() {
@@ -153,16 +156,19 @@ impl App for ReceiverScreen {
             .background(Color::from(tv::CANVAS))
             .on_sized(on_sized)
             .on_global_key_down(on_key)
-            .child(Ambient {
+            .map(cast, |el, cast| el.child(rect().expanded().key(cast.remote_id()).child(cast)))
+            .maybe_child(casting.is_none().then_some(Ambient {
                 tv,
                 stage: Some(Stage { editor, bounds }),
-            })
-            .maybe_child(editor.read().is_some().then_some(Editor {
-                state: editor,
-                tv,
-                bounds,
-                inputs,
             }))
+            .maybe_child(
+                (casting.is_none() && editor.read().is_some()).then_some(Editor {
+                    state: editor,
+                    tv,
+                    bounds,
+                    inputs,
+                }),
+            )
             .map(offline, |el, interface| {
                 el.child(
                     overlay()

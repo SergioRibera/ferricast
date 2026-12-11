@@ -408,8 +408,11 @@ impl FrameSink for WindowSink {
     }
 }
 
+/// One cast as a view: its picture, its sound and the overlay over them.
+/// In a window of its own ([`ReceiverWindowApp`]) or on the reception
+/// screen.
 #[derive(Clone)]
-pub struct ReceiverWindowApp {
+pub struct LiveView {
     remote: RemoteSender,
     info: MediaInfo,
     counters: Arc<ReceiverCounters>,
@@ -424,7 +427,19 @@ pub struct ReceiverWindowApp {
     audio_rx: std::rc::Rc<std::cell::RefCell<Option<mpsc::Receiver<AudioBuf>>>>,
 }
 
-impl ReceiverWindowApp {
+impl PartialEq for LiveView {
+    fn eq(&self, other: &Self) -> bool {
+        self.remote.id == other.remote.id && std::rc::Rc::ptr_eq(&self.renderer, &other.renderer)
+    }
+}
+
+impl LiveView {
+    /// The remote sender this cast comes from.
+    #[must_use]
+    pub fn remote_id(&self) -> uuid::Uuid {
+        self.remote.id
+    }
+
     pub fn new(
         remote: RemoteSender,
         info: MediaInfo,
@@ -443,10 +458,19 @@ impl ReceiverWindowApp {
     }
 }
 
+/// A cast in a window of its own.
+pub struct ReceiverWindowApp(LiveView);
+
 impl App for ReceiverWindowApp {
+    fn render(&self) -> impl IntoElement {
+        self.0.clone()
+    }
+}
+
+impl Component for LiveView {
     #[expect(
         clippy::too_many_lines,
-        reason = "the window's layout reads top to bottom"
+        reason = "the view's layout reads top to bottom"
     )]
     fn render(&self) -> impl IntoElement {
         let remote = self.remote.clone();
@@ -647,17 +671,13 @@ impl App for ReceiverWindowApp {
 /// pump can close it when the receiver stops.
 pub async fn open_receiver_window(
     platform: Platform,
-    remote: RemoteSender,
-    info: MediaInfo,
-    counters: Arc<ReceiverCounters>,
-    video_rx: VideoReceiver,
-    audio_rx: mpsc::Receiver<AudioBuf>,
+    view: LiveView,
 ) -> freya::winit::window::WindowId {
-    let title = receiver_title(&remote, &info);
+    let title = receiver_title(&view.remote, &view.info);
     // Over the reception screen the cast takes its monitor, covering the
     // screen; when the cast window closes the screen shows again.
     let reception = crate::receiver::fullscreen_live(&crate::services::Services::get().station);
-    let app = ReceiverWindowApp::new(remote, info, counters, video_rx, audio_rx);
+    let app = ReceiverWindowApp(view);
     let mut config = crate::services::app_window(WindowConfig::new_app(app))
         .with_size(720., 480.)
         .with_background(Color::BLACK)

@@ -233,6 +233,9 @@ pub struct ReceiverState {
     pub playing: HashSet<Uuid>,
     /// The fullscreen receiver screen, while it is open.
     pub screen: Option<freya::winit::window::WindowId>,
+    /// The remote sender whose cast the reception screen shows, while it
+    /// shows one (the view itself: `crate::receiver::screen_cast`).
+    pub on_screen: Option<Uuid>,
     /// Name of every connected sender, by receiver session.
     pub senders: HashMap<Uuid, String>,
     /// The PIN a sender asked this screen to show, while it waits.

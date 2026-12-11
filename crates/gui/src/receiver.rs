@@ -19,6 +19,7 @@ use freya::winit::event_loop::ActiveEventLoop;
 use freya::winit::monitor::{Fullscreen, MonitorHandle};
 use uuid::Uuid;
 
+use crate::receiver_window::LiveView;
 use crate::state::{AppChannel, AppState};
 
 pub use live::LiveOverlay;
@@ -121,7 +122,12 @@ pub fn move_screen(station: &RadioStation<AppState, AppChannel>, name: Option<St
 #[must_use]
 pub fn screen_config(mut station: RadioStation<AppState, AppChannel>) -> WindowConfig {
     let monitor = chosen_monitor(&station);
-    crate::services::app_window(WindowConfig::new_app(screen::ReceiverScreen))
+    // Casts are drawn here too: the renderer their frames are best on.
+    let mut config = crate::services::app_window(WindowConfig::new_app(screen::ReceiverScreen));
+    if let Some(renderer) = crate::receiver_window::VideoReceiver::preferred_renderer() {
+        config = config.with_renderer(renderer);
+    }
+    config
         .with_title("ferricast receiver")
         .with_app_id("rs.sergioribera.ferricast.Receiver")
         .with_size(1200., 720.)
@@ -130,6 +136,8 @@ pub fn screen_config(mut station: RadioStation<AppState, AppChannel>) -> WindowC
             attrs.with_fullscreen(Some(reception_fullscreen(event_loop, monitor.as_deref())))
         })
         .with_on_close(move |_, _| {
+            // A cast shown here ends with the screen.
+            clear_screen_cast(&mut station);
             station.write_channel(AppChannel::Receiver).receiver.screen = None;
             CloseDecision::Close
         })
@@ -155,6 +163,53 @@ pub fn on_session(station: &RadioStation<AppState, AppChannel>, receiver_id: Uui
     if waiting {
         show_screen(station);
     }
+}
+
+thread_local! {
+    /// The cast the reception screen shows, while it shows one. UI thread
+    /// only: the view holds the cast's receivers.
+    static ON_SCREEN: std::cell::RefCell<Option<LiveView>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Show `view` on the open reception screen. `view` back, for a window
+/// of its own, when there is no screen or it already shows a cast.
+#[must_use]
+pub fn cast_on_screen(
+    station: &RadioStation<AppState, AppChannel>,
+    view: LiveView,
+) -> Option<LiveView> {
+    let mut station = *station;
+    let free = {
+        let state = station.peek();
+        state.receiver.screen.is_some() && state.receiver.on_screen.is_none()
+    };
+    if !free {
+        return Some(view);
+    }
+    let remote = view.remote_id();
+    ON_SCREEN.with(|slot| *slot.borrow_mut() = Some(view));
+    station.write_channel(AppChannel::Receiver).receiver.on_screen = Some(remote);
+    None
+}
+
+/// The cast of remote sender `remote_id` ended: the reception screen
+/// goes back to waiting if it showed it.
+pub fn cast_ended(station: &RadioStation<AppState, AppChannel>, remote_id: Uuid) {
+    let mut station = *station;
+    if station.peek().receiver.on_screen == Some(remote_id) {
+        clear_screen_cast(&mut station);
+    }
+}
+
+/// The cast the reception screen shows, while it shows one.
+#[must_use]
+pub fn screen_cast() -> Option<LiveView> {
+    ON_SCREEN.with(|slot| slot.borrow().clone())
+}
+
+fn clear_screen_cast(station: &mut RadioStation<AppState, AppChannel>) {
+    ON_SCREEN.with(|slot| slot.borrow_mut().take());
+    station.write_channel(AppChannel::Receiver).receiver.on_screen = None;
 }
 
 /// The monitor an open reception screen is on, by name (`None`: the

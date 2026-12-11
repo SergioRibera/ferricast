@@ -122,17 +122,21 @@ async fn run_window_listener(
                     "opening receiver window"
                 );
                 let remote_id = req.remote.id;
-                let wid = receiver_window::open_receiver_window(
-                    platform.clone(),
+                let view = receiver_window::LiveView::new(
                     req.remote,
                     req.info,
                     req.counters,
                     req.video_rx,
                     req.audio_rx,
-                )
-                .await;
-                if let Some(old) = windows.insert(remote_id, wid) {
-                    platform.close_window(old);
+                );
+                // On the reception screen when it is open and free, else in
+                // a window of its own.
+                let station = crate::services::Services::get().station;
+                if let Some(view) = crate::receiver::cast_on_screen(&station, view) {
+                    let wid = receiver_window::open_receiver_window(platform.clone(), view).await;
+                    if let Some(old) = windows.insert(remote_id, wid) {
+                        platform.close_window(old);
+                    }
                 }
             }
             cmd = cmd_rx.recv() => match cmd {
@@ -159,10 +163,11 @@ async fn run_window_listener(
                     if let Some(wid) = pins.remove(&receiver_id) {
                         platform.close_window(wid);
                     }
-                    if let Some(remote_id) = sessions.remove(&receiver_id)
-                        && let Some(wid) = windows.remove(&remote_id)
-                    {
-                        platform.close_window(wid);
+                    if let Some(remote_id) = sessions.remove(&receiver_id) {
+                        if let Some(wid) = windows.remove(&remote_id) {
+                            platform.close_window(wid);
+                        }
+                        crate::receiver::cast_ended(&crate::services::Services::get().station, remote_id);
                     }
                 }
             },
