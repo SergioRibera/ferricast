@@ -814,6 +814,8 @@ fn editor_snapshots(sources: &Sources) {
     for (name, size, selected, popover) in [
         ("reception-editor", (1200., 720.), Some(3), Popover::None),
         ("reception-editor-1080p", (1920., 1080.), Some(3), Popover::None),
+        ("reception-editor-portrait", (1080., 1920.), Some(3), Popover::None),
+        ("reception-editor-portrait-time", (1080., 1920.), Some(1), Popover::None),
         ("reception-editor-fonts", (1200., 720.), Some(3), Popover::Font),
         ("reception-editor-add", (1200., 720.), None, Popover::Add),
         ("reception-editor-time", (1200., 720.), Some(1), Popover::None),

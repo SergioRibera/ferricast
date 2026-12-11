@@ -502,6 +502,12 @@ impl Component for Editor {
                     .background(line),
             );
 
+        // The bar leaves the top to an element picked there, which on a
+        // narrow (portrait) screen it would cover.
+        let low = state
+            .element()
+            .and_then(|element| measured.get(&element.id))
+            .is_some_and(|b| b.y + b.height / 2. < high / 2.);
         let inspector = state.element().map(|element| {
             let dock = match measured.get(&element.id) {
                 Some(b) if b.x + b.width / 2. >= wide / 2. => Dock::Left,
@@ -535,7 +541,7 @@ impl Component for Editor {
             .children(outlines)
             .maybe_child(selection)
             .child(snap_lines.layer(3 * BAND))
-            .child(toolbar(editor, &state, s).layer(4 * BAND))
+            .child(toolbar(editor, &state, s, low.then_some(high)).layer(4 * BAND))
             .maybe_child(inspector)
     }
 }
@@ -557,32 +563,16 @@ fn pill(
         .child(text(label, 13. * s, fg))
 }
 
-/// + Add, Gallery | Clock, Snap, Reset, Cancel and Done.
-fn toolbar(editor: State<Option<EditorState>>, state: &EditorState, s: f32) -> Rect {
+/// The bar's + Add, Gallery | Clock, Snap, Reset, Cancel and Done: at
+/// the top of the screen, or at the bottom of a screen `low` pixels high.
+fn toolbar(
+    editor: State<Option<EditorState>>,
+    state: &EditorState,
+    s: f32,
+    low: Option<f32>,
+) -> Rect {
     let snapping = state.snap;
-    let add_menu = (state.popover == Popover::Add).then(|| {
-        panel(s, 240., 12.)
-            .position(Position::new_absolute().top(46. * s).left(0.))
-            .layer(Layer::Overlay)
-            .padding(6. * s)
-            .spacing(3. * s)
-            .children(NewElement::ALL.into_iter().map(|kind| {
-                let hint = kind.hint();
-                Row {
-                    label: text(kind.label(), 13. * s, TEXT).into(),
-                    hint: Some(if hint.starts_with('{') {
-                        mono(hint, 11. * s, MUTED).into()
-                    } else {
-                        text(hint, 11. * s, MUTED).into()
-                    }),
-                    height: 36. * s,
-                    radius: 8. * s,
-                    active: false,
-                    on_press: EventHandler::new(move |()| with(editor, |e| e.add(kind))),
-                }
-                .into_element()
-            }))
-    });
+    let add_menu = (state.popover == Popover::Add).then(|| add_menu(editor, s, low.is_some()));
     let bar = rect()
         .height(Size::px(48. * s))
         .padding(Gaps::new(0., 8. * s, 0., 8. * s))
@@ -650,10 +640,45 @@ fn toolbar(editor: State<Option<EditorState>>, state: &EditorState, s: f32) -> R
                 },
             ),
         );
+    let top = low.map_or(20. * s, |high| high - (20. + 48.) * s);
     rect()
-        .position(Position::new_absolute().top(20. * s).left(0.))
+        .position(Position::new_absolute().top(top).left(0.))
         .width(Size::fill())
         .horizontal()
         .main_align(Alignment::Center)
         .child(bar)
+}
+
+/// What + Add offers, opening away from the screen edge the bar is at.
+fn add_menu(editor: State<Option<EditorState>>, s: f32, low: bool) -> Rect {
+    #[expect(clippy::cast_precision_loss, reason = "six rows")]
+    let rows = NewElement::ALL.len() as f32;
+    let place = if low {
+        Position::new_absolute()
+            .top(-(rows * 36. + (rows - 1.) * 3. + 12. + 6.) * s)
+            .left(0.)
+    } else {
+        Position::new_absolute().top(46. * s).left(0.)
+    };
+    panel(s, 240., 12.)
+        .position(place)
+        .layer(Layer::Overlay)
+        .padding(6. * s)
+        .spacing(3. * s)
+        .children(NewElement::ALL.into_iter().map(|kind| {
+            let hint = kind.hint();
+            Row {
+                label: text(kind.label(), 13. * s, TEXT).into(),
+                hint: Some(if hint.starts_with('{') {
+                    mono(hint, 11. * s, MUTED).into()
+                } else {
+                    text(hint, 11. * s, MUTED).into()
+                }),
+                height: 36. * s,
+                radius: 8. * s,
+                active: false,
+                on_press: EventHandler::new(move |()| with(editor, |e| e.add(kind))),
+            }
+            .into_element()
+        }))
 }

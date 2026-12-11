@@ -1,12 +1,14 @@
 //! The reception screen's 10-foot look: always dark, sized against the
-//! 1200 × 720 frames it was drawn on and scaled with the window, text
+//! 1200 × 720 frames it was drawn on and scaled with the window's shorter
+//! side (so a portrait screen gets the sizes of its landscape twin), text
 //! never under 24 px at 1080p, and a 5 % safe margin.
 
 use freya::prelude::*;
 
 use crate::theme::Rgb;
 
-/// Design frame height every size below is measured against.
+/// Design frame height (its shorter side) every size below is measured
+/// against.
 const FRAME_HEIGHT: f32 = 720.;
 /// Smallest design text size: 16 px on the 720 frame is 24 px at 1080p.
 const MIN_TEXT: f32 = 16.;
@@ -41,7 +43,7 @@ impl Tv {
     #[must_use]
     pub fn new(width: f32, height: f32) -> Self {
         Self {
-            scale: (height / FRAME_HEIGHT).max(0.25),
+            scale: (width.min(height) / FRAME_HEIGHT).max(0.25),
             width,
             height,
         }
@@ -115,5 +117,12 @@ mod tests {
         assert!((tv.text(120.) - 180.).abs() < f32::EPSILON);
         assert!((tv.px(20.) - 30.).abs() < f32::EPSILON);
         assert!((tv.margin_x() - 96.).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_portrait_screen_scales_like_its_landscape_twin() {
+        let (portrait, landscape) = (Tv::new(1080., 1920.), Tv::new(1920., 1080.));
+        assert!((portrait.px(20.) - landscape.px(20.)).abs() < f32::EPSILON);
+        assert!((portrait.text(48.) - landscape.text(48.)).abs() < f32::EPSILON);
     }
 }
