@@ -611,18 +611,19 @@ impl App for ReceiverWindowApp {
         let audio_only = info.video.is_none();
         let render_slot = video_slot.clone();
         let renderer = self.renderer.clone();
-        let on_render = use_hook(move || {
-            RenderCallback::new(move |ctx| {
-                let RenderTarget::Background { canvas, .. } = &ctx.target else {
-                    return;
-                };
-                let Ok(mut slot) = render_slot.lock() else {
-                    return;
-                };
-                renderer
-                    .borrow_mut()
-                    .draw(canvas, &mut slot, ctx.size.width, ctx.size.height);
-            })
+        // A new callback per render (one per frame, through `tick`) makes
+        // the element differ from the last render, so it is painted again;
+        // a kept one would only be painted when something else is.
+        let on_render = RenderCallback::new(move |ctx| {
+            let RenderTarget::Background { canvas, .. } = &ctx.target else {
+                return;
+            };
+            let Ok(mut slot) = render_slot.lock() else {
+                return;
+            };
+            renderer
+                .borrow_mut()
+                .draw(canvas, &mut slot, ctx.size.width, ctx.size.height);
         });
         rect()
             .expanded()
