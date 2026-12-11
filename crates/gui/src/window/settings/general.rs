@@ -55,6 +55,8 @@ impl Component for GeneralTab {
             .on_change(|on| edit_settings(|s| s.general.start_minimized = on));
         let keep_running = Toggle::new(general.keep_running)
             .on_change(|on| edit_settings(|s| s.general.keep_running = on));
+        let minimize_on_close = Toggle::new(general.minimize_on_close)
+            .on_change(|on| edit_settings(|s| s.general.minimize_on_close = on));
         let notifications = Toggle::new(general.notifications)
             .on_change(|on| edit_settings(|s| s.general.notifications = on));
 
@@ -104,6 +106,13 @@ impl Component for GeneralTab {
                         "Start minimized",
                         "Open to the tray, without the window",
                         (Control::Toggle, start_minimized.into_element()),
+                        ROW,
+                    ))
+                    .child(setting_row(
+                        &p,
+                        "Minimize when closed",
+                        "The close button minimizes the window instead",
+                        (Control::Toggle, minimize_on_close.into_element()),
                         ROW,
                     ))
                     .child(setting_row(

@@ -134,19 +134,22 @@ impl Tray {
         }
     }
 
-    /// Keep the main window alive when the user closes it while the tray
-    /// can bring it back and the user asked to keep running.
+    /// Minimize the main window instead when the user asked for that, else
+    /// keep it alive, hidden, when the tray can bring it back and the user
+    /// asked to keep running.
     pub fn on_main_close(
         &self,
         mut station: RadioStation<AppState, AppChannel>,
         mut ctx: RendererContext,
         id: WindowId,
     ) -> CloseDecision {
-        let keep_running = station
-            .peek()
-            .settings
-            .as_ref()
-            .is_none_or(|s| s.general.keep_running);
+        let (minimize, keep_running) = station.peek().settings.as_ref().map_or((false, true), |s| {
+            (s.general.minimize_on_close, s.general.keep_running)
+        });
+        if minimize && let Some(window) = ctx.windows_mut().get_mut(&id) {
+            window.window_mut().set_minimized(true);
+            return CloseDecision::KeepOpen;
+        }
         if !keep_running || self.0.borrow().icon.is_none() {
             return CloseDecision::Close;
         }

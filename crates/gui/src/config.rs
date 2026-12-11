@@ -43,6 +43,8 @@ pub struct General {
     pub launch_at_login: bool,
     pub start_minimized: bool,
     pub keep_running: bool,
+    /// The main window's close button minimizes it instead.
+    pub minimize_on_close: bool,
     pub reduced_motion: bool,
     /// Advertise this host as a receiver when ferricast starts.
     pub start_receiver: bool,
@@ -68,6 +70,7 @@ impl Default for General {
             launch_at_login: false,
             start_minimized: false,
             keep_running: true,
+            minimize_on_close: false,
             reduced_motion: false,
             start_receiver: true,
             notifications: true,
@@ -368,6 +371,7 @@ impl SettingsStore {
             launch_at_login: self.read_bool("general.launch_at_login", defaults.launch_at_login).await,
             start_minimized: self.read_bool("general.start_minimized", defaults.start_minimized).await,
             keep_running:    self.read_bool("general.keep_running",    defaults.keep_running).await,
+            minimize_on_close: self.read_bool("general.minimize_on_close", defaults.minimize_on_close).await,
             reduced_motion:  self.read_bool("general.reduced_motion",  defaults.reduced_motion).await,
             start_receiver:  self.read_bool("general.start_receiver",  defaults.start_receiver).await,
             notifications:   self.read_bool("general.notifications",   defaults.notifications).await,
@@ -455,6 +459,7 @@ impl SettingsStore {
         self.write_bool("general.launch_at_login", g.launch_at_login).await;
         self.write_bool("general.start_minimized", g.start_minimized).await;
         self.write_bool("general.keep_running", g.keep_running).await;
+        self.write_bool("general.minimize_on_close", g.minimize_on_close).await;
         self.write_bool("general.reduced_motion", g.reduced_motion).await;
         self.write_bool("general.start_receiver", g.start_receiver).await;
         self.write_bool("general.notifications", g.notifications).await;
