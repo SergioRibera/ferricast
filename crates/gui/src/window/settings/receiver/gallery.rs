@@ -18,16 +18,26 @@ const THUMB: (f32, f32) = (64., 44.);
 
 /// The line under a source's name.
 fn detail(source: &Source, status: &Status) -> (String, bool) {
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
     let counted = |what: &str| match status {
         Status::Loading => format!("{what} · Reading…"),
         Status::Ready { photos, videos } => {
-            let plural = |n: usize| if n == 1 { "" } else { "s" };
             let videos = if *videos > 0 {
                 format!(" · {videos} video{}", plural(*videos))
             } else {
                 String::new()
             };
             format!("{what} · {photos} photo{}{videos}", plural(*photos))
+        }
+        Status::Listing { total, listed } => {
+            format!(
+                "{what} · {total} photo{} · loading {listed}",
+                plural(*total)
+            )
+        }
+        Status::Limited { until } => {
+            let at = chrono::DateTime::<chrono::Local>::from(*until).format("%H:%M");
+            format!("{what} · limit reached · resumes {at}")
         }
         Status::Failed(_) => String::new(),
     };
@@ -237,6 +247,8 @@ fn tile(p: &Palette) -> Rect {
 
 #[cfg(test)]
 mod tests {
+    use chrono::TimeZone;
+
     use super::*;
 
     #[test]
@@ -274,6 +286,41 @@ mod tests {
         assert_eq!(
             detail(&bing, &Status::Loading).0,
             "Online · a new photo every day"
+        );
+        let collection = Source::new(
+            "Mountains",
+            SourceKind::Unsplash {
+                collection: "1319040".to_owned(),
+            },
+        );
+        assert_eq!(
+            detail(
+                &collection,
+                &Status::Listing {
+                    total: 312,
+                    listed: 90
+                }
+            ),
+            (
+                "Unsplash collection · 312 photos · loading 90".to_owned(),
+                false
+            )
+        );
+        let until = chrono::Local
+            .with_ymd_and_hms(2026, 12, 11, 14, 0, 0)
+            .single()
+            .expect("a local time");
+        assert_eq!(
+            detail(
+                &collection,
+                &Status::Limited {
+                    until: until.into()
+                }
+            ),
+            (
+                "Unsplash collection · limit reached · resumes 14:00".to_owned(),
+                false
+            )
         );
         let failed = Status::Failed("Couldn't reach Unsplash: the key was refused".to_owned());
         assert_eq!(

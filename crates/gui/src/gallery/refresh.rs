@@ -1,32 +1,44 @@
 //! Keeps every gallery source read: one task per enabled source reads it
-//! (a folder scan off the UI thread, or the provider's listing and its
-//! downloads), sleeps until it is due again and reports into the shared
-//! state, which only the UI thread writes.
+//! (a folder scan off the UI thread, the provider's listing and its
+//! downloads, or a collection's manifest and the few pictures shown
+//! next, see [`super::paged`]), sleeps until it is due again and reports
+//! into the shared state, which only the UI thread writes.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::Duration;
 
 use freya::radio::RadioStation;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::online::{Fetcher, KeyNeed, OnlineError};
-use super::{Item, MediaKind, Source, SourceKind, Status, cache, folder, keys::Keys, picture};
+use super::manifest::{self, Orientation};
+use super::online::{Collection, Fetcher, KeyNeed, OnlineError};
+use super::paged::Follow;
+use super::{
+    GalleryState, Item, MediaKind, Source, SourceKind, Status, cache, folder, keys::Keys, picture,
+};
 use crate::state::{AppChannel, AppState};
 
 /// Most online pictures one source keeps.
 const MAX_ONLINE: usize = 40;
 /// Narrowest web-page picture worth a screen.
 const MIN_WEB_WIDTH: i32 = 640;
+/// How often the downloads are cleaned up.
+const PRUNE_EVERY: Duration = Duration::from_hours(1);
 
 enum Command {
     /// The sources as Settings has them now.
     Sources(Vec<Source>),
     /// Read this source again now (its key changed).
     Refresh(Uuid),
+    /// The screen showed this picture.
+    Shown(PathBuf),
 }
 
-enum Update {
+pub(super) enum Update {
     Status(Uuid, Status),
     Items(Uuid, Vec<Item>),
 }
@@ -58,6 +70,79 @@ pub fn refresh(id: Uuid) {
     send(Command::Refresh(id));
 }
 
+/// The screen is a portrait one.
+static PORTRAIT: AtomicBool = AtomicBool::new(false);
+
+/// The screen, turned `screen`, showed the picture at `path`: collections
+/// download the next of theirs, turned the same way when they can.
+pub fn shown(path: PathBuf, screen: Orientation) {
+    PORTRAIT.store(screen == Orientation::Portrait, Ordering::Relaxed);
+    send(Command::Shown(path));
+}
+
+/// The way the screen showing the gallery is turned, as last told.
+#[must_use]
+pub fn screen() -> Orientation {
+    if PORTRAIT.load(Ordering::Relaxed) {
+        Orientation::Portrait
+    } else {
+        Orientation::Landscape
+    }
+}
+
+/// A source's task, and where to tell a collection what was shown.
+struct Task {
+    kind: SourceKind,
+    handle: tokio::task::AbortHandle,
+    shown: Option<mpsc::UnboundedSender<PathBuf>>,
+}
+
+impl Task {
+    /// Start following `source`.
+    fn start(source: &Source, fetcher: &Fetcher, updates: &mpsc::UnboundedSender<Update>) -> Self {
+        let (handle, shown) = if let Some(Ok(collection)) = Collection::of(&source.kind) {
+            let (shown_tx, shown) = mpsc::unbounded_channel();
+            let task = tokio::spawn(Follow::run(
+                source.clone(),
+                collection,
+                fetcher.clone(),
+                updates.clone(),
+                shown,
+            ));
+            (task.abort_handle(), Some(shown_tx))
+        } else {
+            // A collection link that cannot be read fails like any source.
+            let task = tokio::spawn(follow(source.clone(), fetcher.clone(), updates.clone()));
+            (task.abort_handle(), None)
+        };
+        Self {
+            kind: source.kind.clone(),
+            handle,
+            shown,
+        }
+    }
+}
+
+/// Tell the collection that gave the picture at `path` it was shown, and
+/// keep the download as recently used.
+fn route_shown(gallery: &GalleryState, tasks: &HashMap<Uuid, Task>, path: PathBuf) {
+    let owner = gallery
+        .items
+        .iter()
+        .find(|(_, items)| items.iter().any(|i| i.path == path))
+        .map(|(id, _)| *id);
+    if let Some(shown) = owner
+        .and_then(|id| tasks.get(&id))
+        .and_then(|task| task.shown.as_ref())
+    {
+        let _ = shown.send(path.clone());
+    }
+    if path.starts_with(cache::dir()) {
+        // Recently shown downloads are the last the clean-up removes.
+        tokio::task::spawn_blocking(move || cache::touch(&path));
+    }
+}
+
 /// Read the sources and keep them fresh, for as long as the app runs.
 /// Runs on the UI thread (it writes the shared state); the reading runs
 /// on tokio.
@@ -78,13 +163,15 @@ pub async fn run(mut station: RadioStation<AppState, AppChannel>) {
             return;
         }
     };
-    tokio::task::spawn_blocking(cache::prune);
+    tokio::spawn(async {
+        loop {
+            let _ = tokio::task::spawn_blocking(cache::prune).await;
+            tokio::time::sleep(PRUNE_EVERY).await;
+        }
+    });
     let (updates_tx, mut updates) = mpsc::unbounded_channel::<Update>();
-    let mut tasks: HashMap<Uuid, (SourceKind, tokio::task::AbortHandle)> = HashMap::new();
-    let start = |source: &Source| {
-        let task = tokio::spawn(follow(source.clone(), fetcher.clone(), updates_tx.clone()));
-        (source.kind.clone(), task.abort_handle())
-    };
+    let mut tasks: HashMap<Uuid, Task> = HashMap::new();
+    let start = |source: &Source| Task::start(source, &fetcher, &updates_tx);
     let initial = station
         .peek()
         .settings
@@ -116,6 +203,8 @@ pub async fn run(mut station: RadioStation<AppState, AppChannel>) {
         match command {
             None => {}
             Some(Command::Sources(sources)) => {
+                let all: Vec<Uuid> = sources.iter().map(|s| s.id).collect();
+                tokio::task::spawn_blocking(move || manifest::retain(&all));
                 let wanted: HashMap<Uuid, &Source> = sources
                     .iter()
                     .filter(|s| s.enabled)
@@ -123,14 +212,14 @@ pub async fn run(mut station: RadioStation<AppState, AppChannel>) {
                     .collect();
                 let gone: Vec<Uuid> = tasks
                     .iter()
-                    .filter(|(id, (kind, _))| wanted.get(id).is_none_or(|s| s.kind != *kind))
+                    .filter(|(id, task)| wanted.get(id).is_none_or(|s| s.kind != task.kind))
                     .map(|(id, _)| *id)
                     .collect();
                 if !gone.is_empty() {
                     let mut state = station.write_channel(AppChannel::Gallery);
                     for id in gone {
-                        if let Some((_, task)) = tasks.remove(&id) {
-                            task.abort();
+                        if let Some(task) = tasks.remove(&id) {
+                            task.handle.abort();
                         }
                         state.gallery.forget(id);
                     }
@@ -145,13 +234,14 @@ pub async fn run(mut station: RadioStation<AppState, AppChannel>) {
                     .settings
                     .as_ref()
                     .and_then(|s| s.reception.sources.iter().find(|s| s.id == id).cloned());
-                if let Some((_, task)) = tasks.remove(&id) {
-                    task.abort();
+                if let Some(task) = tasks.remove(&id) {
+                    task.handle.abort();
                 }
                 if let Some(source) = source.filter(|s| s.enabled) {
                     tasks.insert(id, start(&source));
                 }
             }
+            Some(Command::Shown(path)) => route_shown(&station.peek().gallery, &tasks, path),
         }
     }
 }

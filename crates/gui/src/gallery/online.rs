@@ -18,7 +18,11 @@ use std::fmt;
 use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
 
+use reqwest::header::HeaderMap;
+use uuid::Uuid;
+
 use super::SourceKind;
+use super::manifest::{Entry, Page};
 
 /// Longest wait for a connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -173,6 +177,77 @@ impl fmt::Debug for Remote {
     }
 }
 
+/// A source whose pictures are a fixed set the provider gives a page at
+/// a time, kept in a manifest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Collection {
+    Unsplash { id: String },
+    Immich { server: immich::Server, album: Uuid },
+}
+
+impl Collection {
+    /// The collection `source` reads; `None` for other kinds of source.
+    ///
+    /// # Errors
+    /// Its link or id cannot be read.
+    pub fn of(source: &SourceKind) -> Option<Result<Self, OnlineError>> {
+        match source {
+            SourceKind::Unsplash { collection } => {
+                Some(unsplash::collection_id(collection).map(|id| Self::Unsplash { id }))
+            }
+            SourceKind::Immich { server, album } => Some(
+                immich::Server::parse(server)
+                    .and_then(|server| Ok((server, immich::album_id(album)?)))
+                    .map(|(server, album)| Self::Immich { server, album }),
+            ),
+            SourceKind::Folder { .. }
+            | SourceKind::Bing
+            | SourceKind::Nasa
+            | SourceKind::Wikimedia
+            | SourceKind::ArtInstitute { .. }
+            | SourceKind::Met { .. }
+            | SourceKind::Pexels { .. }
+            | SourceKind::WebPage { .. } => None,
+        }
+    }
+
+    /// What its manifest is of, so an edited source starts over.
+    #[must_use]
+    pub fn name(&self) -> String {
+        match self {
+            Self::Unsplash { id } => format!("unsplash:{id}"),
+            Self::Immich { server, album } => format!("immich:{}/{album}", server.as_str()),
+        }
+    }
+
+    /// The download of `entry`, with `key` when the provider wants it on
+    /// pictures too.
+    #[must_use]
+    pub fn remote(&self, entry: &Entry, key: &str) -> Remote {
+        let mut remote = Remote::new(entry.url.clone(), entry.title.clone());
+        if let Self::Immich { .. } = self {
+            remote.auth = Some((immich::KEY_HEADER, key.to_owned()));
+        }
+        remote
+    }
+}
+
+/// One page of a collection and what the provider said of its own limit.
+#[derive(Debug)]
+pub struct Paged {
+    pub page: Page,
+    /// Requests the key has left in the provider's window.
+    pub left: Option<u32>,
+}
+
+/// What a check says of a collection: its size and version mark.
+#[derive(Debug)]
+pub struct Stamp {
+    pub total: usize,
+    pub mark: Option<String>,
+    pub left: Option<u32>,
+}
+
 /// Why an online source could not be read. The text follows
 /// "Couldn't reach <provider>: ".
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -239,17 +314,11 @@ impl Fetcher {
         &self,
         request: reqwest::RequestBuilder,
         max: usize,
-    ) -> Result<(Vec<u8>, Option<String>), OnlineError> {
+    ) -> Result<(Vec<u8>, HeaderMap), OnlineError> {
         let mut response = request.send().await?;
         let status = response.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-            return Err(OnlineError::KeyRefused);
-        }
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(OnlineError::RateLimited);
-        }
-        if !status.is_success() {
-            return Err(OnlineError::Status(status.as_u16()));
+        if let Some(e) = refusal(status, response.headers()) {
+            return Err(e);
         }
         if response
             .content_length()
@@ -257,11 +326,7 @@ impl Fetcher {
         {
             return Err(OnlineError::TooLarge);
         }
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_ascii_lowercase);
+        let headers = response.headers().clone();
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             if body.len() + chunk.len() > max {
@@ -269,7 +334,7 @@ impl Fetcher {
             }
             body.extend_from_slice(&chunk);
         }
-        Ok((body, content_type))
+        Ok((body, headers))
     }
 
     async fn listing(&self, request: reqwest::RequestBuilder) -> Result<Vec<u8>, OnlineError> {
@@ -285,7 +350,11 @@ impl Fetcher {
         if let Some((name, value)) = &remote.auth {
             request = request.header(*name, value);
         }
-        let (body, content_type) = self.body(request, max).await?;
+        let (body, headers) = self.body(request, max).await?;
+        let content_type = headers
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_ascii_lowercase);
         if content_type
             .is_some_and(|t| !t.starts_with("image/") && !t.starts_with("application/octet-stream"))
         {
@@ -330,30 +399,18 @@ impl Fetcher {
                     .header("Authorization", key.unwrap_or_default());
                 pexels::parse(&self.listing(request).await?)?
             }
-            SourceKind::Unsplash { collection } => {
-                let id = unsplash::collection_id(collection)?;
-                let request = self
-                    .client
-                    .get(format!("{}/collections/{id}/photos", unsplash::API))
-                    .query(&unsplash::QUERY)
-                    .header("Accept-Version", "v1")
-                    .header(
-                        "Authorization",
-                        format!("Client-ID {}", key.unwrap_or_default()),
-                    );
-                unsplash::parse(&self.listing(request).await?)?
-            }
-            SourceKind::Immich { server, album } => {
-                let server = immich::Server::parse(server)?;
-                let album = immich::album_id(album)?;
+            SourceKind::Unsplash { .. } | SourceKind::Immich { .. } => {
+                let Some(collection) = Collection::of(source).transpose()? else {
+                    return Err(OnlineError::Empty);
+                };
                 let key = key.unwrap_or_default();
-                let request = self
-                    .client
-                    .post(server.search_url())
-                    .header(immich::KEY_HEADER, key)
-                    .header(reqwest::header::CONTENT_TYPE, "application/json")
-                    .body(immich::search_body(&album));
-                immich::parse(&self.listing(request).await?, &server, key)?
+                let paged = self.page(&collection, 1, key).await?;
+                paged
+                    .page
+                    .entries
+                    .iter()
+                    .map(|entry| collection.remote(entry, key))
+                    .collect()
             }
             SourceKind::WebPage { url } => {
                 let base = webpage::page_url(url)?;
@@ -365,6 +422,75 @@ impl Fetcher {
             return Err(OnlineError::Empty);
         }
         Ok(remotes)
+    }
+
+    /// Page `page` (from 1) of `collection`, read with `key`.
+    ///
+    /// # Errors
+    /// The provider could not be reached, refused or its answer read.
+    pub async fn page(
+        &self,
+        collection: &Collection,
+        page: u32,
+        key: &str,
+    ) -> Result<Paged, OnlineError> {
+        match collection {
+            Collection::Unsplash { id } => {
+                let request = self
+                    .unsplash(&format!("/collections/{id}/photos"), key)
+                    .query(&unsplash::page_query(page));
+                let (json, headers) = self.body(request, MAX_LISTING).await?;
+                Ok(Paged {
+                    page: unsplash::parse_page(&json, &headers, page)?,
+                    left: unsplash::left(&headers),
+                })
+            }
+            Collection::Immich { server, album } => {
+                let request = self
+                    .client
+                    .post(server.search_url())
+                    .header(immich::KEY_HEADER, key)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(immich::search_body(album, page));
+                Ok(Paged {
+                    page: immich::parse(&self.listing(request).await?, server)?,
+                    left: None,
+                })
+            }
+        }
+    }
+
+    /// The size and version of `collection`, when the provider tells them
+    /// for less than reading it again (`None`: read it again).
+    ///
+    /// # Errors
+    /// The provider could not be reached, refused or its answer read.
+    pub async fn stamp(
+        &self,
+        collection: &Collection,
+        key: &str,
+    ) -> Result<Option<Stamp>, OnlineError> {
+        match collection {
+            Collection::Unsplash { id } => {
+                let request = self.unsplash(&format!("/collections/{id}"), key);
+                let (json, headers) = self.body(request, MAX_LISTING).await?;
+                let (total, mark) = unsplash::parse_collection(&json)?;
+                Ok(Some(Stamp {
+                    total,
+                    mark,
+                    left: unsplash::left(&headers),
+                }))
+            }
+            Collection::Immich { .. } => Ok(None),
+        }
+    }
+
+    /// A request to Unsplash's API at `path`, with the Access Key.
+    fn unsplash(&self, path: &str, key: &str) -> reqwest::RequestBuilder {
+        self.client
+            .get(format!("{}{path}", unsplash::API))
+            .header("Accept-Version", "v1")
+            .header("Authorization", format!("Client-ID {key}"))
     }
 
     /// A random page of the Art Institute's artworks matching `search`.
@@ -429,9 +555,27 @@ impl Fetcher {
     }
 }
 
+/// The error a refused answer means, `None` for a success. A 403 with
+/// no requests left is Unsplash saying its hourly limit is spent, not
+/// that the key is wrong.
+fn refusal(status: reqwest::StatusCode, headers: &HeaderMap) -> Option<OnlineError> {
+    use reqwest::StatusCode;
+    let spent = headers
+        .get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|left| left.trim() == "0");
+    match status {
+        StatusCode::TOO_MANY_REQUESTS => Some(OnlineError::RateLimited),
+        StatusCode::FORBIDDEN if spent => Some(OnlineError::RateLimited),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Some(OnlineError::KeyRefused),
+        status if status.is_success() => None,
+        status => Some(OnlineError::Status(status.as_u16())),
+    }
+}
+
 /// A random number below `n` (0 when `n` is 0): enough to vary which
 /// results a refresh shows.
-fn random_below(n: usize) -> usize {
+pub fn random_below(n: usize) -> usize {
     let Some(n) = u64::try_from(n).ok().filter(|n| *n > 0) else {
         return 0;
     };
@@ -449,6 +593,67 @@ fn shuffle<T>(items: &mut [T]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spent_limit_is_not_a_refused_key() {
+        use reqwest::StatusCode;
+        let mut spent = HeaderMap::new();
+        spent.insert("x-ratelimit-remaining", "0".parse().expect("value"));
+        assert_eq!(
+            refusal(StatusCode::FORBIDDEN, &spent),
+            Some(OnlineError::RateLimited)
+        );
+        assert_eq!(
+            refusal(StatusCode::FORBIDDEN, &HeaderMap::new()),
+            Some(OnlineError::KeyRefused)
+        );
+        assert_eq!(
+            refusal(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new()),
+            Some(OnlineError::RateLimited)
+        );
+        assert_eq!(refusal(StatusCode::OK, &spent), None);
+        assert_eq!(
+            refusal(StatusCode::NOT_FOUND, &HeaderMap::new()),
+            Some(OnlineError::Status(404))
+        );
+    }
+
+    #[test]
+    fn collections_are_unsplash_and_immich_sources() {
+        let unsplash = SourceKind::Unsplash {
+            collection: "https://unsplash.com/collections/1339070/lock-screen".to_owned(),
+        };
+        let collection = Collection::of(&unsplash)
+            .expect("a collection")
+            .expect("valid id");
+        assert_eq!(collection.name(), "unsplash:1339070");
+        let entry = Entry {
+            id: "a".to_owned(),
+            url: "https://images.example/a".to_owned(),
+            title: "A".to_owned(),
+            width: 0,
+            height: 0,
+        };
+        assert_eq!(collection.remote(&entry, "key").auth, None);
+        let immich = SourceKind::Immich {
+            server: "https://photos.example".to_owned(),
+            album: "2b0a6b8e-8c1a-4d55-9d7e-6a0b0f6c1e22".to_owned(),
+        };
+        let collection = Collection::of(&immich)
+            .expect("a collection")
+            .expect("valid album");
+        assert_eq!(
+            collection.remote(&entry, "key").auth,
+            Some((immich::KEY_HEADER, "key".to_owned()))
+        );
+        assert!(Collection::of(&SourceKind::Bing).is_none());
+        assert!(
+            Collection::of(&SourceKind::Pexels {
+                search: String::new()
+            })
+            .is_none()
+        );
+    }
 
     /// Reads the live providers that need no key:
     /// `cargo test -p ferricast-gui -- --ignored live_providers`.

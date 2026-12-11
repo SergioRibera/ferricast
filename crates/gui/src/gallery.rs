@@ -7,23 +7,27 @@
 //! pictures are downloaded into the istmo cache folder, so the screen
 //! only ever shows local files.
 
+mod budget;
 mod cache;
 pub mod folder;
 pub mod keys;
 pub mod luma;
+pub mod manifest;
 pub mod online;
+mod paged;
 pub mod picture;
 mod refresh;
 pub mod video;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub use manifest::Orientation;
 pub use online::Provider;
-pub use refresh::{apply, refresh, run};
+pub use refresh::{apply, refresh, run, screen, shown};
 
 /// One entry of Settings › Gallery.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,18 +101,20 @@ impl SourceKind {
         }
     }
 
-    /// How often the source is read again.
+    /// How often the source is read again; for a collection, how often
+    /// it is checked for changes once listed.
     #[must_use]
     pub const fn refresh_every(&self) -> Duration {
         match self {
-            // A new picture, or another sample of a museum's works, a day.
+            // A new picture, or another sample of a museum's works, a day;
+            // an Unsplash collection rarely changes.
             Self::Bing
             | Self::Nasa
             | Self::Wikimedia
             | Self::ArtInstitute { .. }
-            | Self::Met { .. } => Duration::from_hours(24),
+            | Self::Met { .. }
+            | Self::Unsplash { .. } => Duration::from_hours(24),
             Self::Folder { .. }
-            | Self::Unsplash { .. }
             | Self::Pexels { .. }
             | Self::Immich { .. }
             | Self::WebPage { .. } => Duration::from_hours(1),
@@ -139,8 +145,15 @@ pub enum Status {
     /// Not read yet, or being read for the first time.
     #[default]
     Loading,
-    /// Read: how many photos and videos it gave.
+    /// Read: how many photos and videos it gave (for a collection, how
+    /// many photos it holds).
     Ready { photos: usize, videos: usize },
+    /// A collection still being listed a page at a time: how many photos
+    /// it holds and how many are listed so far.
+    Listing { total: usize, listed: usize },
+    /// The provider's request limit is spent; reading resumes at `until`
+    /// and the pictures it gave before stay.
+    Limited { until: SystemTime },
     /// The last read failed; the pictures it gave before stay.
     Failed(String),
 }
