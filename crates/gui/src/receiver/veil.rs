@@ -1,6 +1,8 @@
-//! The soft dark veil drawn behind a block of text over a photo: full
-//! strength over the text, fading out around it, as dark as the picture
-//! under that text needs (see [`crate::gallery::luma`]).
+//! What keeps text readable over a photo, as strong as the picture under
+//! it needs (see [`crate::gallery::luma`]): a halo of shadows hugging the
+//! glyphs carries most of the contrast, and a faint veil behind the block
+//! lifts the gaps between them. A darker veil alone reads as a smudge on
+//! bright pictures.
 
 use std::rc::Rc;
 
@@ -35,6 +37,41 @@ thread_local! {
         .inspect_err(|e| tracing::warn!("text veil shader: {e}"))
         .ok()
         .map(Rc::new);
+}
+
+/// Share of the needed darkening the veil behind the block carries; the
+/// halo around the glyphs carries the rest.
+pub const VEIL_SHARE: f32 = 0.5;
+
+/// The shadows of text `size` pixels tall that needs darkening `need`
+/// (0 to 1) behind it: a slight drop shadow always, then a tight contact
+/// shadow, a glow and a wide spread around the glyphs, each as strong as
+/// `need` asks.
+#[must_use]
+pub fn halo(need: f32, size: f32) -> Vec<TextShadow> {
+    let shadow = |alpha: f32, offset: f32, blur_sigma: f32| TextShadow {
+        color: Color::BLACK.with_a(to_alpha(alpha)),
+        offset: (0., offset),
+        blur_sigma: f64::from(blur_sigma),
+    };
+    let mut shadows = vec![shadow(0.35, 1., 2.)];
+    if need > 0.001 {
+        shadows.extend([
+            shadow(need * 2., (size * 0.03).max(1.), (size * 0.03).max(1.)),
+            shadow(need * 1.6, 0., size * 0.12),
+            shadow(need * 1.1, 0., size * 0.35),
+        ]);
+    }
+    shadows
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to 0..=255 first"
+)]
+fn to_alpha(alpha: f32) -> u8 {
+    (alpha.clamp(0., 1.) * 255.).round() as u8
 }
 
 /// How far the veil reaches past the text, in screen pixels.

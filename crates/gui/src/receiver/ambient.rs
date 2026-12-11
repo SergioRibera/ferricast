@@ -648,13 +648,14 @@ impl Component for ElementView {
         } else {
             element.opacity
         };
-        let veil = self
+        let size = tv.text(element.size);
+        let need = self
             .photo
             .as_ref()
             .filter(|_| element.keep_readable)
             .and_then(|photo| {
                 let bounds = (*own.read())?;
-                let alpha = veil::needed(
+                let need = veil::needed(
                     bounds,
                     screen,
                     element.colour.rgb(),
@@ -662,8 +663,12 @@ impl Component for ElementView {
                     photo.back.as_deref(),
                     photo.opacity,
                 ) * opacity.min(1.);
-                Some(veil::veil(bounds.width, bounds.height, alpha))
+                Some((bounds, need))
             });
+        let veil = need.map(|(bounds, need)| {
+            veil::veil(bounds.width, bounds.height, need * veil::VEIL_SHARE)
+        });
+        let halo = veil::halo(need.map_or(0., |(_, need)| need), size);
         let id = element.id;
         let report = self.report;
         let block = rect()
@@ -682,13 +687,7 @@ impl Component for ElementView {
                     report.write().insert(id, bounds);
                 }
             })
-            .maybe(self.photo.is_some(), |r| {
-                r.text_shadow(TextShadow {
-                    color: Color::BLACK.with_a(90),
-                    offset: (0., 1.),
-                    blur_sigma: 2.,
-                })
-            })
+            .maybe(self.photo.is_some(), |r| r.text_shadows(halo))
             .maybe_child(veil)
             // One line: the block's own place does the aligning. The text
             // sits a level over its veil.
@@ -696,7 +695,7 @@ impl Component for ElementView {
                 crate::ui::styled_text(
                     self.text.clone(),
                     &element.font,
-                    tv.text(element.size),
+                    size,
                     element.weight,
                     element.colour.faded(opacity),
                 )
