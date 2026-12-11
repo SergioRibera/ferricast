@@ -1,7 +1,10 @@
-//! What the live receiver window draws over the picture: the sender pill
-//! with its pull-down controls (Stop, Mute, Logs), the audio-only card,
-//! the peer-silent card and a Ctrl+I counter strip.
+//! What a cast draws over its picture: the controls (Stop, Mute, Logs)
+//! that come up while the pointer moves and go with the cursor once it
+//! rests, the audio-only card, the peer-silent card and a Ctrl+I counter
+//! strip.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -16,18 +19,13 @@ use crate::services::Services;
 use crate::theme::{ReceiverPalette, ResolvedTheme, radius, size};
 use crate::ui::{Button, ButtonKind, mono, text, use_palette};
 
-/// The sender pill, flush with the top edge.
-const PILL: (f32, f32) = (240., 36.);
-/// The pull-down hint sits this far below the screen top.
-const HINT_TOP: f32 = 44.;
-/// The hint goes after this long.
-const HINT_FOR: Duration = Duration::from_secs(2);
-/// Pointer this close to the top reveals the controls.
-const REVEAL_ZONE: f64 = 48.;
-/// Pointer this far down hides controls it revealed.
-const HIDE_BELOW: f64 = 180.;
-/// A drag this long from the pill pulls the controls down.
-const PULL: f64 = 24.;
+/// The controls go, and the cursor with them, after the pointer rests
+/// this long (off them).
+const IDLE: Duration = Duration::from_secs(3);
+/// How often a resting pointer is looked for.
+const IDLE_POLL: Duration = Duration::from_millis(250);
+/// Space between the controls and the top edge.
+const CONTROLS_TOP: f32 = 16.;
 /// How often the overlay checks that frames still arrive.
 const SILENCE_POLL: Duration = Duration::from_millis(500);
 /// Frames missing this long while playing make the sender "silent".
@@ -39,7 +37,8 @@ const HOLD: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 pub struct LiveOverlay {
     pub remote_id: Uuid,
-    pub sender: String,
+    /// The sender's name, when it said one (never its address).
+    pub sender: Option<String>,
     pub audio_only: bool,
     /// Whether a pause in frames means the sender went quiet. Off for live
     /// mirroring, whose senders stop sending while the screen is still.
@@ -60,7 +59,7 @@ impl PartialEq for LiveOverlay {
     }
 }
 
-/// How the controls came up: the pointer hides what it revealed, the
+/// How the controls came up: the pointer's go when it rests, the
 /// keyboard's stay until Space or Esc.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Controls {
@@ -94,19 +93,35 @@ impl Component for LiveOverlay {
         // The live canvas is black whatever the theme, so its quiet text
         // takes the AMOLED hint colour.
         let on_black = ReceiverPalette::for_theme(ResolvedTheme::Dark, true);
-        let mut controls = use_state(|| Controls::Hidden);
-        let mut hint = use_state(|| true);
+        // Up at first, so the controls are found; gone once the pointer rests.
+        let mut controls = use_state(|| Controls::ByPointer);
         let mut debug = use_state(|| false);
-        let mut drag_from = use_state(|| None::<f64>);
         let mut muted = use_state(|| None::<f32>);
         let silent = use_silence(self.remote_id, self.watch_silence, self.counters.clone());
+        // When the pointer last moved, and whether it is over the controls;
+        // cells, so a move does not render the overlay again.
+        let moved = use_hook(|| Rc::new(Cell::new(Instant::now())));
+        let window = use_hook(Platform::window_id);
+        let over = use_hook(|| Rc::new(Cell::new(false)));
 
-        use_hook(move || {
-            spawn(async move {
-                tokio::time::sleep(HINT_FOR).await;
-                hint.set(false);
+        {
+            let (moved, over) = (moved.clone(), over.clone());
+            use_hook(move || {
+                spawn(async move {
+                    loop {
+                        tokio::time::sleep(IDLE_POLL).await;
+                        let resting = moved.get().elapsed() >= IDLE && !over.get();
+                        if resting && *controls.peek() == Controls::ByPointer {
+                            controls.set(Controls::Hidden);
+                            show_cursor(window, false);
+                        }
+                    }
+                });
             });
-        });
+        }
+        // A cast on the reception screen ends without its window: give the
+        // cursor back.
+        use_drop(move || show_cursor(window, true));
 
         let remote_id = self.remote_id;
         let counters = self.counters.clone();
@@ -145,53 +160,39 @@ impl Component for LiveOverlay {
             }
             _ => {}
         };
-        let on_move = move |e: Event<PointerEventData>| {
-            let y = e.global_location().y;
-            let pulled = drag_from.read().is_some_and(|from| y - from > PULL);
-            let current = *controls.read();
-            if (y < REVEAL_ZONE || pulled) && current == Controls::Hidden {
-                controls.set(Controls::ByPointer);
-            } else if y > HIDE_BELOW && current == Controls::ByPointer && drag_from.read().is_none() {
-                controls.set(Controls::Hidden);
+        let on_move = {
+            let moved = moved.clone();
+            move |_: Event<PointerEventData>| {
+                moved.set(Instant::now());
+                if *controls.peek() == Controls::Hidden {
+                    controls.set(Controls::ByPointer);
+                    show_cursor(window, true);
+                }
             }
         };
 
         let shown = *controls.read() != Controls::Hidden;
-        let pill = rect()
-            .position(Position::new_absolute().top(0.).left(0.))
-            .width(Size::fill())
-            .cross_align(Alignment::Center)
-            .vertical()
-            .child(
-                rect()
-                    .width(Size::px(PILL.0))
-                    .height(Size::px(PILL.1))
-                    .corner_radius(radius::PILL)
-                    .background(Color::from(p.bg_surface))
-                    .padding(Gaps::new(0., 16., 0., 16.))
-                    .center()
-                    .cursor(CursorIcon::Grab)
-                    .on_pointer_down(move |e: Event<PointerEventData>| {
-                        drag_from.set(Some(e.global_location().y));
-                    })
-                    .child(text(self.sender.clone(), size::LABEL, p.fg_default)),
-            )
-            .maybe(*hint.read() && !shown, |el| {
-                el.child(
+        let (enter, leave) = (over.clone(), over.clone());
+        let bar = shown.then(|| {
+            rect()
+                .position(Position::new_absolute().top(CONTROLS_TOP).left(0.))
+                .width(Size::fill())
+                .cross_align(Alignment::Center)
+                .child(
                     rect()
-                        .margin(Gaps::new(HINT_TOP - PILL.1, 0., 0., 0.))
-                        .child(text("⬇ pull down to control", size::CAPTION, on_black.hint)),
-                )
-            })
-            .maybe(shown, |el| {
-                el.child(
-                    rect()
-                        .margin(Gaps::new(8., 0., 0., 0.))
                         .padding(8.)
                         .corner_radius(radius::MD)
                         .background(Color::from(p.bg_surface))
                         .horizontal()
+                        .cross_align(Alignment::Center)
                         .spacing(8.)
+                        .on_pointer_enter(move |_| enter.set(true))
+                        .on_pointer_leave(move |_| leave.set(false))
+                        .maybe_child(self.sender.clone().map(|name| {
+                            rect()
+                                .padding(Gaps::new(0., 8., 0., 8.))
+                                .child(text(name, size::LABEL, p.fg_default))
+                        }))
                         .child(
                             Button::new("Stop")
                                 .kind(ButtonKind::Danger)
@@ -209,7 +210,7 @@ impl Component for LiveOverlay {
                                 .on_press(|()| open_log_folder()),
                         ),
                 )
-            });
+        });
 
         rect()
             .position(Position::new_global().top(0.).left(0.))
@@ -218,7 +219,6 @@ impl Component for LiveOverlay {
             .height(Size::window_percent(100.))
             .on_global_key_down(on_key)
             .on_global_pointer_move(on_move)
-            .on_global_pointer_up(move |_| drag_from.set(None))
             .maybe(self.audio_only, |el| {
                 el.child(
                     rect()
@@ -226,7 +226,11 @@ impl Component for LiveOverlay {
                         .center()
                         .vertical()
                         .spacing(8.)
-                        .child(text(self.sender.clone(), size::H1, on_black.wordmark))
+                        .maybe_child(
+                            self.sender
+                                .clone()
+                                .map(|name| text(name, size::H1, on_black.wordmark)),
+                        )
                         .child(text("Audio only", size::BODY_LG, on_black.hint)),
                 )
             })
@@ -253,7 +257,7 @@ impl Component for LiveOverlay {
                         ),
                 )
             })
-            .child(pill)
+            .maybe_child(bar)
             .maybe(*debug.read(), |el| {
                 el.child(
                     rect()
@@ -271,6 +275,13 @@ impl Component for LiveOverlay {
                 )
             })
     }
+}
+
+/// Show or hide the pointer over `window`.
+fn show_cursor(window: freya::winit::window::WindowId, visible: bool) {
+    Platform::get().with_window(window, move |window| {
+        window.set_cursor_visible(visible);
+    });
 }
 
 /// How long the sender has been quiet, once it counts as silent. Drops

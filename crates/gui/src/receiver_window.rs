@@ -655,10 +655,7 @@ impl Component for LiveView {
             .maybe_child((!audio_only).then(|| rect().expanded().background(on_render)))
             .child(crate::receiver::LiveOverlay {
                 remote_id: remote.id,
-                sender: remote
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| remote.addr.to_string()),
+                sender: remote.name.clone(),
                 audio_only,
                 watch_silence: !info.is_live,
                 counters,
