@@ -477,8 +477,10 @@ pub enum Fit {
     /// Whole, letterboxed or pillarboxed.
     #[default]
     Contain,
-    /// Covering it, centred, the overflow cropped.
-    Cover,
+    /// Covering it, centred, the overflow cropped, when that keeps most of
+    /// the frame ([`crate::gallery::picture::MIN_KEPT`]); else whole, over
+    /// a blurred, dimmed copy of itself covering it.
+    Screen,
 }
 
 /// Draws the latest frame of a [`FrameSlot`], uploading each frame
@@ -562,7 +564,35 @@ impl VideoRenderer {
         let source = (frame.width() as f32, frame.height() as f32);
         let (crop, (x, y, w, h)) = match self.fit {
             Fit::Contain => (None, aspect_fit(width, height, source.0, source.1)),
-            Fit::Cover => {
+            Fit::Screen
+                if crate::gallery::picture::kept(source, (width, height))
+                    < crate::gallery::picture::MIN_KEPT =>
+            {
+                let (cx, cy, cw, ch) = cover_crop(width, height, source.0, source.1);
+                let mut blur = Paint::default();
+                let sigma = width.max(height) / 48.;
+                blur.set_image_filter(skia_safe::image_filters::blur(
+                    (sigma, sigma),
+                    skia_safe::TileMode::Clamp,
+                    None,
+                    None,
+                ));
+                canvas.draw_image_rect_with_sampling_options(
+                    &shown.image,
+                    Some((
+                        &Rect::from_xywh(cx, cy, cw, ch),
+                        skia_safe::canvas::SrcRectConstraint::Fast,
+                    )),
+                    Rect::from_wh(width, height),
+                    SamplingOptions::new(FilterMode::Linear, MipmapMode::None),
+                    &blur,
+                );
+                let mut dim = Paint::default();
+                dim.set_color(skia_safe::Color::from_argb(110, 0, 0, 0));
+                canvas.draw_rect(Rect::from_wh(width, height), &dim);
+                (None, aspect_fit(width, height, source.0, source.1))
+            }
+            Fit::Screen => {
                 let (cx, cy, cw, ch) = cover_crop(width, height, source.0, source.1);
                 (
                     Some(Rect::from_xywh(cx, cy, cw, ch)),

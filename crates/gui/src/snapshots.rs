@@ -649,6 +649,14 @@ fn reception_snapshots() {
         screen,
         settle,
     );
+    // A landscape photo on a portrait screen: framed whole.
+    snap_settled(
+        "reception-gallery-portrait",
+        (1080., 1920.),
+        sources.apply(full_state()),
+        screen,
+        settle,
+    );
     for (name, photo) in [("snow", snow_photo()), ("overcast", white_photo())] {
         snap_settled(
             &format!("reception-gallery-{name}"),

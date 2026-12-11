@@ -25,8 +25,6 @@ use crate::gallery::{MediaKind, Orientation, picture};
 use crate::receiver_window::{Fit, VideoRenderer};
 use crate::state::{AppChannel, AppState};
 
-/// Size pictures are decoded at: covers a 1440p screen, sharp on 1080p.
-const DECODE: (f32, f32) = (2560., 1440.);
 /// The cross-fade between two pictures.
 const FADE_MS: u64 = 1200;
 /// Layers between an element's place and the pictures under it: more
@@ -157,8 +155,8 @@ impl Component for Ambient {
                 sound: reception.video_sound,
                 layout: gallery_layout,
             };
-            // New timing starts the show over; slides coming and going
-            // join it on its next round.
+            // New timing or a turned screen starts the show over; slides
+            // coming and going join it on its next round.
             rect()
                 .expanded()
                 .key(show.signature())
@@ -344,13 +342,16 @@ struct Slideshow {
 }
 
 impl Slideshow {
-    /// What restarts the show: the timing, the order and the sound.
+    /// What restarts the show: the timing, the order, the sound and which
+    /// way up the screen is (pictures are made for its shape).
     fn signature(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.interval.hash(&mut hasher);
         self.sound.hash(&mut hasher);
         self.shuffle.hash(&mut hasher);
+        let (width, height) = self.scene.tv.size();
+        (height > width).hash(&mut hasher);
         hasher.finish()
     }
 }
@@ -424,6 +425,7 @@ struct Photo {
 }
 
 impl Component for Slideshow {
+    #[expect(clippy::too_many_lines, reason = "the show's loop is one task")]
     fn render(&self) -> impl IntoElement {
         let reduced = use_radio::<AppState, AppChannel>(AppChannel::Theme)
             .read()
@@ -435,6 +437,8 @@ impl Component for Slideshow {
         // The slides as they are now, read on every turn.
         let live = use_hook(|| Rc::new(RefCell::new(Vec::<Slide>::new())));
         live.borrow_mut().clone_from(&self.slides);
+        let screen = use_hook(|| Rc::new(std::cell::Cell::new((0., 0.))));
+        screen.set(self.scene.tv.size());
         let shuffle = self.shuffle;
         let interval = self.interval;
         let sound = self.sound;
@@ -465,7 +469,7 @@ impl Component for Slideshow {
                         tokio::time::sleep(interval).await;
                     }
                     let shown_it = match slide.kind {
-                        MediaKind::Photo => match load_photo(slide.path.clone()).await {
+                        MediaKind::Photo => match load_photo(slide.path.clone(), screen.get()).await {
                             Some(photo) => {
                                 present(photo, slide.credit.clone());
                                 true
@@ -539,10 +543,11 @@ impl Component for Slideshow {
     }
 }
 
-/// The photo at `path`, decoded and measured off the UI thread; `None`
-/// when it cannot be read.
-async fn load_photo(path: PathBuf) -> Option<Picture> {
-    let (image, luma) = tokio::task::spawn_blocking(move || picture::load_measured(&path, DECODE))
+/// The photo at `path` made for a `screen`, decoded and measured off the
+/// UI thread; `None` when it cannot be read.
+async fn load_photo(path: PathBuf, screen: (f32, f32)) -> Option<Picture> {
+    let (image, luma) =
+        tokio::task::spawn_blocking(move || picture::load_for_screen(&path, screen))
         .await
         .ok()
         .flatten()?;
@@ -608,7 +613,7 @@ impl Component for VideoView {
     fn render(&self) -> impl IntoElement {
         let mut pictures = use_state(|| 0_u64);
         let renderer =
-            use_hook(|| Rc::new(RefCell::new(VideoRenderer::default().with_fit(Fit::Cover))));
+            use_hook(|| Rc::new(RefCell::new(VideoRenderer::default().with_fit(Fit::Screen))));
         let screen = self.screen.clone();
         use_hook(move || {
             spawn(async move {
