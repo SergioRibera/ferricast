@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::SettingsStore;
 use super::layout::{Layout, default_recent_colours};
-use crate::gallery::Source;
+use crate::gallery::{Limits, Source};
 use crate::theme::Rgba;
 
 /// What the reception screen shows while no one casts.
@@ -85,6 +85,113 @@ impl Interval {
         Self::ALL
             .into_iter()
             .find(|i| i64::try_from(i.duration().as_secs()).is_ok_and(|s| s == secs))
+    }
+}
+
+/// Most space downloaded gallery pictures take.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CacheSize {
+    Mb512,
+    #[default]
+    Gb1,
+    Gb2,
+    Gb5,
+    Unlimited,
+}
+
+impl CacheSize {
+    pub const ALL: [Self; 5] = [
+        Self::Mb512,
+        Self::Gb1,
+        Self::Gb2,
+        Self::Gb5,
+        Self::Unlimited,
+    ];
+
+    /// The cap in mebibytes, as stored; 0 is none.
+    const fn mib(self) -> u64 {
+        match self {
+            Self::Mb512 => 512,
+            Self::Gb1 => 1024,
+            Self::Gb2 => 2048,
+            Self::Gb5 => 5120,
+            Self::Unlimited => 0,
+        }
+    }
+
+    /// The cap in bytes; `None` without one.
+    #[must_use]
+    pub const fn bytes(self) -> Option<u64> {
+        match self.mib() {
+            0 => None,
+            mib => Some(mib << 20),
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mb512 => "512 MB",
+            Self::Gb1 => "1 GB",
+            Self::Gb2 => "2 GB",
+            Self::Gb5 => "5 GB",
+            Self::Unlimited => "Unlimited",
+        }
+    }
+
+    fn from_mib(mib: i64) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|s| i64::try_from(s.mib()).is_ok_and(|m| m == mib))
+    }
+}
+
+/// How long a downloaded gallery picture stays unused.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CacheKeep {
+    Days7,
+    #[default]
+    Days30,
+    Days90,
+    Forever,
+}
+
+impl CacheKeep {
+    pub const ALL: [Self; 4] = [Self::Days7, Self::Days30, Self::Days90, Self::Forever];
+
+    /// Days, as stored; 0 is for ever.
+    const fn days(self) -> u64 {
+        match self {
+            Self::Days7 => 7,
+            Self::Days30 => 30,
+            Self::Days90 => 90,
+            Self::Forever => 0,
+        }
+    }
+
+    /// How long; `None` is for ever.
+    #[must_use]
+    pub const fn duration(self) -> Option<Duration> {
+        match self.days() {
+            0 => None,
+            days => Some(Duration::from_hours(24 * days)),
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Days7 => "7 days",
+            Self::Days30 => "30 days",
+            Self::Days90 => "90 days",
+            Self::Forever => "Forever",
+        }
+    }
+
+    fn from_days(days: i64) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|k| i64::try_from(k.days()).is_ok_and(|d| d == days))
     }
 }
 
@@ -193,6 +300,10 @@ pub struct Reception {
     pub shuffle: bool,
     pub video_sound: bool,
     pub sources: Vec<Source>,
+    /// Most space downloaded gallery pictures take.
+    pub cache_size: CacheSize,
+    /// How long an unused download stays.
+    pub cache_keep: CacheKeep,
     /// What the gallery shows over the photos.
     pub gallery_layout: Layout,
     /// What the clock screen shows.
@@ -211,6 +322,8 @@ impl Default for Reception {
             shuffle: true,
             video_sound: false,
             sources: Vec::new(),
+            cache_size: CacheSize::default(),
+            cache_keep: CacheKeep::default(),
             gallery_layout: Layout::gallery(),
             clock_layout: Layout::clock(),
             recent_colours: default_recent_colours(),
@@ -219,6 +332,15 @@ impl Default for Reception {
 }
 
 impl Reception {
+    /// How much the gallery's downloads may take and how long they stay.
+    #[must_use]
+    pub const fn cache_limits(&self) -> Limits {
+        Limits {
+            size: self.cache_size.bytes(),
+            keep: self.cache_keep.duration(),
+        }
+    }
+
     /// The layout of `waiting`.
     #[must_use]
     pub const fn layout(&self, waiting: Waiting) -> &Layout {
@@ -245,6 +367,8 @@ impl Reception {
     const SHUFFLE: &'static str = "reception.shuffle";
     const VIDEO_SOUND: &'static str = "reception.video_sound";
     const SOURCES: &'static str = "reception.sources";
+    const CACHE_SIZE: &'static str = "reception.cache_mib";
+    const CACHE_KEEP: &'static str = "reception.cache_days";
     const GALLERY_LAYOUT: &'static str = "reception.gallery_layout";
     const CLOCK_LAYOUT: &'static str = "reception.clock_layout";
     const RECENT_COLOURS: &'static str = "reception.recent_colours";
@@ -271,6 +395,14 @@ impl Reception {
             (Self::SHUFFLE, Value::Bool(self.shuffle)),
             (Self::VIDEO_SOUND, Value::Bool(self.video_sound)),
             (Self::SOURCES, Value::Text(sources)),
+            (
+                Self::CACHE_SIZE,
+                Value::Int(i64::try_from(self.cache_size.mib()).unwrap_or(0)),
+            ),
+            (
+                Self::CACHE_KEEP,
+                Value::Int(i64::try_from(self.cache_keep.days()).unwrap_or(0)),
+            ),
             (
                 Self::GALLERY_LAYOUT,
                 Value::Text(self.gallery_layout.to_json()),
@@ -311,6 +443,14 @@ impl Reception {
             shuffle: flag(Self::SHUFFLE, defaults.shuffle),
             video_sound: flag(Self::VIDEO_SOUND, defaults.video_sound),
             sources,
+            cache_size: match get(Self::CACHE_SIZE) {
+                Some(Value::Int(mib)) => CacheSize::from_mib(mib).unwrap_or(defaults.cache_size),
+                _ => defaults.cache_size,
+            },
+            cache_keep: match get(Self::CACHE_KEEP) {
+                Some(Value::Int(days)) => CacheKeep::from_days(days).unwrap_or(defaults.cache_keep),
+                _ => defaults.cache_keep,
+            },
             gallery_layout: text(Self::GALLERY_LAYOUT).map_or(defaults.gallery_layout, |json| {
                 Layout::from_json(&json, Layout::gallery)
             }),
@@ -331,7 +471,7 @@ impl Reception {
     fn kind(key: &str) -> ValueKind {
         match key {
             Self::OPEN_AT_START | Self::SHUFFLE | Self::VIDEO_SOUND => ValueKind::Bool,
-            Self::INTERVAL => ValueKind::Int,
+            Self::INTERVAL | Self::CACHE_SIZE | Self::CACHE_KEEP => ValueKind::Int,
             _ => ValueKind::Text,
         }
     }
@@ -433,6 +573,8 @@ mod tests {
                     },
                 ),
             ],
+            cache_size: CacheSize::Unlimited,
+            cache_keep: CacheKeep::Days7,
             gallery_layout: Layout::clock(),
             clock_layout: Layout {
                 elements: Vec::new(),
@@ -447,6 +589,8 @@ mod tests {
     fn missing_or_foreign_values_keep_the_defaults() {
         let reception = Reception::from_values(|key| match key {
             "reception.interval_secs" => Some(Value::Int(7)),
+            "reception.cache_mib" => Some(Value::Int(3)),
+            "reception.cache_days" => Some(Value::Int(-1)),
             "reception.waiting" => Some(Value::Text("aquarium".to_owned())),
             "reception.sources" => Some(Value::Text("{not json".to_owned())),
             "reception.gallery_layout" => Some(Value::Text("[1, 2".to_owned())),
@@ -454,6 +598,17 @@ mod tests {
             _ => None,
         });
         assert_eq!(reception, Reception::default());
+    }
+
+    #[test]
+    fn cache_limits_read_as_the_gallery_uses_them() {
+        assert_eq!(CacheSize::default().bytes(), Some(1 << 30));
+        assert_eq!(CacheSize::Unlimited.bytes(), None);
+        assert_eq!(
+            CacheKeep::default().duration(),
+            Some(Duration::from_hours(24 * 30))
+        );
+        assert_eq!(CacheKeep::Forever.duration(), None);
     }
 
     #[test]

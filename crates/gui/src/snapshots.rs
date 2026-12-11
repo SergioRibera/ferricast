@@ -717,7 +717,7 @@ fn reception_snapshots() {
     // Tall enough for every section unscrolled.
     snap_settled(
         "settings-receiver-reception",
-        (WIDTH, 1900.),
+        (WIDTH, 2060.),
         with(sources.apply(full_state()), settings_receiver),
         || crate::window::MainWindow,
         Duration::from_millis(800),

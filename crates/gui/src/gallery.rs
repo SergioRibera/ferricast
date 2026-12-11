@@ -25,9 +25,10 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub use cache::Limits;
 pub use manifest::Orientation;
 pub use online::Provider;
-pub use refresh::{apply, refresh, run, screen, shown};
+pub use refresh::{apply, cache_usage, clear_cache, limit, refresh, run, screen, shown, turn};
 
 /// One entry of Settings › Gallery.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

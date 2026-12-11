@@ -8,7 +8,7 @@ use freya::prelude::*;
 use super::gallery::Sources;
 use super::source_dialog::Editing;
 use super::{section_title, toggle_row, update, update_reception};
-use crate::config::{self, Interval, Waiting};
+use crate::config::{self, CacheKeep, CacheSize, Interval, Waiting};
 use crate::services::Services;
 use crate::theme::{Palette, size};
 use crate::ui::{Button, ButtonKind, Segmented, Select, Toggle, text, use_palette};
@@ -38,11 +38,24 @@ fn monitor_options(
     options
 }
 
+/// `Using 430 MB`: how much the gallery's downloads take.
+fn usage_line(bytes: u64) -> String {
+    const MB: u64 = 1_000_000;
+    const GB: u64 = 1_000 * MB;
+    if bytes >= GB {
+        // One decimal: 1.2 GB.
+        let tenths = bytes.saturating_add(GB / 20) / (GB / 10);
+        format!("Using {}.{} GB", tenths / 10, tenths % 10)
+    } else {
+        format!("Using {} MB", bytes.saturating_add(MB / 2) / MB)
+    }
+}
+
 /// A settings row: label and hint on the left, `control` on the right.
 fn control_row(
     p: &Palette,
     label: &'static str,
-    hint: Option<&'static str>,
+    hint: Option<Cow<'static, str>>,
     control: impl IntoElement,
 ) -> Rect {
     rect()
@@ -92,7 +105,7 @@ impl Component for ReceptionSections {
             .child(control_row(
                 &p,
                 "Show on",
-                Some("Where the reception screen opens."),
+                Some("Where the reception screen opens.".into()),
                 Select::new(
                     monitor_options(&names, r.monitor.as_deref()),
                     r.monitor.clone(),
@@ -179,7 +192,11 @@ impl Component for ReceptionSections {
                 "Play video sound",
                 "Gallery videos play muted when off.",
                 Toggle::new(r.video_sound).on_change(|on| update_reception(|r| r.video_sound = on)),
-            ));
+            ))
+            .child(Downloads {
+                size: r.cache_size,
+                keep: r.cache_keep,
+            });
 
         let clock = rect()
             .width(Size::fill())
@@ -216,9 +233,80 @@ impl Component for ReceptionSections {
     }
 }
 
+/// Where online pictures are kept: how much space, for how long, what
+/// they take now, and a way to free it.
+#[derive(Clone, PartialEq)]
+struct Downloads {
+    size: CacheSize,
+    keep: CacheKeep,
+}
+
+impl Component for Downloads {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let mut usage = use_state(|| None::<u64>);
+        use_hook(move || {
+            spawn(async move { usage.set(Some(crate::gallery::cache_usage().await)) });
+        });
+        let hint: Cow<'static, str> = match *usage.read() {
+            Some(bytes) => usage_line(bytes).into(),
+            None => "Online pictures kept on this computer.".into(),
+        };
+        rect()
+            .width(Size::fill())
+            .child(control_row(
+                &p,
+                "Downloads up to",
+                Some(hint),
+                Select::new(
+                    CacheSize::ALL
+                        .iter()
+                        .map(|s| (*s, s.label().into()))
+                        .collect(),
+                    self.size,
+                    |size| update_reception(|r| r.cache_size = size),
+                )
+                .width(200.),
+            ))
+            .child(control_row(
+                &p,
+                "Remove unused after",
+                None,
+                Select::new(
+                    CacheKeep::ALL
+                        .iter()
+                        .map(|k| (*k, k.label().into()))
+                        .collect(),
+                    self.keep,
+                    |keep| update_reception(|r| r.cache_keep = keep),
+                )
+                .width(200.),
+            ))
+            .child(
+                rect().margin(Gaps::new(8., 0., 0., 0.)).child(
+                    Button::new("Clear downloads")
+                        .size(Size::px(160.), 32.)
+                        .on_press(move |()| {
+                            spawn(async move {
+                                usage.set(Some(crate::gallery::clear_cache().await));
+                            });
+                        }),
+                ),
+            )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_reads_in_megabytes_then_gigabytes() {
+        assert_eq!(usage_line(0), "Using 0 MB");
+        assert_eq!(usage_line(430_400_000), "Using 430 MB");
+        assert_eq!(usage_line(1_240_000_000), "Using 1.2 GB");
+        assert_eq!(usage_line(5_000_000_000), "Using 5.0 GB");
+    }
 
     #[test]
     fn a_missing_monitor_stays_selectable() {

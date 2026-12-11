@@ -21,7 +21,7 @@ use crate::config::Waiting;
 use crate::config::layout::{self, Edge, Layout, Values};
 use crate::gallery::luma::{Bounds, LumaMap};
 use crate::gallery::video::{self, Playback, Turn};
-use crate::gallery::{MediaKind, picture};
+use crate::gallery::{MediaKind, Orientation, picture};
 use crate::receiver_window::{Fit, VideoRenderer};
 use crate::state::{AppChannel, AppState};
 
@@ -117,6 +117,11 @@ impl Component for Ambient {
         } else {
             Vec::new()
         };
+        // Collections draw pictures turned like the screen.
+        let (width, height) = self.tv.size();
+        if width > 0. && height > 0. {
+            crate::gallery::turn(Orientation::of(width, height));
+        }
         let scene = Scene {
             tv: self.tv,
             host,
@@ -144,19 +149,19 @@ impl Component for Ambient {
             }
             .into_element()
         } else {
-            let order = slide_order(slides.len(), reception.shuffle);
             let show = Slideshow {
                 scene,
                 slides,
-                order,
+                shuffle: reception.shuffle,
                 interval: reception.interval.duration(),
                 sound: reception.video_sound,
                 layout: gallery_layout,
             };
-            // A new list or new timing starts the show over.
+            // New timing starts the show over; slides coming and going
+            // join it on its next round.
             rect()
                 .expanded()
-                .key(show.signature(reception.shuffle))
+                .key(show.signature())
                 .child(show)
                 .into_element()
         }
@@ -202,6 +207,42 @@ fn slide_order(len: usize, shuffle: bool) -> Vec<usize> {
         }
     }
     order
+}
+
+/// The slideshow's turns over its slides as they are now.
+struct Round {
+    slides: Rc<RefCell<Vec<Slide>>>,
+    /// What is left of this round, the next slide last.
+    left: Vec<Slide>,
+}
+
+impl Round {
+    const fn new(slides: Rc<RefCell<Vec<Slide>>>) -> Self {
+        Self {
+            slides,
+            left: Vec::new(),
+        }
+    }
+
+    /// The next slide to show and how many there are now, skipping those
+    /// gone since the round began; once it is over, a new round over the
+    /// slides as they are now.
+    fn next(&mut self, shuffle: bool) -> Option<(Slide, usize)> {
+        let slides = self.slides.borrow();
+        loop {
+            if self.left.is_empty() {
+                self.left = slide_order(slides.len(), shuffle)
+                    .into_iter()
+                    .rev()
+                    .filter_map(|index| slides.get(index).cloned())
+                    .collect();
+            }
+            let slide = self.left.pop()?;
+            if slides.contains(&slide) {
+                return Some((slide, slides.len()));
+            }
+        }
+    }
 }
 
 /// The time now, re-read whenever the minute changes.
@@ -295,7 +336,7 @@ impl Component for Still {
 struct Slideshow {
     scene: Scene,
     slides: Vec<Slide>,
-    order: Vec<usize>,
+    shuffle: bool,
     interval: Duration,
     /// Videos play with their sound.
     sound: bool,
@@ -303,14 +344,13 @@ struct Slideshow {
 }
 
 impl Slideshow {
-    /// What restarts the show: the slides, the timing and the sound.
-    fn signature(&self, shuffle: bool) -> u64 {
+    /// What restarts the show: the timing, the order and the sound.
+    fn signature(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.slides.hash(&mut hasher);
         self.interval.hash(&mut hasher);
         self.sound.hash(&mut hasher);
-        shuffle.hash(&mut hasher);
+        self.shuffle.hash(&mut hasher);
         hasher.finish()
     }
 }
@@ -392,13 +432,14 @@ impl Component for Slideshow {
         let mut fade = use_animation(move |_| AnimNum::new(0., 1.).time(FADE_MS).ease(Ease::InOut));
         let _ = use_now();
 
-        let slides = self.slides.clone();
-        let order = self.order.clone();
+        // The slides as they are now, read on every turn.
+        let live = use_hook(|| Rc::new(RefCell::new(Vec::<Slide>::new())));
+        live.borrow_mut().clone_from(&self.slides);
+        let shuffle = self.shuffle;
         let interval = self.interval;
         let sound = self.sound;
         use_hook(move || {
             spawn(async move {
-                let alone = slides.len() == 1;
                 let mut present = move |picture: Picture, credit: String| {
                     {
                         let mut next = shown.write();
@@ -414,11 +455,11 @@ impl Component for Slideshow {
                 let mut playbacks = 0_u64;
                 // Items in a row that could not be shown.
                 let mut failed = 0;
-                for &index in order.iter().cycle() {
-                    let Some(slide) = slides.get(index).cloned() else {
-                        break;
-                    };
-                    if failed >= slides.len() {
+                let mut round = Round::new(live.clone());
+                // Without slides the screen shows its still instead.
+                while let Some((slide, count)) = round.next(shuffle) {
+                    let alone = count == 1;
+                    if failed >= count {
                         // Nothing plays: try again a turn later, not in a loop.
                         failed = 0;
                         tokio::time::sleep(interval).await;
@@ -446,9 +487,14 @@ impl Component for Slideshow {
                         continue;
                     }
                     failed = 0;
+                    crate::gallery::shown(slide.path.clone());
                     match slide.kind {
-                        // The only photo stays.
-                        MediaKind::Photo if alone => break,
+                        // The only photo stays until others come.
+                        MediaKind::Photo if alone => {
+                            while *live.borrow() == std::slice::from_ref(&slide) {
+                                tokio::time::sleep(interval).await;
+                            }
+                        }
                         MediaKind::Photo => tokio::time::sleep(interval).await,
                         // A video's turn is its playing time.
                         MediaKind::Video => {}
@@ -716,6 +762,27 @@ impl Component for ElementView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_round_takes_in_slides_that_come_and_go() {
+        let slide = |name: &str| Slide {
+            path: PathBuf::from(name),
+            kind: MediaKind::Photo,
+            credit: String::new(),
+        };
+        let live = Rc::new(RefCell::new(vec![slide("a"), slide("b"), slide("c")]));
+        let mut round = Round::new(live.clone());
+        let mut next = || round.next(false).map(|(slide, _)| slide);
+        assert_eq!(next(), Some(slide("a")));
+        // "b" went away and "d" came: the round skips "b", "d" joins the next.
+        *live.borrow_mut() = vec![slide("a"), slide("c"), slide("d")];
+        assert_eq!(next(), Some(slide("c")));
+        assert_eq!(next(), Some(slide("a")));
+        assert_eq!(next(), Some(slide("c")));
+        assert_eq!(next(), Some(slide("d")));
+        live.borrow_mut().clear();
+        assert_eq!(next(), None);
+    }
 
     #[test]
     fn shuffled_order_plays_every_slide_once() {

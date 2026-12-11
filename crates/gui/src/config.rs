@@ -25,7 +25,7 @@ use crate::theme::ThemeMode;
 pub mod layout;
 mod reception;
 
-pub use reception::{DateFormat, Interval, Reception, TimeFormat, Waiting};
+pub use reception::{CacheKeep, CacheSize, DateFormat, Interval, Reception, TimeFormat, Waiting};
 
 /// Namespace the settings live under in the data-store.
 pub const NAMESPACE: &str = "ferricast.settings";

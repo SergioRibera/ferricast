@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use tokio::sync::mpsc;
 
-use super::manifest::{self, Manifest};
+use super::manifest::{self, Entry, Manifest};
 use super::online::{self, Collection, Fetcher, OnlineError};
 use super::refresh::Update;
 use super::{Item, MediaKind, Source, Status, budget, cache, keys::Keys};
@@ -26,8 +26,16 @@ const IMMICH_PAGES: u32 = 50;
 
 /// A downloaded picture waiting for its turn on screen.
 struct Held {
-    id: String,
+    entry: Entry,
     item: Item,
+}
+
+/// What the screen tells a collection.
+pub(super) enum Notice {
+    /// It showed the picture at this path.
+    Shown(PathBuf),
+    /// It turned (see [`super::screen`]).
+    Turned,
 }
 
 /// One collection source being followed.
@@ -40,6 +48,8 @@ pub(super) struct Follow {
     manifest: Manifest,
     path: PathBuf,
     held: Vec<Held>,
+    /// The pictures the screen was last given.
+    published: Vec<PathBuf>,
     /// The provider's request limit is spent until then.
     limited: Option<SystemTime>,
     /// What the last read failed with.
@@ -48,13 +58,13 @@ pub(super) struct Follow {
 
 impl Follow {
     /// Follow `source`, reading `collection`, until the task is dropped;
-    /// `shown` says which of its pictures the screen showed.
+    /// `notices` say what the screen showed and when it turned.
     pub(super) async fn run(
         source: Source,
         collection: Collection,
         fetcher: Fetcher,
         updates: mpsc::UnboundedSender<Update>,
-        mut shown: mpsc::UnboundedReceiver<PathBuf>,
+        mut notices: mpsc::UnboundedReceiver<Notice>,
     ) {
         let _ = updates.send(Update::Status(source.id, Status::Loading));
         let key = Keys::get().load_for(&source).await.unwrap_or_default();
@@ -80,6 +90,7 @@ impl Follow {
             manifest,
             path,
             held: Vec::new(),
+            published: Vec::new(),
             limited: None,
             failed: None,
         };
@@ -91,9 +102,12 @@ impl Follow {
             loop {
                 tokio::select! {
                     () = tokio::time::sleep_until(deadline) => break,
-                    path = shown.recv() => {
-                        let Some(path) = path else { return };
-                        follow.shown(&path);
+                    notice = notices.recv() => {
+                        match notice {
+                            Some(Notice::Shown(path)) => follow.shown(&path),
+                            Some(Notice::Turned) => follow.turned(),
+                            None => return,
+                        }
                         follow.top_up().await;
                         follow.report();
                     }
@@ -216,8 +230,20 @@ impl Follow {
         RETRY
     }
 
-    /// Download pictures until [`AHEAD`] wait for the screen.
+    /// Download pictures until [`AHEAD`] wait for the screen, and give
+    /// the screen the ones that do.
     async fn top_up(&mut self) {
+        self.draw().await;
+        let paths: Vec<PathBuf> = self.held.iter().map(|h| h.item.path.clone()).collect();
+        if paths != self.published {
+            let items = self.held.iter().map(|h| h.item.clone()).collect();
+            let _ = self.updates.send(Update::Items(self.source.id, items));
+            self.published = paths;
+        }
+    }
+
+    /// Download the next draws of the manifest.
+    async fn draw(&mut self) {
         let want = AHEAD.saturating_sub(self.held.len());
         if want == 0 || self.manifest.entries.is_empty() {
             return;
@@ -225,7 +251,7 @@ impl Follow {
         let downloaded = tokio::task::spawn_blocking(cache::downloaded)
             .await
             .unwrap_or_default();
-        let held: Vec<String> = self.held.iter().map(|h| h.id.clone()).collect();
+        let held: Vec<String> = self.held.iter().map(|h| h.entry.id.clone()).collect();
         let picks = self.manifest.pick(
             want,
             super::screen(),
@@ -233,21 +259,17 @@ impl Follow {
             |entry| downloaded.contains(&cache::name(&entry.url)),
             online::random_below,
         );
-        let mut added = false;
         let mut first_error = None;
         for entry in picks {
             let remote = self.collection.remote(&entry, &self.key);
             match cache::fetch(&self.fetcher, &remote).await {
                 Ok(path) => {
-                    self.held.push(Held {
-                        id: entry.id,
-                        item: Item {
-                            path,
-                            kind: MediaKind::Photo,
-                            title: entry.title,
-                        },
-                    });
-                    added = true;
+                    let item = Item {
+                        path,
+                        kind: MediaKind::Photo,
+                        title: entry.title.clone(),
+                    };
+                    self.held.push(Held { entry, item });
                 }
                 Err(e) => {
                     tracing::debug!(url = %remote.url, "gallery download: {e}");
@@ -256,10 +278,6 @@ impl Follow {
                     first_error.get_or_insert(e);
                 }
             }
-        }
-        if added {
-            let items = self.held.iter().map(|h| h.item.clone()).collect();
-            let _ = self.updates.send(Update::Items(self.source.id, items));
         }
         if self.held.is_empty()
             && let Some(e) = first_error
@@ -274,8 +292,17 @@ impl Follow {
             return;
         };
         let held = self.held.remove(at);
-        self.manifest.shown(&held.id);
+        self.manifest.shown(&held.entry.id);
         self.save();
+    }
+
+    /// The screen turned: pictures waiting that no longer suit it make
+    /// room for ones that do, when the collection has any.
+    fn turned(&mut self) {
+        let screen = super::screen();
+        if self.manifest.entries.iter().any(|e| e.fits(screen)) {
+            self.held.retain(|h| h.entry.fits(screen));
+        }
     }
 
     fn report(&self) {
@@ -342,7 +369,7 @@ fn status(manifest: &Manifest, limited: Option<SystemTime>, failed: Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gallery::manifest::{Entry, Page};
+    use crate::gallery::manifest::Page;
 
     fn page(n: usize, total: usize, last: bool) -> Page {
         Page {

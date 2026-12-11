@@ -230,6 +230,9 @@ pub(crate) fn edit_settings(change: impl FnOnce(&mut Settings)) {
     if old.reception.sources != new.reception.sources {
         crate::gallery::apply(&new.reception.sources);
     }
+    if old.reception.cache_limits() != new.reception.cache_limits() {
+        crate::gallery::limit(new.reception.cache_limits());
+    }
     let name = crate::live::receiver_name(&new);
     if crate::live::receiver_name(&old) != name {
         station.write_channel(AppChannel::Receiver).receiver.host = name;
