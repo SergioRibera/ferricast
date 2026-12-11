@@ -1,6 +1,6 @@
 [package]
 name = "ferricast-player"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Local video file playback for ferricast"
 

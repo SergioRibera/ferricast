@@ -67,7 +67,7 @@ mdns-sd = "0.22"
 
 [package]
 name = "ferricast"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Unified screen and video streaming library for Linux"
 

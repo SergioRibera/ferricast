@@ -1,6 +1,6 @@
 [package]
 name = "ferricast-gui"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Freya-based desktop GUI + ferricast D-Bus daemon"
 

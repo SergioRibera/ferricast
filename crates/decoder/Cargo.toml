@@ -1,6 +1,6 @@
 [package]
 name = "ferricast-decoder"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Receiver-side decoders for ferricast (CPU H.264 + AAC; GPU paths follow)"
 

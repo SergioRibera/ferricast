@@ -2034,7 +2034,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2067,7 +2067,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast-airplay"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -2102,7 +2102,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast-capture"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ash",
  "async-trait",
@@ -2123,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast-chromecast"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "bytes",
@@ -2152,7 +2152,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast-codec"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "ferricast-core",
@@ -2175,7 +2175,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -2194,7 +2194,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast-dbus"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "futures-util",
  "serde",
@@ -2205,7 +2205,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast-decoder"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "block2 0.6.2",
  "bytes",
@@ -2243,7 +2243,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast-demuxer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "ferricast-core",
@@ -2257,7 +2257,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast-encoder"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "block2 0.6.2",
  "bytes",
@@ -2287,14 +2287,14 @@ dependencies = [
 
 [[package]]
 name = "ferricast-fairplay"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "ferricast-gui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ash",
@@ -2348,7 +2348,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast-hls"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "bytes",
@@ -2373,7 +2373,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast-keyring"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "oo7",
  "security-framework",
@@ -2385,14 +2385,14 @@ dependencies = [
 
 [[package]]
 name = "ferricast-m3u8"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ferricast-core",
 ]
 
 [[package]]
 name = "ferricast-miracast"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "dhcproto",
@@ -2417,7 +2417,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast-muxer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ferricast-core",
  "tracing",
@@ -2425,7 +2425,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast-nvcodec"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ferricast-core",
  "libc",
@@ -2436,7 +2436,7 @@ dependencies = [
 
 [[package]]
 name = "ferricast-player"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ferricast-core",
  "ferricast-decoder",

@@ -1,6 +1,6 @@
 [package]
 name = "ferricast-dbus"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "D-Bus interface types and proxy for ferricast — shared between daemon and clients"
 

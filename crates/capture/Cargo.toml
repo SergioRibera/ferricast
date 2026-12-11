@@ -1,6 +1,6 @@
 [package]
 name = "ferricast-capture"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Screen and audio capture for ferricast over the istmo screen-capture plugin"
 

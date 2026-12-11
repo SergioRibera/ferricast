@@ -1,6 +1,6 @@
 [package]
 name = "ferricast-keyring"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Secrets in the system keyring for ferricast (pairing keys, passwords, API keys)"
 

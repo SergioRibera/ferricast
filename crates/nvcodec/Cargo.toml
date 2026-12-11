@@ -1,6 +1,6 @@
 [package]
 name = "ferricast-nvcodec"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 description = "NVIDIA NVDEC / NVENC and the CUDA driver API subset they need, loaded at runtime"
