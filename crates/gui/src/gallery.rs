@@ -30,6 +30,12 @@ pub use manifest::Orientation;
 pub use online::Provider;
 pub use refresh::{apply, cache_usage, clear_cache, limit, refresh, run, screen, shown, turn};
 
+/// Whether `path` is a downloaded online picture.
+#[must_use]
+pub fn is_download(path: &std::path::Path) -> bool {
+    path.starts_with(cache::dir())
+}
+
 /// One entry of Settings › Gallery.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {

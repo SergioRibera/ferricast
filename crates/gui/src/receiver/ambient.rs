@@ -457,8 +457,10 @@ impl Component for Slideshow {
                     }
                 };
                 let mut playbacks = 0_u64;
-                // Items in a row that could not be shown.
+                // Items in a row that could not be shown, or did not suit
+                // the screen.
                 let mut failed = 0;
+                let mut skipped = 0;
                 let mut round = Round::new(live.clone());
                 // Without slides the screen shows its still instead.
                 while let Some((slide, count)) = round.next(shuffle) {
@@ -468,6 +470,19 @@ impl Component for Slideshow {
                         failed = 0;
                         tokio::time::sleep(interval).await;
                     }
+                    // A download turned the other way than the screen
+                    // (drawn before it turned) gives way to one that fits:
+                    // its collection draws another in its place.
+                    if slide.kind == MediaKind::Photo
+                        && skipped < count
+                        && crate::gallery::is_download(&slide.path)
+                        && !suits(slide.path.clone(), screen.get()).await
+                    {
+                        skipped += 1;
+                        crate::gallery::shown(slide.path.clone());
+                        continue;
+                    }
+                    skipped = 0;
                     let shown_it = match slide.kind {
                         MediaKind::Photo => match load_photo(slide.path.clone(), screen.get()).await {
                             Some(photo) => {
@@ -541,6 +556,23 @@ impl Component for Slideshow {
             )
             .children(self.scene.elements(&self.layout, &credit, Some(&photo)))
     }
+}
+
+/// Whether the photo at `path` suits a `screen` without being framed;
+/// one that cannot be read suits it (it fails later, as any other).
+async fn suits(path: PathBuf, screen: (f32, f32)) -> bool {
+    tokio::task::spawn_blocking(move || {
+        std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| picture::dimensions(&bytes))
+            .is_none_or(|(w, h)| {
+                #[expect(clippy::cast_precision_loss, reason = "picture sizes fit an f32")]
+                let natural = (w as f32, h as f32);
+                picture::kept(natural, screen) >= picture::MIN_KEPT
+            })
+    })
+    .await
+    .unwrap_or(true)
 }
 
 /// The photo at `path` made for a `screen`, decoded and measured off the
