@@ -143,7 +143,7 @@ impl Control {
             } => {
                 let on_change = on_change.clone();
                 Select::new(options.clone(), selected.clone(), move |v| {
-                    on_change.call(v)
+                    on_change.call(v);
                 })
                 .width(200.)
                 .into_element()

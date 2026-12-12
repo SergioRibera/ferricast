@@ -665,6 +665,10 @@ impl Sources {
 
 /// The reception screen and its settings: gallery, clock, PIN, confirm,
 /// Settings › Receiver with sources and the source dialog.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one shot per screen state, listed in the order they appear"
+)]
 fn reception_snapshots() {
     let sources = Sources::new();
     let screen = || freya::prelude::App::render(&crate::receiver::screen::ReceiverScreen);
