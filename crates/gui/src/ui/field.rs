@@ -127,9 +127,9 @@ impl Component for TextField {
             .font_family(if self.monospace { MONO } else { SANS })
             .font_size(size::BODY)
             .maybe_child(
-                self.leading
-                    .clone()
-                    .map(|lead| text(lead, size::BODY, p.fg_subtle).margin(Gaps::new(0., 0., 0., 8.))),
+                self.leading.clone().map(|lead| {
+                    text(lead, size::BODY, p.fg_subtle).margin(Gaps::new(0., 0., 0., 8.))
+                }),
             )
             .child(input)
     }

@@ -169,8 +169,7 @@ impl Inputs<'_> {
                 let mut row = if let Some(device) = self.state.devices.get(&entry.id) {
                     let mut row = self.live_row(device, id);
                     if row.state == RowState::Idle {
-                        row.subtitle =
-                            format!("{} · {detail}", protocol_label(device.protocol));
+                        row.subtitle = format!("{} · {detail}", protocol_label(device.protocol));
                     }
                     row
                 } else {

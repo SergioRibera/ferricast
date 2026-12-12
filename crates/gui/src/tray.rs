@@ -143,9 +143,10 @@ impl Tray {
         mut ctx: RendererContext,
         id: WindowId,
     ) -> CloseDecision {
-        let (minimize, keep_running) = station.peek().settings.as_ref().map_or((false, true), |s| {
-            (s.general.minimize_on_close, s.general.keep_running)
-        });
+        let (minimize, keep_running) =
+            station.peek().settings.as_ref().map_or((false, true), |s| {
+                (s.general.minimize_on_close, s.general.keep_running)
+            });
         if minimize && let Some(window) = ctx.windows_mut().get_mut(&id) {
             window.window_mut().set_minimized(true);
             return CloseDecision::KeepOpen;

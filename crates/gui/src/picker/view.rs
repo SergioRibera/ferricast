@@ -109,9 +109,11 @@ impl Picker {
         let tab = *self.tab.peek();
         match tab {
             Tab::Monitors => {
-                if let Some(at) = step(self.monitor_index(), entries.monitors.len(), delta, |_| true)
-                {
-                    self.monitor.set(entries.monitors.get(at).map(|m| m.id.clone()));
+                if let Some(at) = step(self.monitor_index(), entries.monitors.len(), delta, |_| {
+                    true
+                }) {
+                    self.monitor
+                        .set(entries.monitors.get(at).map(|m| m.id.clone()));
                     let row = at / MONITOR_COLUMNS;
                     #[expect(
                         clippy::cast_precision_loss,
@@ -124,9 +126,14 @@ impl Picker {
             }
             Tab::Windows => {
                 let selectable = |i: usize| entries.windows.get(i).is_some_and(|w| w.capturable);
-                if let Some(at) = step(self.window_index(), entries.windows.len(), delta, selectable)
-                {
-                    self.window.set(entries.windows.get(at).map(|w| w.id.clone()));
+                if let Some(at) = step(
+                    self.window_index(),
+                    entries.windows.len(),
+                    delta,
+                    selectable,
+                ) {
+                    self.window
+                        .set(entries.windows.get(at).map(|w| w.id.clone()));
                     #[expect(
                         clippy::cast_precision_loss,
                         reason = "a window index is far below 2^23"
@@ -463,7 +470,11 @@ fn monitors_body(
                 .padding(Gaps::new(16., 16., 16., 16.))
                 .vertical()
                 .spacing(6.)
-                .child(text("Wayland direct capture available", size::BODY, p.fg_default))
+                .child(text(
+                    "Wayland direct capture available",
+                    size::BODY,
+                    p.fg_default,
+                ))
                 .child(text(
                     "Falls back to PipeWire portal if wlr-screencopy refuses.",
                     size::CAPTION,
@@ -515,15 +526,18 @@ impl Component for MonitorCard {
         let p = use_palette();
         let interaction = use_interaction();
         let info = &self.info;
-        let title = [Some(format!("Monitor {}", self.number)), Some(info.id.clone())]
-            .into_iter()
-            .chain(std::iter::once(dimensions(
-                info.geometry.width,
-                info.geometry.height,
-            )))
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let title = [
+            Some(format!("Monitor {}", self.number)),
+            Some(info.id.clone()),
+        ]
+        .into_iter()
+        .chain(std::iter::once(dimensions(
+            info.geometry.width,
+            info.geometry.height,
+        )))
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
         let border = if self.selected {
             stroke(p.accent, 3.)
         } else if interaction.keyboard_focused() {
@@ -666,9 +680,7 @@ fn window_meta(info: &WindowInfo) -> (String, bool) {
     if info.minimised {
         return ("offscreen · will send black".to_owned(), false);
     }
-    let size = info
-        .geometry
-        .and_then(|g| dimensions(g.width, g.height));
+    let size = info.geometry.and_then(|g| dimensions(g.width, g.height));
     let app = info.app_id.clone().filter(|app| !app.is_empty());
     let meta: Vec<String> = app.into_iter().chain(size).collect();
     if meta.is_empty() {
@@ -718,15 +730,13 @@ impl Component for WindowRow {
             .horizontal()
             .content(Content::Flex)
             .spacing(12.)
-            .child(
-                rect().padding(Gaps::new(12., 0., 0., 0.)).child(LiveThumb {
-                    kind: PreviewKind::Window,
-                    id: info.id.clone(),
-                    size: ROW_THUMB,
-                    radius: radius::XS,
-                    live: false,
-                }),
-            )
+            .child(rect().padding(Gaps::new(12., 0., 0., 0.)).child(LiveThumb {
+                kind: PreviewKind::Window,
+                id: info.id.clone(),
+                size: ROW_THUMB,
+                radius: radius::XS,
+                live: false,
+            }))
             .child(
                 rect()
                     .width(Size::flex(1.))
@@ -814,7 +824,11 @@ fn error_box(p: &Palette, error: &str, entries: State<Entries>) -> Rect {
         .padding(Gaps::new(12., 16., 16., 16.))
         .vertical()
         .spacing(6.)
-        .child(text("Sources could not be listed", size::BODY, p.fg_default))
+        .child(text(
+            "Sources could not be listed",
+            size::BODY,
+            p.fg_default,
+        ))
         .child(paragraph_text(error.to_owned(), size::CAPTION, p.fg_muted))
         .child(paragraph_text(
             "Share on Monitors still works: the system picks the screen.",

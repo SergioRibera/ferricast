@@ -144,28 +144,22 @@ impl Component for MenuRow {
             .horizontal()
             .content(Content::Flex)
             .cross_align(Alignment::Center)
-            .child(
-                rect()
-                    .width(Size::flex(1.))
-                    .child(text(self.entry.label.clone(), size::BODY, p.fg_default)),
-            )
+            .child(rect().width(Size::flex(1.)).child(text(
+                self.entry.label.clone(),
+                size::BODY,
+                p.fg_default,
+            )))
             .child(
                 rect()
                     .width(Size::px(30.))
-                    .maybe_child(
-                        self.entry
-                            .checked
-                            .then(|| text("✓", size::BODY, p.accent)),
-                    ),
+                    .maybe_child(self.entry.checked.then(|| text("✓", size::BODY, p.accent))),
             )
             .child(
-                rect()
-                    .width(Size::px(self.shortcut_width))
-                    .maybe_child(
-                        self.entry
-                            .shortcut
-                            .map(|s| mono(s, size::CAPTION, p.fg_muted)),
-                    ),
+                rect().width(Size::px(self.shortcut_width)).maybe_child(
+                    self.entry
+                        .shortcut
+                        .map(|s| mono(s, size::CAPTION, p.fg_muted)),
+                ),
             );
         interaction
             .attach(

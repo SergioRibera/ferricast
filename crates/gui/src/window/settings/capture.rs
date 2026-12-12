@@ -185,7 +185,12 @@ impl Component for SourceCard {
                 "Portal picks the window on Wayland · wlroots enumerates on X.",
             ),
         };
-        let border = source_border(&p, self.selected, interaction.keyboard_focused(), interaction.hovered());
+        let border = source_border(
+            &p,
+            self.selected,
+            interaction.keyboard_focused(),
+            interaction.hovered(),
+        );
         let el = rect()
             .width(Size::flex(1.))
             .height(Size::px(100.))
@@ -194,16 +199,16 @@ impl Component for SourceCard {
             .border(border)
             .padding(Gaps::new(12., 16., 0., 16.))
             .child(text(title, size::BODY_LG, p.fg_default))
-            .child(
-                rect()
-                    .margin(Gaps::new(4., 0., 0., 0.))
-                    .child(mono(flag, size::CAPTION, p.accent)),
-            )
-            .child(
-                rect()
-                    .margin(Gaps::new(12., 0., 0., 0.))
-                    .child(text(desc, size::LABEL, p.fg_muted)),
-            );
+            .child(rect().margin(Gaps::new(4., 0., 0., 0.)).child(mono(
+                flag,
+                size::CAPTION,
+                p.accent,
+            )))
+            .child(rect().margin(Gaps::new(12., 0., 0., 0.)).child(text(
+                desc,
+                size::LABEL,
+                p.fg_muted,
+            )));
         interaction.attach(
             el,
             true,

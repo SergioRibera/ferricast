@@ -484,13 +484,15 @@ impl Component for Slideshow {
                     }
                     skipped = 0;
                     let shown_it = match slide.kind {
-                        MediaKind::Photo => match load_photo(slide.path.clone(), screen.get()).await {
-                            Some(photo) => {
-                                present(photo, slide.credit.clone());
-                                true
+                        MediaKind::Photo => {
+                            match load_photo(slide.path.clone(), screen.get()).await {
+                                Some(photo) => {
+                                    present(photo, slide.credit.clone());
+                                    true
+                                }
+                                None => false,
                             }
-                            None => false,
-                        },
+                        }
                         MediaKind::Video => {
                             playbacks += 1;
                             let turn = Turn { interval, alone };
@@ -580,9 +582,9 @@ async fn suits(path: PathBuf, screen: (f32, f32)) -> bool {
 async fn load_photo(path: PathBuf, screen: (f32, f32)) -> Option<Picture> {
     let (image, luma) =
         tokio::task::spawn_blocking(move || picture::load_for_screen(&path, screen))
-        .await
-        .ok()
-        .flatten()?;
+            .await
+            .ok()
+            .flatten()?;
     Some(Picture {
         visual: Visual::Still(image),
         luma: Some(Rc::new(luma)),
@@ -748,9 +750,8 @@ impl Component for ElementView {
                 ) * opacity.min(1.);
                 Some((bounds, need))
             });
-        let veil = need.map(|(bounds, need)| {
-            veil::veil(bounds.width, bounds.height, need * veil::VEIL_SHARE)
-        });
+        let veil = need
+            .map(|(bounds, need)| veil::veil(bounds.width, bounds.height, need * veil::VEIL_SHARE));
         let halo = veil::halo(need.map_or(0., |(_, need)| need), size);
         let id = element.id;
         let report = self.report;

@@ -806,11 +806,7 @@ impl StreamManager {
             return Ok(());
         }
         drop(state);
-        let previous = self
-            .devices
-            .write()
-            .await
-            .insert(device.id, device.clone());
+        let previous = self.devices.write().await.insert(device.id, device.clone());
         if previous.as_ref() != Some(&device) {
             tracing::info!(name = %device.name, protocol = device.protocol, "Device added");
             let _ = self.event_tx.send(ManagerEvent::DeviceFound(device)).await;
@@ -831,7 +827,10 @@ impl StreamManager {
         let removed = self.devices.write().await.remove(&device_id).is_some();
         if removed {
             tracing::info!(?device_id, "Device removed");
-            let _ = self.event_tx.send(ManagerEvent::DeviceLost(device_id)).await;
+            let _ = self
+                .event_tx
+                .send(ManagerEvent::DeviceLost(device_id))
+                .await;
         }
         removed
     }
@@ -1721,8 +1720,8 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         use ferricast_core::{
-            AdvertiseInfo, Advertiser, Codec, ControlSession, MediaCommand, MediaInfo,
-            MediaPacket, MediaPuller, PlaybackState, PullSpec, ReceiverProtocol,
+            AdvertiseInfo, Advertiser, Codec, ControlSession, MediaCommand, MediaInfo, MediaPacket,
+            MediaPuller, PlaybackState, PullSpec, ReceiverProtocol,
         };
 
         use super::*;

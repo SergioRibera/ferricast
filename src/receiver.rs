@@ -48,7 +48,9 @@ pub(crate) struct ConfirmWindow(AtomicU64);
 
 impl ConfirmWindow {
     pub(crate) fn set(&self, window: Option<Duration>) {
-        let ms = window.map_or(0, |w| u64::try_from(w.as_millis()).unwrap_or(u64::MAX).max(1));
+        let ms = window.map_or(0, |w| {
+            u64::try_from(w.as_millis()).unwrap_or(u64::MAX).max(1)
+        });
         self.0.store(ms, Ordering::Relaxed);
     }
 
@@ -405,7 +407,8 @@ impl ReceiverHost {
     /// Answer the confirmation of session `receiver_id`; `false` when
     /// that session is gone.
     pub(crate) fn answer_incoming(&self, receiver_id: Uuid, decision: IncomingDecision) -> bool {
-        self.sessions.notify(receiver_id, Notice::Decision(decision))
+        self.sessions
+            .notify(receiver_id, Notice::Decision(decision))
     }
 
     /// End session `receiver_id`; `false` when it is gone.

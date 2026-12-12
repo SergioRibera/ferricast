@@ -145,7 +145,11 @@ pub fn screen_config(mut station: RadioStation<AppState, AppChannel>) -> WindowC
 
 /// Close the reception screen if it is open.
 fn close_screen(station: &mut RadioStation<AppState, AppChannel>) {
-    let window = station.write_channel(AppChannel::Receiver).receiver.screen.take();
+    let window = station
+        .write_channel(AppChannel::Receiver)
+        .receiver
+        .screen
+        .take();
     if let Some(window) = window {
         Platform::get().close_window(window);
     }
@@ -188,7 +192,10 @@ pub fn cast_on_screen(
     }
     let remote = view.remote_id();
     ON_SCREEN.with(|slot| *slot.borrow_mut() = Some(view));
-    station.write_channel(AppChannel::Receiver).receiver.on_screen = Some(remote);
+    station
+        .write_channel(AppChannel::Receiver)
+        .receiver
+        .on_screen = Some(remote);
     None
 }
 
@@ -209,7 +216,10 @@ pub fn screen_cast() -> Option<LiveView> {
 
 fn clear_screen_cast(station: &mut RadioStation<AppState, AppChannel>) {
     ON_SCREEN.with(|slot| slot.borrow_mut().take());
-    station.write_channel(AppChannel::Receiver).receiver.on_screen = None;
+    station
+        .write_channel(AppChannel::Receiver)
+        .receiver
+        .on_screen = None;
 }
 
 /// The monitor an open reception screen is on, by name (`None`: the

@@ -318,7 +318,10 @@ fn typing_in_the_inspector_is_not_a_shortcut() {
     step(&mut runner);
     runner.write_text("ye");
     step(&mut runner);
-    assert_eq!(clock_layout(station), crate::config::layout::Layout::clock());
+    assert_eq!(
+        clock_layout(station),
+        crate::config::layout::Layout::clock()
+    );
     // Escape deselects, then leaves keeping the edit.
     runner.press_key(Key::Named(NamedKey::Escape));
     step(&mut runner);
@@ -438,8 +441,14 @@ fn window_snapshots() {
             .expanded()
             .padding(16.)
             .spacing(16.)
-            .child(MatrixCard::new(CardCopy::matrix(Platform::Linux, Grant::Granted)))
-            .child(MatrixCard::new(CardCopy::matrix(Platform::Linux, Grant::Needs)))
+            .child(MatrixCard::new(CardCopy::matrix(
+                Platform::Linux,
+                Grant::Granted,
+            )))
+            .child(MatrixCard::new(CardCopy::matrix(
+                Platform::Linux,
+                Grant::Needs,
+            )))
     };
     snap_app("permission-cards", (420., 640.), full_state(), cards);
 
@@ -504,7 +513,10 @@ fn gradient_photo(name: &str, stops: [(f32, [f32; 3]); 4]) -> PathBuf {
     for y in 0..rows {
         #[expect(clippy::cast_precision_loss, reason = "a row index fits an f32")]
         let (at, row, width) = (y as f32 / (rows - 1) as f32, y as f32, cols as f32);
-        let band = stops.windows(2).position(|pair| at <= pair[1].0).unwrap_or(2);
+        let band = stops
+            .windows(2)
+            .position(|pair| at <= pair[1].0)
+            .unwrap_or(2);
         let ((from, c0), (to, c1)) = (stops[band], stops[band + 1]);
         let mix = (at - from) / (to - from);
         #[expect(
@@ -514,7 +526,11 @@ fn gradient_photo(name: &str, stops: [(f32, [f32; 3]); 4]) -> PathBuf {
         )]
         let channel = |n: usize| (c0[n] + (c1[n] - c0[n]) * mix).round() as u8;
         let paint = skia_safe::Paint::new(
-            skia_safe::Color4f::from(skia_safe::Color::from_rgb(channel(0), channel(1), channel(2))),
+            skia_safe::Color4f::from(skia_safe::Color::from_rgb(
+                channel(0),
+                channel(1),
+                channel(2),
+            )),
             None,
         );
         canvas.draw_rect(skia_safe::Rect::from_xywh(0., row, width, 1.), &paint);
@@ -601,12 +617,34 @@ impl Sources {
                     title: "Salar de Uyuni".to_owned(),
                 }],
             );
-            s.gallery
-                .set_status(self.wallpapers.id, Status::Ready { photos: 128, videos: 0 });
-            s.gallery.set_status(self.bing.id, Status::Ready { photos: 8, videos: 0 });
-            s.gallery.set_status(self.trips.id, Status::Ready { photos: 342, videos: 0 });
-            s.gallery
-                .set_status(self.museum.id, Status::Ready { photos: 12, videos: 0 });
+            s.gallery.set_status(
+                self.wallpapers.id,
+                Status::Ready {
+                    photos: 128,
+                    videos: 0,
+                },
+            );
+            s.gallery.set_status(
+                self.bing.id,
+                Status::Ready {
+                    photos: 8,
+                    videos: 0,
+                },
+            );
+            s.gallery.set_status(
+                self.trips.id,
+                Status::Ready {
+                    photos: 342,
+                    videos: 0,
+                },
+            );
+            s.gallery.set_status(
+                self.museum.id,
+                Status::Ready {
+                    photos: 12,
+                    videos: 0,
+                },
+            );
             s.gallery.set_status(
                 self.unsplash.id,
                 Status::Failed("Couldn't reach Unsplash: the key was refused".to_owned()),
@@ -641,7 +679,13 @@ fn reception_snapshots() {
         }
     };
 
-    snap_settled("reception-gallery", tv, sources.apply(full_state()), screen, settle);
+    snap_settled(
+        "reception-gallery",
+        tv,
+        sources.apply(full_state()),
+        screen,
+        settle,
+    );
     snap_settled(
         "reception-gallery-1080p",
         (1920., 1080.),
@@ -684,7 +728,12 @@ fn reception_snapshots() {
         screen,
         settle,
     );
-    snap_app("reception-clock", tv, with(sources.apply(full_state()), clock(false)), screen);
+    snap_app(
+        "reception-clock",
+        tv,
+        with(sources.apply(full_state()), clock(false)),
+        screen,
+    );
     snap_app(
         "reception-clock-true-black",
         tv,
@@ -821,14 +870,49 @@ fn editor_snapshots(sources: &Sources) {
     };
     for (name, size, selected, popover) in [
         ("reception-editor", (1200., 720.), Some(3), Popover::None),
-        ("reception-editor-1080p", (1920., 1080.), Some(3), Popover::None),
-        ("reception-editor-portrait", (1080., 1920.), Some(3), Popover::None),
-        ("reception-editor-portrait-time", (1080., 1920.), Some(1), Popover::None),
-        ("reception-editor-fonts", (1200., 720.), Some(3), Popover::Font),
+        (
+            "reception-editor-1080p",
+            (1920., 1080.),
+            Some(3),
+            Popover::None,
+        ),
+        (
+            "reception-editor-portrait",
+            (1080., 1920.),
+            Some(3),
+            Popover::None,
+        ),
+        (
+            "reception-editor-portrait-time",
+            (1080., 1920.),
+            Some(1),
+            Popover::None,
+        ),
+        (
+            "reception-editor-fonts",
+            (1200., 720.),
+            Some(3),
+            Popover::Font,
+        ),
         ("reception-editor-add", (1200., 720.), None, Popover::Add),
-        ("reception-editor-time", (1200., 720.), Some(1), Popover::None),
-        ("reception-editor-time-format", (1200., 720.), Some(1), Popover::Time),
-        ("reception-editor-colour", (1200., 720.), Some(1), Popover::Colour),
+        (
+            "reception-editor-time",
+            (1200., 720.),
+            Some(1),
+            Popover::None,
+        ),
+        (
+            "reception-editor-time-format",
+            (1200., 720.),
+            Some(1),
+            Popover::Time,
+        ),
+        (
+            "reception-editor-colour",
+            (1200., 720.),
+            Some(1),
+            Popover::Colour,
+        ),
     ] {
         snap_settled(
             name,
@@ -902,4 +986,3 @@ fn source_dialog_snapshots(sources: &Sources) {
         );
     }
 }
-

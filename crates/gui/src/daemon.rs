@@ -22,8 +22,8 @@ use uuid::Uuid;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Value};
 
-use crate::services::SharedManager;
 use crate::picker::{Cast, PickedSource, window_identifier};
+use crate::services::SharedManager;
 
 /// Build a [`DeviceDto`] from a core [`Device`]. The `protocol_icon`
 /// is dropped — sending raw bytes over D-Bus for every signal is

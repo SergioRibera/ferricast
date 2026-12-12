@@ -62,7 +62,10 @@ impl SessionRegistry {
     }
 
     pub(super) fn len(&self) -> usize {
-        self.live.lock().unwrap_or_else(PoisonError::into_inner).len()
+        self.live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     /// Hands `notice` to the session `id`; `false` when no such session

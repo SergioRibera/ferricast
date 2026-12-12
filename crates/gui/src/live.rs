@@ -178,10 +178,12 @@ fn receiver_specs(settings: &Settings) -> [(&'static str, Option<ReceiverSpec>);
     let flags = flags();
     let name = receiver_name(settings);
     let (p, r) = (&settings.protocols, &settings.receiver);
-    let chromecast = (cfg!(feature = "chromecast") && p.chromecast && r.advertise_chromecast)
-        .then(|| ReceiverSpec::Chromecast {
-            name: name.clone(),
-            device: cast_device(settings),
+    let chromecast =
+        (cfg!(feature = "chromecast") && p.chromecast && r.advertise_chromecast).then(|| {
+            ReceiverSpec::Chromecast {
+                name: name.clone(),
+                device: cast_device(settings),
+            }
         });
     let airplay = (cfg!(feature = "airplay")
         && p.airplay

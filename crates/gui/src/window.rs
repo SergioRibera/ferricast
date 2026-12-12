@@ -18,9 +18,9 @@ mod protocols;
 pub(crate) mod settings;
 
 pub use devices::DevicesPage;
+pub use devices::manual::restore as restore_manual_devices;
 #[cfg(test)]
 pub(crate) use settings::codecs::inventory as codecs_inventory;
-pub use devices::manual::restore as restore_manual_devices;
 
 /// Width of the sidebar, its right rule included.
 pub const SIDEBAR_WIDTH: f32 = 220.;
@@ -208,7 +208,11 @@ impl Component for NavRow {
         } else {
             p.bg_canvas
         };
-        let fg = if self.active { p.fg_default } else { p.fg_muted };
+        let fg = if self.active {
+            p.fg_default
+        } else {
+            p.fg_muted
+        };
         let el = rect()
             .width(Size::fill())
             .height(Size::px(36.))
@@ -261,21 +265,23 @@ impl Component for ToastStack {
             .layer(Layer::Overlay)
             .spacing(8.)
             .children(list.into_iter().map(|n| {
-                rect().key(n.id).child(ToastItem {
-                    id: n.id,
-                    tone: match n.level {
-                        NoticeLevel::Info => ToastTone::Info,
-                        NoticeLevel::Warning => ToastTone::Warn,
-                        NoticeLevel::Error => ToastTone::Error,
-                    },
-                    text: if n.repeats > 1 {
-                        format!("{} (×{})", n.text, n.repeats)
-                    } else {
-                        n.text
-                    },
-                    action: n.action,
-                })
-                .into_element()
+                rect()
+                    .key(n.id)
+                    .child(ToastItem {
+                        id: n.id,
+                        tone: match n.level {
+                            NoticeLevel::Info => ToastTone::Info,
+                            NoticeLevel::Warning => ToastTone::Warn,
+                            NoticeLevel::Error => ToastTone::Error,
+                        },
+                        text: if n.repeats > 1 {
+                            format!("{} (×{})", n.text, n.repeats)
+                        } else {
+                            n.text
+                        },
+                        action: n.action,
+                    })
+                    .into_element()
             }))
     }
 }

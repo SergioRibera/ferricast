@@ -156,7 +156,9 @@ impl App for ReceiverScreen {
             .background(Color::from(tv::CANVAS))
             .on_sized(on_sized)
             .on_global_key_down(on_key)
-            .map(cast, |el, cast| el.child(rect().expanded().key(cast.remote_id()).child(cast)))
+            .map(cast, |el, cast| {
+                el.child(rect().expanded().key(cast.remote_id()).child(cast))
+            })
             .maybe_child(casting.is_none().then_some(Ambient {
                 tv,
                 stage: Some(Stage { editor, bounds }),

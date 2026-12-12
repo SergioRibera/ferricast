@@ -266,9 +266,14 @@ impl Component for MatrixCard {
                     .alignment(BorderAlignment::Outer),
             )
             .padding(Gaps::new(24., 24., 0., 24.))
-            .child(
-                Chip::badge(&p, grant.tone(), grant.badge(), 140., 28., size::CAPTION),
-            )
+            .child(Chip::badge(
+                &p,
+                grant.tone(),
+                grant.badge(),
+                140.,
+                28.,
+                size::CAPTION,
+            ))
             .child(rect().margin(Gaps::new(12., 0., 0., 0.)).child(text(
                 copy.os.clone(),
                 size::CAPTION,

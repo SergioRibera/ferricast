@@ -121,12 +121,11 @@ impl Component for SegmentPill {
             })
             .center()
             .child(text(self.label.clone(), self.font_size, fg));
-        interaction
-            .attach(
-                el,
-                true,
-                AccessibilityRole::Tab,
-                Some(self.on_press.clone()),
-            )
+        interaction.attach(
+            el,
+            true,
+            AccessibilityRole::Tab,
+            Some(self.on_press.clone()),
+        )
     }
 }

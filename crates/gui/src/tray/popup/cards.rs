@@ -13,9 +13,9 @@ use crate::services::Services;
 use crate::state::Page;
 use crate::theme::{MONO, radius, size};
 use crate::tray::Tray;
-use crate::ui::{Chip, ChipTone, 
-    Button, ButtonKind, Toast, ToastTone, mono, paragraph_text, progress_bar, stroke, text,
-    use_interaction, use_palette,
+use crate::ui::{
+    Button, ButtonKind, Chip, ChipTone, Toast, ToastTone, mono, paragraph_text, progress_bar,
+    stroke, text, use_interaction, use_palette,
 };
 
 /// Devices take up to this long to answer; the searching bar fills over it.
@@ -295,8 +295,7 @@ impl Component for LiveCard {
                     .spacing(29.)
                     .margin(Gaps::new(11., 0., 0., 0.))
                     .children(chips.map(|label| {
-                        Chip::sized(&p, ChipTone::Neutral, label, 22., size::CAPTION)
-                            .into_element()
+                        Chip::sized(&p, ChipTone::Neutral, label, 22., size::CAPTION).into_element()
                     })),
             )
             .child(

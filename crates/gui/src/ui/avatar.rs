@@ -38,6 +38,14 @@ impl Avatar {
             .corner_radius(corner)
             .background(Color::from(bg))
             .center()
-            .child(text(code, if side > 32. { size::CAPTION } else { size::MICRO }, fg))
+            .child(text(
+                code,
+                if side > 32. {
+                    size::CAPTION
+                } else {
+                    size::MICRO
+                },
+                fg,
+            ))
     }
 }

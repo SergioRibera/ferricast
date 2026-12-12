@@ -52,13 +52,41 @@ impl Inventory {
         };
         let scanned = Self {
             jobs: vec![
-                job(CodecTarget::encode(Codec::H264), "H.264 video", H264Encoder::backends()),
-                job(CodecTarget::decode(Codec::H264), "H.264 video", H264Decoder::backends()),
-                job(CodecTarget::encode(Codec::H265), "HEVC video", H265Encoder::backends()),
-                job(CodecTarget::decode(Codec::H265), "HEVC video", H265Decoder::backends()),
-                job(CodecTarget::decode(AudioCodec::Aac), "AAC audio", AacDecoder::backends()),
-                job(CodecTarget::encode(AudioCodec::Opus), "Opus audio", OpusEncoder::backends()),
-                job(CodecTarget::decode(AudioCodec::Alac), "ALAC audio", AlacDecoder::backends()),
+                job(
+                    CodecTarget::encode(Codec::H264),
+                    "H.264 video",
+                    H264Encoder::backends(),
+                ),
+                job(
+                    CodecTarget::decode(Codec::H264),
+                    "H.264 video",
+                    H264Decoder::backends(),
+                ),
+                job(
+                    CodecTarget::encode(Codec::H265),
+                    "HEVC video",
+                    H265Encoder::backends(),
+                ),
+                job(
+                    CodecTarget::decode(Codec::H265),
+                    "HEVC video",
+                    H265Decoder::backends(),
+                ),
+                job(
+                    CodecTarget::decode(AudioCodec::Aac),
+                    "AAC audio",
+                    AacDecoder::backends(),
+                ),
+                job(
+                    CodecTarget::encode(AudioCodec::Opus),
+                    "Opus audio",
+                    OpusEncoder::backends(),
+                ),
+                job(
+                    CodecTarget::decode(AudioCodec::Alac),
+                    "ALAC audio",
+                    AlacDecoder::backends(),
+                ),
             ],
         };
         for report in scanned.jobs.iter().flat_map(Job::compiled) {
@@ -127,7 +155,13 @@ fn effective_order(job: &Job, stored: Option<&str>) -> Vec<BackendId> {
         .filter(|b| compiled.contains(b))
         .collect();
     order.dedup();
-    order.extend(compiled.iter().filter(|b| !order.contains(b)).copied().collect::<Vec<_>>());
+    order.extend(
+        compiled
+            .iter()
+            .filter(|b| !order.contains(b))
+            .copied()
+            .collect::<Vec<_>>(),
+    );
     order
 }
 
@@ -135,7 +169,9 @@ fn effective_order(job: &Job, stored: Option<&str>) -> Vec<BackendId> {
 /// `None` when it cannot move.
 fn moved(order: &[BackendId], backend: BackendId, delta: isize) -> Option<Vec<BackendId>> {
     let at = order.iter().position(|b| *b == backend)?;
-    let to = at.checked_add_signed(delta).filter(|&to| to < order.len())?;
+    let to = at
+        .checked_add_signed(delta)
+        .filter(|&to| to < order.len())?;
     let mut next = order.to_vec();
     next.swap(at, to);
     Some(next)
@@ -199,7 +235,9 @@ fn detail(report: &BackendReport) -> String {
     };
     match &report.availability {
         // The probe's own words are in the log; the row says what it means.
-        Availability::Unavailable { .. } => format!("{kind} · this computer's driver or GPU cannot run it"),
+        Availability::Unavailable { .. } => {
+            format!("{kind} · this computer's driver or GPU cannot run it")
+        }
         _ if report.backend == BackendId::OpusRs => format!("{kind} · up to 96 kbps"),
         _ if !report.automatic => format!("{kind} · used only when moved above the others"),
         _ => kind.to_owned(),
@@ -243,9 +281,11 @@ impl Component for CodecsTab {
         let inventory = scan.read().ok().cloned();
 
         let Some(inventory) = inventory else {
-            return rect()
-                .width(Size::fill())
-                .child(text("Checking this computer's codecs…", size::BODY, p.fg_muted));
+            return rect().width(Size::fill()).child(text(
+                "Checking this computer's codecs…",
+                size::BODY,
+                p.fg_muted,
+            ));
         };
         if inventory.jobs.is_empty() {
             return rect().width(Size::fill()).child(text(
@@ -376,11 +416,11 @@ impl Component for CodecRow {
             .content(Content::Flex)
             .cross_align(Alignment::Center)
             .spacing(16.)
-            .child(
-                rect()
-                    .width(Size::px(20.))
-                    .child(mono(self.rank.to_string(), size::BODY, p.fg_subtle)),
-            )
+            .child(rect().width(Size::px(20.)).child(mono(
+                self.rank.to_string(),
+                size::BODY,
+                p.fg_subtle,
+            )))
             .child(
                 rect()
                     .width(Size::flex(1.))
@@ -456,7 +496,10 @@ mod tests {
         let automatic = effective_order(&job, None);
         assert_eq!(stored_order(&job, &automatic), None);
         let next = moved(&automatic, BackendId::X264, -1).unwrap();
-        assert_eq!(stored_order(&job, &next).as_deref(), Some("nvenc,x264,vaapi"));
+        assert_eq!(
+            stored_order(&job, &next).as_deref(),
+            Some("nvenc,x264,vaapi")
+        );
         assert!(moved(&automatic, BackendId::Nvenc, -1).is_none());
     }
 }

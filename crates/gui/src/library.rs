@@ -142,19 +142,23 @@ impl Library {
 
     /// The entry for `key`, created from `name`/`protocol` when missing.
     pub fn known_mut(&mut self, key: &DeviceKey, name: &str, protocol: &str) -> &mut KnownDevice {
-        let index = self.known.iter().position(|d| &d.key == key).unwrap_or_else(|| {
-            self.known.push(KnownDevice {
-                key: key.clone(),
-                name: name.to_owned(),
-                protocol: protocol.to_owned(),
-                alias: None,
-                last_seen: now_secs(),
-                paired: false,
-                pinned: false,
-                audio_only: false,
+        let index = self
+            .known
+            .iter()
+            .position(|d| &d.key == key)
+            .unwrap_or_else(|| {
+                self.known.push(KnownDevice {
+                    key: key.clone(),
+                    name: name.to_owned(),
+                    protocol: protocol.to_owned(),
+                    alias: None,
+                    last_seen: now_secs(),
+                    paired: false,
+                    pinned: false,
+                    audio_only: false,
+                });
+                self.known.len() - 1
             });
-            self.known.len() - 1
-        });
         &mut self.known[index]
     }
 
@@ -247,7 +251,8 @@ impl LibraryStore {
         self.write_json("known", &library.known).await;
         self.write_json("manual", &library.manual).await;
         self.write_json("sessions", &library.sessions).await;
-        self.write_json("default_device", &library.default_device).await;
+        self.write_json("default_device", &library.default_device)
+            .await;
         if let Err(err) = self
             .client
             .set_bool("onboarded".to_owned(), library.onboarded)

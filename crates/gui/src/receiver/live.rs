@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use freya::prelude::*;
 use uuid::Uuid;
 
-use super::cards::SilentCard;
 use super::ambient::AmbientFill;
+use super::cards::SilentCard;
 use crate::receiver_window::ReceiverCounters;
 use crate::services::Services;
 use crate::theme::{ReceiverPalette, ResolvedTheme, radius, size};
@@ -70,7 +70,11 @@ enum Controls {
 
 impl LiveOverlay {
     fn session(remote_id: Uuid) -> Option<Uuid> {
-        Services::get().station.peek().receiver.session_of(remote_id)
+        Services::get()
+            .station
+            .peek()
+            .receiver
+            .session_of(remote_id)
     }
 
     fn stop(remote_id: Uuid) {
@@ -189,9 +193,11 @@ impl Component for LiveOverlay {
                         .on_pointer_enter(move |_| enter.set(true))
                         .on_pointer_leave(move |_| leave.set(false))
                         .maybe_child(self.sender.clone().map(|name| {
-                            rect()
-                                .padding(Gaps::new(0., 8., 0., 8.))
-                                .child(text(name, size::LABEL, p.fg_default))
+                            rect().padding(Gaps::new(0., 8., 0., 8.)).child(text(
+                                name,
+                                size::LABEL,
+                                p.fg_default,
+                            ))
                         }))
                         .child(
                             Button::new("Stop")
@@ -200,9 +206,13 @@ impl Component for LiveOverlay {
                                 .on_press(move |()| Self::stop(remote_id)),
                         )
                         .child(
-                            Button::new(if muted.read().is_some() { "Unmute" } else { "Mute" })
-                                .size(Size::px(96.), 36.)
-                                .on_press(on_mute),
+                            Button::new(if muted.read().is_some() {
+                                "Unmute"
+                            } else {
+                                "Mute"
+                            })
+                            .size(Size::px(96.), 36.)
+                            .on_press(on_mute),
                         )
                         .child(
                             Button::new("Logs")
@@ -267,11 +277,9 @@ impl Component for LiveOverlay {
                         .vertical()
                         .spacing(4.)
                         .background(crate::theme::Rgb(0, 0, 0).alpha(180))
-                        .children(
-                            self.debug
-                                .iter()
-                                .map(|line| mono(line.clone(), size::LABEL, on_black.hint).into_element()),
-                        ),
+                        .children(self.debug.iter().map(|line| {
+                            mono(line.clone(), size::LABEL, on_black.hint).into_element()
+                        })),
                 )
             })
     }
@@ -287,11 +295,7 @@ fn show_cursor(window: freya::winit::window::WindowId, visible: bool) {
 /// How long the sender has been quiet, once it counts as silent. Drops
 /// the session when the hold runs out, so the idle screen comes back
 /// instead of a frozen picture.
-fn use_silence(
-    remote_id: Uuid,
-    watch: bool,
-    counters: Arc<ReceiverCounters>,
-) -> Option<Duration> {
+fn use_silence(remote_id: Uuid, watch: bool, counters: Arc<ReceiverCounters>) -> Option<Duration> {
     let mut quiet = use_state(|| None::<Duration>);
     use_hook(move || {
         if !watch {
@@ -309,7 +313,12 @@ fn use_silence(
                 tokio::time::sleep(SILENCE_POLL).await;
                 let now = frames();
                 let playing = LiveOverlay::session(remote_id).is_some_and(|session| {
-                    Services::get().station.peek().receiver.playing.contains(&session)
+                    Services::get()
+                        .station
+                        .peek()
+                        .receiver
+                        .playing
+                        .contains(&session)
                 });
                 if now != seen || !playing {
                     seen = now;

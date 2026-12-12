@@ -80,8 +80,11 @@ impl<T: Clone + PartialEq + 'static> Component for Select<T> {
             .map(|(value, label)| {
                 let value = value.clone();
                 let on_change = self.on_change.clone();
-                MenuEntry::new(label.clone(), move |()| on_change.call(value.clone()))
-                    .checked(self.options.iter().any(|(v, l)| v == &self.selected && l == label))
+                MenuEntry::new(label.clone(), move |()| on_change.call(value.clone())).checked(
+                    self.options
+                        .iter()
+                        .any(|(v, l)| v == &self.selected && l == label),
+                )
             })
             .collect::<Vec<_>>();
         rect()

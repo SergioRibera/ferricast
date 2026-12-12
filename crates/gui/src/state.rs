@@ -45,7 +45,12 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 4] = [Self::Devices, Self::Protocols, Self::Activity, Self::Settings];
+    pub const ALL: [Self; 4] = [
+        Self::Devices,
+        Self::Protocols,
+        Self::Activity,
+        Self::Settings,
+    ];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -277,7 +282,11 @@ impl ReceiverState {
         self.playing.remove(&receiver_id);
         self.protocols.remove(&receiver_id);
         self.senders.remove(&receiver_id);
-        if self.pin.as_ref().is_some_and(|p| p.receiver_id == receiver_id) {
+        if self
+            .pin
+            .as_ref()
+            .is_some_and(|p| p.receiver_id == receiver_id)
+        {
             self.pin = None;
         }
     }
@@ -349,7 +358,12 @@ impl AppState {
     }
 
     /// A notice whose button runs `action` instead of dismissing it.
-    pub fn notify_with(&mut self, level: NoticeLevel, text: impl Into<String>, action: NoticeAction) {
+    pub fn notify_with(
+        &mut self,
+        level: NoticeLevel,
+        text: impl Into<String>,
+        action: NoticeAction,
+    ) {
         self.push_notice(level, text.into(), None, Some(action));
     }
 
@@ -559,7 +573,11 @@ impl AppState {
                     },
                 );
                 let name = self.device_name(*device_id);
-                self.notify(NoticeLevel::Error, format!("{name}: {message}"), Some(*device_id));
+                self.notify(
+                    NoticeLevel::Error,
+                    format!("{name}: {message}"),
+                    Some(*device_id),
+                );
                 saved
             }
             ManagerEvent::StreamWarning { device_id, message } => {
@@ -621,7 +639,10 @@ impl AppState {
                 if let Some(confirm_within) = confirm_within {
                     self.receiver.incoming.push(IncomingRequest {
                         receiver_id: *receiver_id,
-                        sender: remote.name.clone().unwrap_or_else(|| remote.addr.to_string()),
+                        sender: remote
+                            .name
+                            .clone()
+                            .unwrap_or_else(|| remote.addr.to_string()),
                         protocol,
                         addr: remote.addr.to_string(),
                         confirm_within: *confirm_within,
@@ -634,10 +655,15 @@ impl AppState {
                 remote,
                 ..
             } => {
-                self.receiver.incoming.retain(|r| r.receiver_id != *receiver_id);
+                self.receiver
+                    .incoming
+                    .retain(|r| r.receiver_id != *receiver_id);
                 self.receiver.live.insert(
                     *receiver_id,
-                    remote.name.clone().unwrap_or_else(|| remote.addr.to_string()),
+                    remote
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| remote.addr.to_string()),
                 );
                 false
             }
@@ -856,7 +882,10 @@ mod tests {
         assert_eq!(state.channels_for(&pin), vec![AppChannel::Receiver]);
         state.apply(&pin);
         let shown = state.receiver.pin.clone().expect("the PIN is shown");
-        assert_eq!((shown.pin.as_str(), shown.sender.as_deref()), ("4821", Some("Sergio's Mac")));
+        assert_eq!(
+            (shown.pin.as_str(), shown.sender.as_deref()),
+            ("4821", Some("Sergio's Mac"))
+        );
         state.apply(&ManagerEvent::ReceiverStopped { receiver_id: id });
         assert_eq!(state.receiver.pin, None);
     }

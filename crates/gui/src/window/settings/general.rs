@@ -49,8 +49,7 @@ impl Component for GeneralTab {
         let launch = Toggle::new(login_on)
             .enabled(login_supported)
             .on_change(move |on| set_launch_at_login(on, login));
-        let start_receiver =
-            Toggle::new(general.start_receiver).on_change(set_start_receiver);
+        let start_receiver = Toggle::new(general.start_receiver).on_change(set_start_receiver);
         let start_minimized = Toggle::new(general.start_minimized)
             .on_change(|on| edit_settings(|s| s.general.start_minimized = on));
         let keep_running = Toggle::new(general.keep_running)
@@ -76,12 +75,22 @@ impl Component for GeneralTab {
             edit_settings(|s| s.general.reduced_motion = on);
         });
 
-        let cast_key = hotkey_select(&general.hotkey_cast, &general.hotkey_stop, CAST_CHOICES, |key| {
-            edit_settings(|s| s.general.hotkey_cast = key);
-        });
-        let stop_key = hotkey_select(&general.hotkey_stop, &general.hotkey_cast, STOP_CHOICES, |key| {
-            edit_settings(|s| s.general.hotkey_stop = key);
-        });
+        let cast_key = hotkey_select(
+            &general.hotkey_cast,
+            &general.hotkey_stop,
+            CAST_CHOICES,
+            |key| {
+                edit_settings(|s| s.general.hotkey_cast = key);
+            },
+        );
+        let stop_key = hotkey_select(
+            &general.hotkey_stop,
+            &general.hotkey_cast,
+            STOP_CHOICES,
+            |key| {
+                edit_settings(|s| s.general.hotkey_stop = key);
+            },
+        );
 
         rect()
             .width(Size::fill())
@@ -229,9 +238,19 @@ fn set_start_receiver(on: bool) {
 }
 
 /// Shortcuts offered for "Cast default device".
-const CAST_CHOICES: &[&str] = &["Ctrl+Shift+C", "Ctrl+Shift+K", "Ctrl+Alt+C", "Ctrl+Shift+F9"];
+const CAST_CHOICES: &[&str] = &[
+    "Ctrl+Shift+C",
+    "Ctrl+Shift+K",
+    "Ctrl+Alt+C",
+    "Ctrl+Shift+F9",
+];
 /// Shortcuts offered for "Stop casting".
-const STOP_CHOICES: &[&str] = &["Ctrl+Shift+X", "Ctrl+Shift+Q", "Ctrl+Alt+X", "Ctrl+Shift+F10"];
+const STOP_CHOICES: &[&str] = &[
+    "Ctrl+Shift+X",
+    "Ctrl+Shift+Q",
+    "Ctrl+Alt+X",
+    "Ctrl+Shift+F10",
+];
 
 /// A select over `choices` (plus the current value when it is not one
 /// of them), leaving out the shortcut the other action already uses.

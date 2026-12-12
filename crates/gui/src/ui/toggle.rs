@@ -55,8 +55,11 @@ impl Component for Toggle {
         };
         let knob_on = track_w - knob - 2.;
         let knob_x = use_animation_transition(self.on, move |from, to| {
-            AnimNum::new(if from { knob_on } else { 2. }, if to { knob_on } else { 2. })
-                .time(motion::STATE_MS)
+            AnimNum::new(
+                if from { knob_on } else { 2. },
+                if to { knob_on } else { 2. },
+            )
+            .time(motion::STATE_MS)
         });
         let enabled = self.enabled && self.on_change.is_some();
         let on = self.on;
@@ -79,16 +82,15 @@ impl Component for Toggle {
                     .corner_radius(radius::PILL)
                     .background(Color::WHITE),
             );
-        interaction
-            .attach(
-                el,
-                enabled,
-                AccessibilityRole::Switch,
-                Some(EventHandler::new(move |()| {
-                    if let Some(handler) = &on_change {
-                        handler.call(!on);
-                    }
-                })),
-            )
+        interaction.attach(
+            el,
+            enabled,
+            AccessibilityRole::Switch,
+            Some(EventHandler::new(move |()| {
+                if let Some(handler) = &on_change {
+                    handler.call(!on);
+                }
+            })),
+        )
     }
 }

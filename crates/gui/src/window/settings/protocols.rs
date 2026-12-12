@@ -18,8 +18,10 @@ use crate::ui::{
 
 const AIRPLAY: bool = cfg!(feature = "airplay");
 const CHROMECAST: bool = cfg!(feature = "chromecast");
-const CAST_STREAMING: bool =
-    cfg!(all(feature = "chromecast", any(feature = "libopus", feature = "opus-rs")));
+const CAST_STREAMING: bool = cfg!(all(
+    feature = "chromecast",
+    any(feature = "libopus", feature = "opus-rs")
+));
 const LINUX: bool = cfg!(target_os = "linux");
 
 /// The line under the page title.
@@ -46,7 +48,10 @@ impl Component for ProtocolsTab {
             let devices = devices.read();
             let casting = streams.read().streams.iter().any(|(id, info)| {
                 info.status == StreamStatus::Streaming
-                    && devices.devices.get(id).is_some_and(|d| d.protocol == protocol)
+                    && devices
+                        .devices
+                        .get(id)
+                        .is_some_and(|d| d.protocol == protocol)
             });
             casting || receiver.read().receiver.is_live(protocol)
         };
@@ -137,9 +142,11 @@ impl Control {
                 on_change,
             } => {
                 let on_change = on_change.clone();
-                Select::new(options.clone(), selected.clone(), move |v| on_change.call(v))
-                    .width(200.)
-                    .into_element()
+                Select::new(options.clone(), selected.clone(), move |v| {
+                    on_change.call(v)
+                })
+                .width(200.)
+                .into_element()
             }
             Self::Buttons(actions) => rect()
                 .horizontal()
@@ -220,11 +227,11 @@ impl Component for ProtocolCard {
         card(&p)
             .padding(Gaps::new(16., 24., 16., 24.))
             .child(header)
-            .child(
-                rect()
-                    .margin(Gaps::new(4., 0., 0., 0.))
-                    .child(text(description, size::BODY, p.fg_muted)),
-            )
+            .child(rect().margin(Gaps::new(4., 0., 0., 0.)).child(text(
+                description,
+                size::BODY,
+                p.fg_muted,
+            )))
             .maybe_child(choices)
     }
 }
@@ -263,7 +270,11 @@ fn airplay_card(
     interfaces: Vec<(String, String)>,
 ) -> ProtocolCard {
     let receiver = &settings.receiver;
-    let interface = settings.protocols.airplay_interface.clone().unwrap_or_default();
+    let interface = settings
+        .protocols
+        .airplay_interface
+        .clone()
+        .unwrap_or_default();
     let mut networks: Vec<(String, Cow<'static, str>)> = interfaces
         .into_iter()
         .map(|(key, label)| {
@@ -395,8 +406,8 @@ mod cast_device {
         match cast_auth::load(files) {
             Ok(auth) => {
                 let name = auth.common_name().unwrap_or("a Cast device");
-                let until = chrono::DateTime::<chrono::Local>::from(auth.not_after())
-                    .format("%-d %b %Y");
+                let until =
+                    chrono::DateTime::<chrono::Local>::from(auth.not_after()).format("%-d %b %Y");
                 if auth.is_expired() {
                     format!("Signed as {name} · expired on {until}")
                 } else {

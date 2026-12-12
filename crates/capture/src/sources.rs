@@ -10,9 +10,9 @@ use ferricast_core::{
     WindowInfo,
 };
 use istmo_screen_capture::{
-    BackendId, CapabilityQuery, CaptureError, FormatRequest, PixelLayout, Rect, ScreenCaptureClientExt as _,
-    ScreenshotRequest, Source, SourceCapture, SourceChange as PluginChange, SourceFilter, SourceId,
-    SourceKind, SourceSelector,
+    BackendId, CapabilityQuery, CaptureError, FormatRequest, PixelLayout, Rect,
+    ScreenCaptureClientExt as _, ScreenshotRequest, Source, SourceCapture,
+    SourceChange as PluginChange, SourceFilter, SourceId, SourceKind, SourceSelector,
 };
 use tokio::sync::broadcast;
 use tracing::{debug, warn};

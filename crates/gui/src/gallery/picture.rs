@@ -137,7 +137,10 @@ fn framed(encoded: &Image, (w, h): (f32, f32), target: (f32, f32)) -> Option<Ima
         SamplingOptions::from(CubicResampler::mitchell()),
         &Paint::default(),
     );
-    Some(ImageHandle::new(surface.image_snapshot(), bytes::Bytes::new()))
+    Some(ImageHandle::new(
+        surface.image_snapshot(),
+        bytes::Bytes::new(),
+    ))
 }
 
 /// Decode `bytes` and scale them to cover a `size` box.

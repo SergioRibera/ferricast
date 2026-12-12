@@ -119,7 +119,9 @@ impl Rgba {
             clippy::cast_sign_loss,
             reason = "clamped to 0..=255 first"
         )]
-        let a = (f32::from(self.a) * opacity.clamp(0., 1.)).round().clamp(0., 255.) as u8;
+        let a = (f32::from(self.a) * opacity.clamp(0., 1.))
+            .round()
+            .clamp(0., 255.) as u8;
         Color::from_argb(a, self.r, self.g, self.b)
     }
 }
@@ -138,7 +140,11 @@ impl From<Rgba> for Color {
 
 impl std::fmt::Display for Rgba {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "#{:02X}{:02X}{:02X}{:02X}", self.r, self.g, self.b, self.a)
+        write!(
+            f,
+            "#{:02X}{:02X}{:02X}{:02X}",
+            self.r, self.g, self.b, self.a
+        )
     }
 }
 
@@ -264,8 +270,10 @@ impl ReceiverPalette {
 pub const SANS: &str = "Inter";
 pub const MONO: &str = "JetBrains Mono";
 
-pub const SANS_BYTES: &[u8] =
-    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/fonts/Inter.ttf"));
+pub const SANS_BYTES: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/fonts/Inter.ttf"
+));
 pub const MONO_BYTES: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/fonts/JetBrainsMono-Regular.ttf"

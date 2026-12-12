@@ -8,11 +8,11 @@ use freya::radio::use_radio;
 
 use super::{Control, current, edit_settings, section, setting_row};
 use crate::config::Diagnostics;
+use crate::services::Services;
 use crate::state::{AppChannel, AppState, Release};
 use crate::theme::{Palette, Rgb, radius, size};
 use crate::ui::{Button, ButtonKind, Toggle, mono, stroke, text, use_interaction, use_palette};
 use crate::updates::{self, UpdateStatus};
-use crate::services::Services;
 use crate::{log_file, recorder};
 
 mod diagnostics;
@@ -194,17 +194,15 @@ fn updates_section(
             .content(Content::Flex)
             .cross_align(Alignment::Center)
             .spacing(8.)
-            .child(
-                rect().width(Size::flex(1.)).child(text(
-                    if skipped {
-                        format!("{version} is out · skipped")
-                    } else {
-                        format!("{version} is out")
-                    },
-                    size::BODY,
-                    p.fg_default,
-                )),
-            )
+            .child(rect().width(Size::flex(1.)).child(text(
+                if skipped {
+                    format!("{version} is out · skipped")
+                } else {
+                    format!("{version} is out")
+                },
+                size::BODY,
+                p.fg_default,
+            )))
             .child(
                 Button::new("View release")
                     .kind(ButtonKind::Quiet)

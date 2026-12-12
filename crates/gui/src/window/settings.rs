@@ -201,7 +201,9 @@ impl Component for TabPill {
             .padding(Gaps::new(0., 16., 0., 16.))
             .corner_radius(radius::PILL)
             .center()
-            .maybe(self.active, |el| el.background(Color::from(p.bg_surface_alt)))
+            .maybe(self.active, |el| {
+                el.background(Color::from(p.bg_surface_alt))
+            })
             .maybe(self.focus_ring, |el| el.border(stroke(p.focus_ring, 2.)))
             .cursor(CursorIcon::Pointer)
             .on_pointer_over(move |_| hovering.set_if_modified(true))

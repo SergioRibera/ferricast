@@ -653,7 +653,10 @@ mod tests {
     #[test]
     fn monitor_selection_falls_back_to_default_then_primary_then_first() {
         let entries = listed();
-        assert_eq!(entries.monitor_choice(Some("DP-1"), Some("HDMI-A-1")), Some(0));
+        assert_eq!(
+            entries.monitor_choice(Some("DP-1"), Some("HDMI-A-1")),
+            Some(0)
+        );
         assert_eq!(entries.monitor_choice(Some("gone"), Some("DP-1")), Some(0));
         assert_eq!(entries.monitor_choice(None, None), Some(1));
         let no_primary = Entries {
@@ -686,7 +689,11 @@ mod tests {
     #[test]
     fn share_needs_a_listing_and_a_selection() {
         let entries = listed();
-        assert!(Entries::default().share_target(Tab::Monitors, None, None).is_none());
+        assert!(
+            Entries::default()
+                .share_target(Tab::Monitors, None, None)
+                .is_none()
+        );
         assert!(matches!(
             entries.share_target(Tab::Monitors, Some(1), None),
             Some(CaptureSource::FullScreen { monitor: Some(id) }) if id == "HDMI-A-1"
@@ -694,7 +701,9 @@ mod tests {
         assert!(entries.share_target(Tab::Windows, None, None).is_none());
         assert!(matches!(
             entries.share_target(Tab::Windows, None, Some(0)),
-            Some(CaptureSource::Window { identifier: Some(_) })
+            Some(CaptureSource::Window {
+                identifier: Some(_)
+            })
         ));
         assert!(entries.share_target(Tab::Areas, Some(0), Some(0)).is_none());
     }

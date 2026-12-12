@@ -319,11 +319,8 @@ impl SettingsStore {
     /// # Errors
     /// The data-store plugin is not available on this runtime.
     pub async fn open(runtime: &Arc<Runtime>) -> Result<Self, IstmoError> {
-        let client = DataStoreClient::from_runtime_with(
-            runtime,
-            DataStoreConfig::new(NAMESPACE),
-        )
-        .await?;
+        let client =
+            DataStoreClient::from_runtime_with(runtime, DataStoreConfig::new(NAMESPACE)).await?;
         Ok(Self {
             client: Arc::new(client),
         })
@@ -368,159 +365,309 @@ impl SettingsStore {
                 .read_string("general.theme")
                 .await
                 .map_or(defaults.theme, |value| theme_from_key(&value)),
-            launch_at_login: self.read_bool("general.launch_at_login", defaults.launch_at_login).await,
-            start_minimized: self.read_bool("general.start_minimized", defaults.start_minimized).await,
-            keep_running:    self.read_bool("general.keep_running",    defaults.keep_running).await,
-            minimize_on_close: self.read_bool("general.minimize_on_close", defaults.minimize_on_close).await,
-            reduced_motion:  self.read_bool("general.reduced_motion",  defaults.reduced_motion).await,
-            start_receiver:  self.read_bool("general.start_receiver",  defaults.start_receiver).await,
-            notifications:   self.read_bool("general.notifications",   defaults.notifications).await,
-            hotkey_cast: self.read_string("general.hotkey_cast").await.unwrap_or_else(|| defaults.hotkey_cast.clone()),
-            hotkey_stop: self.read_string("general.hotkey_stop").await.unwrap_or_else(|| defaults.hotkey_stop.clone()),
+            launch_at_login: self
+                .read_bool("general.launch_at_login", defaults.launch_at_login)
+                .await,
+            start_minimized: self
+                .read_bool("general.start_minimized", defaults.start_minimized)
+                .await,
+            keep_running: self
+                .read_bool("general.keep_running", defaults.keep_running)
+                .await,
+            minimize_on_close: self
+                .read_bool("general.minimize_on_close", defaults.minimize_on_close)
+                .await,
+            reduced_motion: self
+                .read_bool("general.reduced_motion", defaults.reduced_motion)
+                .await,
+            start_receiver: self
+                .read_bool("general.start_receiver", defaults.start_receiver)
+                .await,
+            notifications: self
+                .read_bool("general.notifications", defaults.notifications)
+                .await,
+            hotkey_cast: self
+                .read_string("general.hotkey_cast")
+                .await
+                .unwrap_or_else(|| defaults.hotkey_cast.clone()),
+            hotkey_stop: self
+                .read_string("general.hotkey_stop")
+                .await
+                .unwrap_or_else(|| defaults.hotkey_stop.clone()),
         }
     }
 
     async fn load_receiver(&self, defaults: &Receiver) -> Receiver {
         Receiver {
-            display_name: self.read_string("receiver.display_name").await.unwrap_or_else(|| defaults.display_name.clone()),
-            advertise_airplay:    self.read_bool("receiver.advertise_airplay",    defaults.advertise_airplay).await,
-            advertise_chromecast: self.read_bool("receiver.advertise_chromecast", defaults.advertise_chromecast).await,
-            advertise_miracast:   self.read_bool("receiver.advertise_miracast",   defaults.advertise_miracast).await,
-            airplay_pin:          self.read_bool("receiver.airplay_pin",          defaults.airplay_pin).await,
-            advertise_video:      self.read_bool("receiver.advertise_video",      defaults.advertise_video).await,
-            amoled:               self.read_bool("receiver.amoled",               defaults.amoled).await,
-            confirm_incoming:     self.read_bool("receiver.confirm_incoming",     defaults.confirm_incoming).await,
-            cast_device_cert: self.read_optional_string("receiver.cast_device_cert").await.or_else(|| defaults.cast_device_cert.clone()),
-            cast_device_key:  self.read_optional_string("receiver.cast_device_key").await.or_else(|| defaults.cast_device_key.clone()),
-            cast_crl:         self.read_optional_string("receiver.cast_crl").await.or_else(|| defaults.cast_crl.clone()),
+            display_name: self
+                .read_string("receiver.display_name")
+                .await
+                .unwrap_or_else(|| defaults.display_name.clone()),
+            advertise_airplay: self
+                .read_bool("receiver.advertise_airplay", defaults.advertise_airplay)
+                .await,
+            advertise_chromecast: self
+                .read_bool(
+                    "receiver.advertise_chromecast",
+                    defaults.advertise_chromecast,
+                )
+                .await,
+            advertise_miracast: self
+                .read_bool("receiver.advertise_miracast", defaults.advertise_miracast)
+                .await,
+            airplay_pin: self
+                .read_bool("receiver.airplay_pin", defaults.airplay_pin)
+                .await,
+            advertise_video: self
+                .read_bool("receiver.advertise_video", defaults.advertise_video)
+                .await,
+            amoled: self.read_bool("receiver.amoled", defaults.amoled).await,
+            confirm_incoming: self
+                .read_bool("receiver.confirm_incoming", defaults.confirm_incoming)
+                .await,
+            cast_device_cert: self
+                .read_optional_string("receiver.cast_device_cert")
+                .await
+                .or_else(|| defaults.cast_device_cert.clone()),
+            cast_device_key: self
+                .read_optional_string("receiver.cast_device_key")
+                .await
+                .or_else(|| defaults.cast_device_key.clone()),
+            cast_crl: self
+                .read_optional_string("receiver.cast_crl")
+                .await
+                .or_else(|| defaults.cast_crl.clone()),
         }
     }
 
     async fn load_protocols(&self, defaults: &Protocols) -> Protocols {
         Protocols {
-            airplay:        self.read_bool("protocols.airplay",        defaults.airplay).await,
-            chromecast:     self.read_bool("protocols.chromecast",     defaults.chromecast).await,
-            miracast:       self.read_bool("protocols.miracast",       defaults.miracast).await,
-            cast_streaming: self.read_bool("protocols.cast_streaming", defaults.cast_streaming).await,
-            airplay_interface: self.read_optional_string("protocols.airplay_interface").await
+            airplay: self.read_bool("protocols.airplay", defaults.airplay).await,
+            chromecast: self
+                .read_bool("protocols.chromecast", defaults.chromecast)
+                .await,
+            miracast: self
+                .read_bool("protocols.miracast", defaults.miracast)
+                .await,
+            cast_streaming: self
+                .read_bool("protocols.cast_streaming", defaults.cast_streaming)
+                .await,
+            airplay_interface: self
+                .read_optional_string("protocols.airplay_interface")
+                .await
                 .or_else(|| defaults.airplay_interface.clone()),
-            miracast_release_wifi: self.read_bool("protocols.miracast_release_wifi", defaults.miracast_release_wifi).await,
-            port_min: self.read_optional_port("protocols.port_min").await.or(defaults.port_min),
-            port_max: self.read_optional_port("protocols.port_max").await.or(defaults.port_max),
+            miracast_release_wifi: self
+                .read_bool(
+                    "protocols.miracast_release_wifi",
+                    defaults.miracast_release_wifi,
+                )
+                .await,
+            port_min: self
+                .read_optional_port("protocols.port_min")
+                .await
+                .or(defaults.port_min),
+            port_max: self
+                .read_optional_port("protocols.port_max")
+                .await
+                .or(defaults.port_max),
         }
     }
 
     async fn load_codecs(&self, defaults: &Codecs) -> Codecs {
         Codecs {
-            video_encode_order:  self.read_optional_string("codecs.video_encode_order").await.or_else(|| defaults.video_encode_order.clone()),
-            h264_decode_backend: self.read_optional_string("codecs.h264_decode_backend").await.or_else(|| defaults.h264_decode_backend.clone()),
-            aac_decoder:         self.read_optional_string("codecs.aac_decoder").await.or_else(|| defaults.aac_decoder.clone()),
-            opus_encode_order:   self.read_optional_string("codecs.opus_encode_order").await.or_else(|| defaults.opus_encode_order.clone()),
-            h265_encode_order:   self.read_optional_string("codecs.h265_encode_order").await.or_else(|| defaults.h265_encode_order.clone()),
-            h265_decode_order:   self.read_optional_string("codecs.h265_decode_order").await.or_else(|| defaults.h265_decode_order.clone()),
-            selection_cache:     self.read_bool("codecs.selection_cache", defaults.selection_cache).await,
+            video_encode_order: self
+                .read_optional_string("codecs.video_encode_order")
+                .await
+                .or_else(|| defaults.video_encode_order.clone()),
+            h264_decode_backend: self
+                .read_optional_string("codecs.h264_decode_backend")
+                .await
+                .or_else(|| defaults.h264_decode_backend.clone()),
+            aac_decoder: self
+                .read_optional_string("codecs.aac_decoder")
+                .await
+                .or_else(|| defaults.aac_decoder.clone()),
+            opus_encode_order: self
+                .read_optional_string("codecs.opus_encode_order")
+                .await
+                .or_else(|| defaults.opus_encode_order.clone()),
+            h265_encode_order: self
+                .read_optional_string("codecs.h265_encode_order")
+                .await
+                .or_else(|| defaults.h265_encode_order.clone()),
+            h265_decode_order: self
+                .read_optional_string("codecs.h265_decode_order")
+                .await
+                .or_else(|| defaults.h265_decode_order.clone()),
+            selection_cache: self
+                .read_bool("codecs.selection_cache", defaults.selection_cache)
+                .await,
         }
     }
 
     async fn load_capture(&self, defaults: &Capture) -> Capture {
         Capture {
-            default_monitor: self.read_optional_string("capture.default_monitor").await.or_else(|| defaults.default_monitor.clone()),
-            include_audio:   self.read_bool("capture.include_audio", defaults.include_audio).await,
-            source_kind: self.read_string("capture.source_kind").await
+            default_monitor: self
+                .read_optional_string("capture.default_monitor")
+                .await
+                .or_else(|| defaults.default_monitor.clone()),
+            include_audio: self
+                .read_bool("capture.include_audio", defaults.include_audio)
+                .await,
+            source_kind: self
+                .read_string("capture.source_kind")
+                .await
                 .map_or(defaults.source_kind, |key| SourceKind::from_key(&key)),
         }
     }
 
     async fn load_gpu(&self, defaults: &Gpu) -> Gpu {
         Gpu {
-            preference: self.read_optional_string("gpu.preference").await.or_else(|| defaults.preference.clone()),
+            preference: self
+                .read_optional_string("gpu.preference")
+                .await
+                .or_else(|| defaults.preference.clone()),
         }
     }
 
     async fn load_updates(&self, defaults: &Updates) -> Updates {
         Updates {
-            automatic:        self.read_bool("updates.automatic", defaults.automatic).await,
-            skipped_version:  self.read_optional_string("updates.skipped_version").await.or_else(|| defaults.skipped_version.clone()),
+            automatic: self
+                .read_bool("updates.automatic", defaults.automatic)
+                .await,
+            skipped_version: self
+                .read_optional_string("updates.skipped_version")
+                .await
+                .or_else(|| defaults.skipped_version.clone()),
         }
     }
 
     async fn load_diagnostics(&self, defaults: &Diagnostics) -> Diagnostics {
         Diagnostics {
-            crash_reports: self.read_bool("diagnostics.crash_reports", defaults.crash_reports).await,
-            remote:        self.read_bool("diagnostics.remote",        defaults.remote).await,
-            seen_crash_ns: self.read_u64("diagnostics.seen_crash_ns").await.unwrap_or(defaults.seen_crash_ns),
+            crash_reports: self
+                .read_bool("diagnostics.crash_reports", defaults.crash_reports)
+                .await,
+            remote: self.read_bool("diagnostics.remote", defaults.remote).await,
+            seen_crash_ns: self
+                .read_u64("diagnostics.seen_crash_ns")
+                .await
+                .unwrap_or(defaults.seen_crash_ns),
         }
     }
 
     // --- per-group save helpers ------------------------------------------
 
     async fn save_general(&self, g: &General) {
-        self.write_string("general.theme", theme_to_key(g.theme)).await;
-        self.write_bool("general.launch_at_login", g.launch_at_login).await;
-        self.write_bool("general.start_minimized", g.start_minimized).await;
-        self.write_bool("general.keep_running", g.keep_running).await;
-        self.write_bool("general.minimize_on_close", g.minimize_on_close).await;
-        self.write_bool("general.reduced_motion", g.reduced_motion).await;
-        self.write_bool("general.start_receiver", g.start_receiver).await;
-        self.write_bool("general.notifications", g.notifications).await;
-        self.write_string("general.hotkey_cast", g.hotkey_cast.clone()).await;
-        self.write_string("general.hotkey_stop", g.hotkey_stop.clone()).await;
+        self.write_string("general.theme", theme_to_key(g.theme))
+            .await;
+        self.write_bool("general.launch_at_login", g.launch_at_login)
+            .await;
+        self.write_bool("general.start_minimized", g.start_minimized)
+            .await;
+        self.write_bool("general.keep_running", g.keep_running)
+            .await;
+        self.write_bool("general.minimize_on_close", g.minimize_on_close)
+            .await;
+        self.write_bool("general.reduced_motion", g.reduced_motion)
+            .await;
+        self.write_bool("general.start_receiver", g.start_receiver)
+            .await;
+        self.write_bool("general.notifications", g.notifications)
+            .await;
+        self.write_string("general.hotkey_cast", g.hotkey_cast.clone())
+            .await;
+        self.write_string("general.hotkey_stop", g.hotkey_stop.clone())
+            .await;
     }
 
     async fn save_receiver(&self, r: &Receiver) {
-        self.write_string("receiver.display_name", r.display_name.clone()).await;
-        self.write_bool("receiver.advertise_airplay",    r.advertise_airplay).await;
-        self.write_bool("receiver.advertise_chromecast", r.advertise_chromecast).await;
-        self.write_bool("receiver.advertise_miracast",   r.advertise_miracast).await;
-        self.write_bool("receiver.airplay_pin",          r.airplay_pin).await;
-        self.write_bool("receiver.advertise_video",      r.advertise_video).await;
-        self.write_bool("receiver.amoled",               r.amoled).await;
-        self.write_bool("receiver.confirm_incoming",     r.confirm_incoming).await;
-        self.write_optional_string("receiver.cast_device_cert", r.cast_device_cert.as_deref()).await;
-        self.write_optional_string("receiver.cast_device_key",  r.cast_device_key.as_deref()).await;
-        self.write_optional_string("receiver.cast_crl",         r.cast_crl.as_deref()).await;
+        self.write_string("receiver.display_name", r.display_name.clone())
+            .await;
+        self.write_bool("receiver.advertise_airplay", r.advertise_airplay)
+            .await;
+        self.write_bool("receiver.advertise_chromecast", r.advertise_chromecast)
+            .await;
+        self.write_bool("receiver.advertise_miracast", r.advertise_miracast)
+            .await;
+        self.write_bool("receiver.airplay_pin", r.airplay_pin).await;
+        self.write_bool("receiver.advertise_video", r.advertise_video)
+            .await;
+        self.write_bool("receiver.amoled", r.amoled).await;
+        self.write_bool("receiver.confirm_incoming", r.confirm_incoming)
+            .await;
+        self.write_optional_string("receiver.cast_device_cert", r.cast_device_cert.as_deref())
+            .await;
+        self.write_optional_string("receiver.cast_device_key", r.cast_device_key.as_deref())
+            .await;
+        self.write_optional_string("receiver.cast_crl", r.cast_crl.as_deref())
+            .await;
     }
 
     async fn save_protocols(&self, p: &Protocols) {
         self.write_bool("protocols.airplay", p.airplay).await;
         self.write_bool("protocols.chromecast", p.chromecast).await;
         self.write_bool("protocols.miracast", p.miracast).await;
-        self.write_bool("protocols.cast_streaming", p.cast_streaming).await;
-        self.write_optional_string("protocols.airplay_interface", p.airplay_interface.as_deref()).await;
-        self.write_bool("protocols.miracast_release_wifi", p.miracast_release_wifi).await;
-        self.write_optional_port("protocols.port_min", p.port_min).await;
-        self.write_optional_port("protocols.port_max", p.port_max).await;
+        self.write_bool("protocols.cast_streaming", p.cast_streaming)
+            .await;
+        self.write_optional_string(
+            "protocols.airplay_interface",
+            p.airplay_interface.as_deref(),
+        )
+        .await;
+        self.write_bool("protocols.miracast_release_wifi", p.miracast_release_wifi)
+            .await;
+        self.write_optional_port("protocols.port_min", p.port_min)
+            .await;
+        self.write_optional_port("protocols.port_max", p.port_max)
+            .await;
     }
 
     async fn save_codecs(&self, c: &Codecs) {
-        self.write_optional_string("codecs.video_encode_order",  c.video_encode_order.as_deref()).await;
-        self.write_optional_string("codecs.h264_decode_backend", c.h264_decode_backend.as_deref()).await;
-        self.write_optional_string("codecs.aac_decoder",         c.aac_decoder.as_deref()).await;
-        self.write_optional_string("codecs.opus_encode_order",   c.opus_encode_order.as_deref()).await;
-        self.write_optional_string("codecs.h265_encode_order",   c.h265_encode_order.as_deref()).await;
-        self.write_optional_string("codecs.h265_decode_order",   c.h265_decode_order.as_deref()).await;
-        self.write_bool("codecs.selection_cache", c.selection_cache).await;
+        self.write_optional_string("codecs.video_encode_order", c.video_encode_order.as_deref())
+            .await;
+        self.write_optional_string(
+            "codecs.h264_decode_backend",
+            c.h264_decode_backend.as_deref(),
+        )
+        .await;
+        self.write_optional_string("codecs.aac_decoder", c.aac_decoder.as_deref())
+            .await;
+        self.write_optional_string("codecs.opus_encode_order", c.opus_encode_order.as_deref())
+            .await;
+        self.write_optional_string("codecs.h265_encode_order", c.h265_encode_order.as_deref())
+            .await;
+        self.write_optional_string("codecs.h265_decode_order", c.h265_decode_order.as_deref())
+            .await;
+        self.write_bool("codecs.selection_cache", c.selection_cache)
+            .await;
     }
 
     async fn save_capture(&self, c: &Capture) {
-        self.write_optional_string("capture.default_monitor", c.default_monitor.as_deref()).await;
-        self.write_bool("capture.include_audio", c.include_audio).await;
-        self.write_string("capture.source_kind", c.source_kind.key().to_owned()).await;
+        self.write_optional_string("capture.default_monitor", c.default_monitor.as_deref())
+            .await;
+        self.write_bool("capture.include_audio", c.include_audio)
+            .await;
+        self.write_string("capture.source_kind", c.source_kind.key().to_owned())
+            .await;
     }
 
     async fn save_gpu(&self, g: &Gpu) {
-        self.write_optional_string("gpu.preference", g.preference.as_deref()).await;
+        self.write_optional_string("gpu.preference", g.preference.as_deref())
+            .await;
     }
 
     async fn save_updates(&self, u: &Updates) {
         self.write_bool("updates.automatic", u.automatic).await;
-        self.write_optional_string("updates.skipped_version", u.skipped_version.as_deref()).await;
+        self.write_optional_string("updates.skipped_version", u.skipped_version.as_deref())
+            .await;
     }
 
     async fn save_diagnostics(&self, d: &Diagnostics) {
-        self.write_bool("diagnostics.crash_reports", d.crash_reports).await;
+        self.write_bool("diagnostics.crash_reports", d.crash_reports)
+            .await;
         self.write_bool("diagnostics.remote", d.remote).await;
-        self.write_u64("diagnostics.seen_crash_ns", d.seen_crash_ns).await;
+        self.write_u64("diagnostics.seen_crash_ns", d.seen_crash_ns)
+            .await;
     }
 
     // --- Primitive IO ----------------------------------------------------
@@ -611,12 +758,30 @@ impl SettingsStore {
 pub fn codec_orders(codecs: &Codecs) -> [(ferricast::CodecTarget, Option<&str>); 6] {
     use ferricast::{AudioCodec, Codec, CodecTarget};
     [
-        (CodecTarget::encode(Codec::H264), codecs.video_encode_order.as_deref()),
-        (CodecTarget::decode(Codec::H264), codecs.h264_decode_backend.as_deref()),
-        (CodecTarget::encode(Codec::H265), codecs.h265_encode_order.as_deref()),
-        (CodecTarget::decode(Codec::H265), codecs.h265_decode_order.as_deref()),
-        (CodecTarget::decode(AudioCodec::Aac), codecs.aac_decoder.as_deref()),
-        (CodecTarget::encode(AudioCodec::Opus), codecs.opus_encode_order.as_deref()),
+        (
+            CodecTarget::encode(Codec::H264),
+            codecs.video_encode_order.as_deref(),
+        ),
+        (
+            CodecTarget::decode(Codec::H264),
+            codecs.h264_decode_backend.as_deref(),
+        ),
+        (
+            CodecTarget::encode(Codec::H265),
+            codecs.h265_encode_order.as_deref(),
+        ),
+        (
+            CodecTarget::decode(Codec::H265),
+            codecs.h265_decode_order.as_deref(),
+        ),
+        (
+            CodecTarget::decode(AudioCodec::Aac),
+            codecs.aac_decoder.as_deref(),
+        ),
+        (
+            CodecTarget::encode(AudioCodec::Opus),
+            codecs.opus_encode_order.as_deref(),
+        ),
     ]
 }
 

@@ -58,17 +58,15 @@ impl Component for PermissionsTab {
             devices_seen: devices.read().devices.len(),
             interfaces: network.read().network.interfaces.clone(),
             receivers: Vec::new(),
-            name: device_name::advertised().unwrap_or_else(
-                || {
-                    let custom = settings
-                        .read()
-                        .settings
-                        .as_ref()
-                        .map(|s| s.receiver.display_name.clone())
-                        .unwrap_or_default();
-                    device_name::effective(&custom)
-                },
-            ),
+            name: device_name::advertised().unwrap_or_else(|| {
+                let custom = settings
+                    .read()
+                    .settings
+                    .as_ref()
+                    .map(|s| s.receiver.display_name.clone())
+                    .unwrap_or_default();
+                device_name::effective(&custom)
+            }),
         };
         use_hook(move || refresh(reports, known()));
         let recheck = move |()| {

@@ -19,40 +19,40 @@ use crate::app::ReceiverWindowReq;
 use crate::daemon::PickerRequest;
 
 mod app;
+mod autostart;
 mod cli;
 #[cfg(target_os = "linux")]
 mod client;
+mod config;
 #[cfg(target_os = "linux")]
 mod daemon;
-mod local;
+mod device_name;
+mod gallery;
+mod library;
 mod live;
+mod local;
 mod log_file;
 mod notify;
 mod pairing;
 mod picker;
+mod receiver;
 mod receiver_window;
 mod recorder;
-mod autostart;
-mod config;
-mod device_name;
-mod gallery;
 mod runtime;
-mod theme;
-mod library;
 mod services;
 #[cfg(test)]
 mod snapshots;
 mod state;
-mod receiver;
-mod tray;
-mod window;
 mod system_sources;
+mod theme;
+mod tray;
 mod ui;
 mod updates;
+mod window;
 
 use crate::app::{AppState, FerricastApp, UiCommand};
-use crate::services::{Services, SharedManager};
 use crate::cli::{Cli, Command};
+use crate::services::{Services, SharedManager};
 
 /// Connects the standard streams to the console of the shell that started
 /// the process, so `--help`, `discover`, `cast` and `--list-gpus` print
@@ -171,9 +171,9 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     // Toasts need the app registered (AUMID, icon, the activator a click
     // starts) before the runtime: a click may be what launched ferricast.
     #[cfg(windows)]
-    if let Err(err) = istmo_notifications::DesktopNotifications::install(
-        &istmo_notifications::windows_app!(),
-    ) {
+    if let Err(err) =
+        istmo_notifications::DesktopNotifications::install(&istmo_notifications::windows_app!())
+    {
         tracing::warn!("notifications unavailable: {err}");
     }
 
@@ -544,7 +544,9 @@ fn run_window(daemon: &mut Daemon) {
     // Pump → window listener: pairing prompts and receiver lifecycle.
     let (ui_cmd_tx, ui_cmd_rx) = mpsc::channel::<UiCommand>(16);
 
-    let canvas = theme::resolve(theme_mode, state_os_dark).palette().bg_canvas;
+    let canvas = theme::resolve(theme_mode, state_os_dark)
+        .palette()
+        .bg_canvas;
     let tray = tray::Tray::default();
     let close_tray = tray.clone();
     let mut window_config = WindowConfig::new_app(FerricastApp {

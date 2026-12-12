@@ -380,9 +380,11 @@ impl Fetcher {
         let remotes = match source {
             SourceKind::Folder { .. } => Vec::new(),
             SourceKind::Bing => bing::parse(&self.listing(self.client.get(bing::URL)).await?)?,
-            SourceKind::Nasa => {
-                nasa::parse(&self.listing(self.client.get(nasa::URL).query(&nasa::query())).await?)?
-            }
+            SourceKind::Nasa => nasa::parse(
+                &self
+                    .listing(self.client.get(nasa::URL).query(&nasa::query()))
+                    .await?,
+            )?,
             SourceKind::Wikimedia => {
                 let query = wikimedia::query(chrono::Utc::now().date_naive());
                 let request = self.client.get(wikimedia::URL).query(&query);

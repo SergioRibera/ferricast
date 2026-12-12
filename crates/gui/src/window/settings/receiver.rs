@@ -282,7 +282,9 @@ fn name_section(p: &Palette, value: State<String>, input: &NameInput, default_na
     let hint = match input {
         NameInput::Invalid(reason) => text(reason.clone(), size::CAPTION, p.signal_error),
         NameInput::Default | NameInput::Name(_) => text(
-            format!("What phones and computers show when they look for a screen. Empty uses \"{default_name}\"."),
+            format!(
+                "What phones and computers show when they look for a screen. Empty uses \"{default_name}\"."
+            ),
             size::CAPTION,
             p.fg_muted,
         ),
@@ -304,11 +306,11 @@ fn advertise_section(p: &Palette, receiver: &config::Receiver, status: String) -
             size::H2,
             p.fg_default,
         )))
-        .child(
-            rect()
-                .margin(Gaps::new(0., 0., 8., 0.))
-                .child(text(status, size::CAPTION, p.fg_muted)),
-        )
+        .child(rect().margin(Gaps::new(0., 0., 8., 0.)).child(text(
+            status,
+            size::CAPTION,
+            p.fg_muted,
+        )))
         .children(Advert::ALL.into_iter().map(|advert| {
             let compiled = advert.compiled();
             toggle_row(

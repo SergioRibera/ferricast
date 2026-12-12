@@ -110,15 +110,24 @@ mod tests {
     fn autostart_state_round_trips_to_status() {
         assert_eq!(
             Status::from(AutostartState::Enabled),
-            Status { enabled: true, supported: true }
+            Status {
+                enabled: true,
+                supported: true
+            }
         );
         assert_eq!(
             Status::from(AutostartState::Disabled),
-            Status { enabled: false, supported: true }
+            Status {
+                enabled: false,
+                supported: true
+            }
         );
         assert_eq!(
             Status::from(AutostartState::Unsupported),
-            Status { enabled: false, supported: false }
+            Status {
+                enabled: false,
+                supported: false
+            }
         );
     }
 }

@@ -88,7 +88,9 @@ impl App for FerricastApp {
         });
 
         use_hook(|| {
-            spawn(crate::gallery::run(crate::services::Services::get().station));
+            spawn(crate::gallery::run(
+                crate::services::Services::get().station,
+            ));
         });
         crate::tray::use_tray();
         crate::updates::use_automatic_check();

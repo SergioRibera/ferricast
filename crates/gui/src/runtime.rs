@@ -70,8 +70,8 @@ pub enum StartError {
 /// The istmo runtime fails to start or the autostart publisher cannot
 /// install itself on this platform.
 pub fn start() -> Result<Started, StartError> {
-    let RuntimeInit { runtime, outbound } = Runtime::init(RuntimeConfig::inline())
-        .map_err(StartError::Runtime)?;
+    let RuntimeInit { runtime, outbound } =
+        Runtime::init(RuntimeConfig::inline()).map_err(StartError::Runtime)?;
 
     let config = autostart_config();
     let args = AutostartPublisher::install(&runtime, &config, std::env::args_os().skip(1))

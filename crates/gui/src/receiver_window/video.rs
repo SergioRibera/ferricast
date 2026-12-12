@@ -602,7 +602,8 @@ impl VideoRenderer {
         };
         canvas.draw_image_rect_with_sampling_options(
             &shown.image,
-            crop.as_ref().map(|crop| (crop, skia_safe::canvas::SrcRectConstraint::Fast)),
+            crop.as_ref()
+                .map(|crop| (crop, skia_safe::canvas::SrcRectConstraint::Fast)),
             Rect::from_xywh(x, y, w, h),
             SamplingOptions::new(FilterMode::Linear, MipmapMode::None),
             &Paint::default(),

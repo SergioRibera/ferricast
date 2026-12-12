@@ -100,9 +100,11 @@ impl Component for Toast {
                     .padding(Gaps::new(14., 16., 14., 16.))
                     .spacing(6.)
                     .child(text(self.message.clone(), size::BODY, p.inverse_fg))
-                    .maybe_child(self.detail.clone().map(|d| {
-                        text(d, size::CAPTION, p.fg_subtle)
-                    }))
+                    .maybe_child(
+                        self.detail
+                            .clone()
+                            .map(|d| text(d, size::CAPTION, p.fg_subtle)),
+                    )
                     .maybe_child(action),
             )
             .content(Content::Flex)

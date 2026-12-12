@@ -157,14 +157,20 @@ impl App for PinDisplay {
             .background(Color::from(p.bg_surface))
             .padding(Gaps::new(20., PAD, 0., PAD))
             .vertical()
-            .child(text("Enter this PIN on your device", size::H2, p.fg_default))
+            .child(text(
+                "Enter this PIN on your device",
+                size::H2,
+                p.fg_default,
+            ))
             .child(
-                text("The sender asked to pair with this receiver.", size::BODY, p.fg_muted)
-                    .margin(Gaps::new(6., 0., 0., 0.)),
+                text(
+                    "The sender asked to pair with this receiver.",
+                    size::BODY,
+                    p.fg_muted,
+                )
+                .margin(Gaps::new(6., 0., 0., 0.)),
             )
-            .child(
-                mono(self.pin.clone(), PIN_SIZE, p.accent).margin(Gaps::new(16., 0., 0., 0.)),
-            )
+            .child(mono(self.pin.clone(), PIN_SIZE, p.accent).margin(Gaps::new(16., 0., 0., 0.)))
     }
 }
 
