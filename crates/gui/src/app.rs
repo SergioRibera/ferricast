@@ -1,9 +1,6 @@
-//! The main window app: listeners that bridge the daemon to Freya, and
-//! the window shell.
+//! The main window, and the listeners that bridge the daemon to Freya.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use freya::prelude::*;
 use tokio::sync::mpsc;
@@ -28,75 +25,88 @@ pub struct ReceiverWindowReq {
     pub audio_rx: mpsc::Receiver<receiver_window::AudioBuf>,
 }
 
-/// One-shot receivers the first render takes. `App::render` only sees
-/// `&self` and a receiver is not `Clone`.
-type Once<T> = Rc<RefCell<Option<T>>>;
-
-pub struct FerricastApp {
-    #[cfg(target_os = "linux")]
-    pub picker_requests: Once<mpsc::Receiver<PickerRequest>>,
-    pub receiver_windows: Once<mpsc::Receiver<ReceiverWindowReq>>,
-    pub ui_commands: Once<mpsc::Receiver<UiCommand>>,
-}
+/// The main window. It can close while ferricast keeps running in the
+/// tray: everything it shows lives in the global station, and the
+/// daemon listeners run in [`run_listeners`], outside any window.
+#[derive(PartialEq)]
+pub struct FerricastApp;
 
 impl App for FerricastApp {
     fn render(&self) -> impl IntoElement {
-        let platform = Platform::get();
-
-        // Answer each D-Bus `StartStream` that needs a source with the
-        // user's pick.
-        #[cfg(target_os = "linux")]
-        {
-            let picker_req_rx = self.picker_requests.clone();
-            let platform = platform.clone();
-            use_hook(move || {
-                if let Some(mut rx) = picker_req_rx.borrow_mut().take() {
-                    spawn(async move {
-                        while let Some(req) = rx.recv().await {
-                            tracing::debug!(device_id = ?req.device_id, "daemon picker request");
-                            let content = crate::services::Services::get()
-                                .station
-                                .peek()
-                                .default_content(req.device_id);
-                            if content == crate::state::CastContent::AudioOnly {
-                                picker::expect_audio_only(req.device_id);
-                                let _ = req.reply.send(Some(picker::Cast::AudioOnly));
-                                continue;
-                            }
-                            let (picked_tx, picked_rx) = tokio::sync::oneshot::channel();
-                            picker::pick_source(
-                                platform.clone(),
-                                picker::Requester::DBus(req.device_id),
-                                picked_tx,
-                            );
-                            let picked = picked_rx.await.ok().flatten();
-                            let _ = req.reply.send(picked.map(picker::Cast::Screen));
-                        }
-                    });
-                }
-            });
-        }
-
-        let receiver_req_rx = self.receiver_windows.clone();
-        let ui_cmd_rx = self.ui_commands.clone();
-        use_hook(move || {
-            let windows_rx = receiver_req_rx.borrow_mut().take();
-            let cmd_rx = ui_cmd_rx.borrow_mut().take();
-            if let (Some(windows_rx), Some(cmd_rx)) = (windows_rx, cmd_rx) {
-                spawn(run_window_listener(platform, windows_rx, cmd_rx));
-            }
-        });
-
-        use_hook(|| {
-            spawn(crate::gallery::run(
-                crate::services::Services::get().station,
-            ));
-        });
-        crate::tray::use_tray();
-        crate::updates::use_automatic_check();
+        crate::tray::use_main_window();
         crate::recorder::use_crash_notice();
 
         crate::window::MainWindow
+    }
+}
+
+/// The main window as it opens, at launch or again from the tray.
+#[must_use]
+pub fn main_window() -> WindowConfig {
+    let services = crate::services::Services::get();
+    let station = services.station;
+    let canvas = {
+        let state = station.peek();
+        crate::theme::resolve(state.theme, state.os_dark)
+            .palette()
+            .bg_canvas
+    };
+    WindowConfig::new_app(FerricastApp)
+        .with_title("ferricast")
+        .with_app_id("rs.sergioribera.ferricast")
+        .with_size(1280., 800.)
+        .with_min_size(960., 600.)
+        .with_background(Color::from(canvas))
+        .with_root_context(station)
+        .with_root_context(services)
+        .with_on_close(move |ctx, id| crate::tray::Tray::get().on_main_close(station, ctx, id))
+}
+
+/// The daemon's requests that end in a window: source pickers for D-Bus
+/// casts, receiver windows, pairing prompts and PINs. Runs for the life
+/// of the app, whether the main window is open or not.
+pub async fn run_listeners(
+    #[cfg(target_os = "linux")] picker_requests: Option<mpsc::Receiver<PickerRequest>>,
+    receiver_windows: mpsc::Receiver<ReceiverWindowReq>,
+    ui_commands: mpsc::Receiver<UiCommand>,
+) {
+    let platform = Platform::get();
+    #[cfg(target_os = "linux")]
+    let pickers = answer_pickers(platform.clone(), picker_requests);
+    #[cfg(not(target_os = "linux"))]
+    let pickers = std::future::ready(());
+    tokio::join!(
+        pickers,
+        run_window_listener(platform, receiver_windows, ui_commands)
+    );
+}
+
+/// Answer each D-Bus `StartStream` that needs a source with the user's
+/// pick.
+#[cfg(target_os = "linux")]
+async fn answer_pickers(platform: Platform, rx: Option<mpsc::Receiver<PickerRequest>>) {
+    let Some(mut rx) = rx else {
+        return;
+    };
+    while let Some(req) = rx.recv().await {
+        tracing::debug!(device_id = ?req.device_id, "daemon picker request");
+        let content = crate::services::Services::get()
+            .station
+            .peek()
+            .default_content(req.device_id);
+        if content == crate::state::CastContent::AudioOnly {
+            picker::expect_audio_only(req.device_id);
+            let _ = req.reply.send(Some(picker::Cast::AudioOnly));
+            continue;
+        }
+        let (picked_tx, picked_rx) = tokio::sync::oneshot::channel();
+        picker::pick_source(
+            platform.clone(),
+            picker::Requester::DBus(req.device_id),
+            picked_tx,
+        );
+        let picked = picked_rx.await.ok().flatten();
+        let _ = req.reply.send(picked.map(picker::Cast::Screen));
     }
 }
 

@@ -120,7 +120,7 @@ impl Component for GeneralTab {
                     .child(setting_row(
                         &p,
                         "Minimize when closed",
-                        "The close button minimizes the window instead",
+                        "The close button minimizes the window, or sends it to the tray on Wayland",
                         (Control::Toggle, minimize_on_close.into_element()),
                         ROW,
                     ))

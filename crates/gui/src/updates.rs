@@ -3,8 +3,6 @@
 
 use std::time::{Duration, Instant};
 
-use freya::prelude::{spawn, use_hook};
-
 use crate::services::Services;
 use crate::state::{AppChannel, NoticeAction, NoticeLevel, Release};
 
@@ -66,25 +64,21 @@ pub async fn check() -> Result<UpdateStatus, UpdateError> {
 }
 
 /// Check on start and then once a day while automatic checks are on.
-pub fn use_automatic_check() {
-    use_hook(|| {
-        spawn(async {
-            let mut last = None::<Instant>;
-            loop {
-                let automatic = Services::get()
-                    .station
-                    .peek()
-                    .settings
-                    .as_ref()
-                    .is_none_or(|s| s.updates.automatic);
-                if automatic && last.is_none_or(|at| at.elapsed() >= EVERY) {
-                    last = Some(Instant::now());
-                    check_and_announce().await;
-                }
-                tokio::time::sleep(POLL).await;
-            }
-        });
-    });
+pub async fn run_automatic_check() {
+    let mut last = None::<Instant>;
+    loop {
+        let automatic = Services::get()
+            .station
+            .peek()
+            .settings
+            .as_ref()
+            .is_none_or(|s| s.updates.automatic);
+        if automatic && last.is_none_or(|at| at.elapsed() >= EVERY) {
+            last = Some(Instant::now());
+            check_and_announce().await;
+        }
+        tokio::time::sleep(POLL).await;
+    }
 }
 
 /// Check now; a newer release is kept for Settings · About and, unless

@@ -101,7 +101,7 @@ pub fn open_pairing_dialog(
     secret: Secret,
     respond: PairingResponder,
 ) {
-    spawn(async move {
+    spawn_global(async move {
         let (tx, rx) = oneshot::channel::<PairingResponse>();
         let app = PairingDialog {
             device_name: device_name.clone(),

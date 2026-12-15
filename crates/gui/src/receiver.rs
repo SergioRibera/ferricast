@@ -35,7 +35,7 @@ pub fn show_screen(station: &RadioStation<AppState, AppChannel>) {
         return;
     }
     let mut station = *station;
-    spawn(async move {
+    spawn_global(async move {
         // Another caller may have opened it while this task waited.
         if station.peek().receiver.screen.is_some() {
             return;

@@ -112,7 +112,7 @@ pub fn pick_source(
     requester: Requester,
     reply_tx: oneshot::Sender<Option<PickedSource>>,
 ) {
-    spawn(async move {
+    spawn_global(async move {
         let (tx, rx) = oneshot::channel::<Option<PickedSource>>();
         let app = PickerWindowApp {
             subtitle: requester.subtitle(),
@@ -154,12 +154,12 @@ pub fn start_cast(
 ) {
     match content {
         CastContent::AudioOnly => {
-            spawn(launch(stream_manager, device_id, Cast::AudioOnly, on_error));
+            spawn_global(launch(stream_manager, device_id, Cast::AudioOnly, on_error));
         }
         CastContent::Screen => {
             let (tx, rx) = oneshot::channel::<Option<PickedSource>>();
             pick_source(platform, Requester::Device(device_id), tx);
-            spawn(async move {
+            spawn_global(async move {
                 let Ok(Some(picked)) = rx.await else {
                     return;
                 };

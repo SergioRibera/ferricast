@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use freya::prelude::*;
-use freya::radio::{RadioStation, use_radio};
+use freya::radio::RadioStation;
 use freya::tray::menu::MenuId;
 use freya::tray::{
     MouseButton, MouseButtonState, TrayEvent, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -56,6 +56,7 @@ struct Inner {
     icon: Option<TrayIcon>,
     shown: Option<TrayModel>,
     main_window: Option<WindowId>,
+    main_pending: bool,
     popup: Option<WindowId>,
     popup_pending: bool,
     popup_closed: Option<Instant>,
@@ -72,6 +73,7 @@ impl Default for Tray {
             icon: None,
             shown: None,
             main_window: None,
+            main_pending: false,
             popup: None,
             popup_pending: false,
             popup_closed: None,
@@ -134,9 +136,17 @@ impl Tray {
         }
     }
 
-    /// Minimize the main window instead when the user asked for that, else
-    /// keep it alive, hidden, when the tray can bring it back and the user
-    /// asked to keep running.
+    /// Whether the app can live without its main window: the tray icon
+    /// is there to bring it back.
+    #[must_use]
+    pub fn can_hide(&self) -> bool {
+        self.0.borrow().icon.is_some() || cfg!(target_os = "macos")
+    }
+
+    /// Closing the main window minimizes it when the user asked for that
+    /// and the desktop can (Wayland gives clients no way to), otherwise
+    /// closes it to the tray when the user keeps ferricast running, or
+    /// quits.
     pub fn on_main_close(
         &self,
         mut station: RadioStation<AppState, AppChannel>,
@@ -147,24 +157,25 @@ impl Tray {
             station.peek().settings.as_ref().map_or((false, true), |s| {
                 (s.general.minimize_on_close, s.general.keep_running)
             });
-        if minimize && let Some(window) = ctx.windows_mut().get_mut(&id) {
+        if minimize
+            && !is_wayland(&ctx)
+            && let Some(window) = ctx.windows_mut().get_mut(&id)
+        {
             window.window_mut().set_minimized(true);
             return CloseDecision::KeepOpen;
         }
-        if !keep_running || self.0.borrow().icon.is_none() {
+        if (minimize || keep_running) && self.can_hide() {
+            self.0.borrow_mut().main_window = None;
+            station.write_channel(AppChannel::Settings).main_visible = false;
             return CloseDecision::Close;
         }
-        if let Some(window) = ctx.windows_mut().get_mut(&id) {
-            window.window_mut().set_visible(false);
-        }
-        station.write_channel(AppChannel::Settings).main_visible = false;
-        CloseDecision::KeepOpen
+        ctx.exit();
+        CloseDecision::Close
     }
 
     /// Apply a new snapshot to the icon, the menu and the shortcuts.
-    fn sync(&self, model: TrayModel, scale: f64) {
+    fn sync(&self, model: TrayModel) {
         let mut inner = self.0.borrow_mut();
-        inner.scale = scale;
         if inner.shown.as_ref() == Some(&model) {
             return;
         }
@@ -227,22 +238,40 @@ impl Tray {
         }
     }
 
-    /// Show, un-minimise and raise the main window (hidden in
-    /// `--background` or after a close).
+    /// Show, un-minimise and raise the main window, or open it again
+    /// when it was closed to the tray or never opened (`--background`).
     pub fn show_main_window(&self) {
         self.close_popup();
-        let Some(id) = self.0.borrow().main_window else {
-            return;
-        };
-        Platform::get().with_window(id, |window| {
-            window.set_visible(true);
-            window.set_minimized(false);
-            window.focus_window();
-        });
         Services::get()
             .station
             .write_channel(AppChannel::Settings)
             .main_visible = true;
+        let id = {
+            let mut inner = self.0.borrow_mut();
+            if inner.main_window.is_none() {
+                if !inner.main_pending {
+                    inner.main_pending = true;
+                    let tray = self.clone();
+                    spawn_global(async move {
+                        let platform = Platform::get();
+                        let id = platform.launch_window(crate::app::main_window()).await;
+                        platform.focus_window(id);
+                        let mut inner = tray.0.borrow_mut();
+                        inner.main_pending = false;
+                        inner.main_window = Some(id);
+                    });
+                }
+                return;
+            }
+            inner.main_window
+        };
+        if let Some(id) = id {
+            Platform::get().with_window(id, |window| {
+                window.set_visible(true);
+                window.set_minimized(false);
+                window.focus_window();
+            });
+        }
     }
 
     /// Open the main window on `page`.
@@ -275,7 +304,7 @@ impl Tray {
         }
         self.0.borrow_mut().popup_pending = true;
         let tray = self.clone();
-        spawn(async move {
+        spawn_global(async move {
             let platform = Platform::get();
             let id = platform.launch_window(popup::window(anchor, scale)).await;
             platform.focus_window(id);
@@ -338,7 +367,7 @@ impl Tray {
             tx,
         );
         let manager = Services::get().manager.clone();
-        spawn(async move {
+        spawn_global(async move {
             let Ok(Some(picked)) = rx.await else {
                 return;
             };
@@ -446,39 +475,63 @@ pub(crate) fn toggle_discovery() {
     });
 }
 
-/// Keep the tray in step with the state. Called once, by the main
-/// window's root, which exists (hidden or not) for the whole run.
-pub fn use_tray() {
-    let devices = use_radio::<AppState, AppChannel>(AppChannel::Devices);
-    let _streams = use_radio::<AppState, AppChannel>(AppChannel::Streaming);
-    let _library = use_radio::<AppState, AppChannel>(AppChannel::Library);
-    let _settings = use_radio::<AppState, AppChannel>(AppChannel::Settings);
-    let _network = use_radio::<AppState, AppChannel>(AppChannel::Network);
-    let _receiver = use_radio::<AppState, AppChannel>(AppChannel::Receiver);
+/// Run the tray for the life of the app: its inputs, the shortcuts,
+/// the network watch and the icon and menu in step with the state.
+pub async fn run(tray: Tray) {
+    let inbox = {
+        let mut inner = tray.0.borrow_mut();
+        inner.hotkeys = Hotkeys::start(inner.events.clone());
+        inner.inbox.take()
+    };
+    let inputs = async {
+        if let Some(mut inbox) = inbox {
+            while let Some(input) = inbox.recv().await {
+                tray.handle(input);
+            }
+        }
+    };
+    tokio::join!(inputs, watch_network(), follow_state(&tray));
+}
+
+/// Rebuild the icon and menu whenever the state they show changes.
+async fn follow_state(tray: &Tray) {
+    // Owns the reactive context below; kept for the whole loop.
+    let owner = <generational_box::UnsyncStorage as generational_box::AnyStorage>::owner();
+    let (changed, context) = ReactiveContext::new_for_async(&owner);
+    let station = Services::get().station;
+    loop {
+        let model =
+            ReactiveContext::run(context.clone(), || TrayModel::from_state(&station.read()));
+        tray.sync(model);
+        changed.notified().await;
+    }
+}
+
+/// Register the main window with the tray. Called by the main window's
+/// root on every render: the scale places the popup.
+pub fn use_main_window() {
     let tray = use_hook(Tray::get);
     {
         let tray = tray.clone();
-        use_hook(move || {
-            let inbox = {
-                let mut inner = tray.0.borrow_mut();
-                inner.main_window = Some(Platform::window_id());
-                inner.hotkeys = Hotkeys::start(inner.events.clone());
-                inner.inbox.take()
-            };
-            if let Some(mut inbox) = inbox {
-                let tray = tray.clone();
-                spawn(async move {
-                    while let Some(input) = inbox.recv().await {
-                        tray.handle(input);
-                    }
-                });
-            }
-            spawn(watch_network());
-        });
+        use_hook(move || tray.0.borrow_mut().main_window = Some(Platform::window_id()));
     }
     let scale = *Platform::get().current_window().scale_factor.read();
-    let model = TrayModel::from_state(&devices.read());
-    tray.sync(model, scale);
+    tray.0.borrow_mut().scale = scale;
+}
+
+/// The renderer talks Wayland, where a client can neither minimize nor
+/// hide its own window.
+fn is_wayland(ctx: &RendererContext) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use freya::winit::platform::wayland::ActiveEventLoopExtWayland;
+        ctx.active_event_loop.is_wayland()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = ctx;
+        false
+    }
 }
 
 /// Re-read the listening interfaces so the offline state and the icon

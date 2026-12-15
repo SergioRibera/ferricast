@@ -2314,6 +2314,7 @@ dependencies = [
  "freya-testing",
  "futures-executor",
  "futures-util",
+ "generational-box",
  "gethostname 0.5.0",
  "global-hotkey",
  "glutin",

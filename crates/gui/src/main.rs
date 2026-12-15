@@ -3,8 +3,6 @@
 // modes their output back.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use clap::Parser;
@@ -50,7 +48,7 @@ mod ui;
 mod updates;
 mod window;
 
-use crate::app::{AppState, FerricastApp, UiCommand};
+use crate::app::{AppState, UiCommand};
 use crate::cli::{Cli, Command};
 use crate::services::{Services, SharedManager};
 
@@ -527,11 +525,10 @@ fn run_window(daemon: &mut Daemon) {
     state.receiver.host = std::mem::take(&mut daemon.receiver_name);
     state.main_visible = !daemon.hidden;
     state.os_dark = runtime::system_prefers_dark();
-    let state_os_dark = state.os_dark;
     // The reception screen opens with ferricast (minimized or not) when
     // Settings asks for it.
     let receive = daemon.receive && daemon.settings.reception.open_at_start;
-    let theme_mode = state.theme;
+    let hidden = daemon.hidden;
     let station = RadioStation::create_global(state);
     let mut pump_station = station;
     let services = Services {
@@ -544,30 +541,10 @@ fn run_window(daemon: &mut Daemon) {
     // Pump → window listener: pairing prompts and receiver lifecycle.
     let (ui_cmd_tx, ui_cmd_rx) = mpsc::channel::<UiCommand>(16);
 
-    let canvas = theme::resolve(theme_mode, state_os_dark)
-        .palette()
-        .bg_canvas;
     let tray = tray::Tray::default();
-    let close_tray = tray.clone();
-    let mut window_config = WindowConfig::new_app(FerricastApp {
-        #[cfg(target_os = "linux")]
-        picker_requests: Rc::new(RefCell::new(daemon.picker_rx.take())),
-        receiver_windows: Rc::new(RefCell::new(daemon.receiver_window_rx.take())),
-        ui_commands: Rc::new(RefCell::new(Some(ui_cmd_rx))),
-    })
-    .with_title("ferricast")
-    .with_app_id("rs.sergioribera.ferricast")
-    .with_size(1280., 800.)
-    .with_min_size(960., 600.)
-    .with_background(freya::prelude::Color::from(canvas))
-    .with_root_context(station)
-    .with_root_context(services.clone())
-    .with_on_close(move |ctx, id| close_tray.on_main_close(station, ctx, id));
-    if daemon.hidden {
-        // `--background`: the main window exists but never shows; the
-        // tray, the picker and receiver windows are separate top-levels.
-        window_config = window_config.with_window_attributes(|attrs, _| attrs.with_visible(false));
-    }
+    #[cfg(target_os = "linux")]
+    let picker_requests = daemon.picker_rx.take();
+    let receiver_windows = daemon.receiver_window_rx.take();
 
     let launch_config = tray.install(
         LaunchConfig::new()
@@ -577,6 +554,12 @@ fn run_window(daemon: &mut Daemon) {
             .with_global_context(services)
             .with_global_context(station)
             .with_task(move |proxy| async move {
+                let tray = tray::Tray::get();
+                // `--background` opens to the tray only; without a tray
+                // icon nothing would bring the window back.
+                if !hidden || !tray.can_hide() {
+                    tray.show_main_window();
+                }
                 if receive {
                     let mut station = station;
                     let _ = proxy
@@ -663,9 +646,28 @@ fn run_window(daemon: &mut Daemon) {
                         }
                     }
                 };
-                tokio::join!(ctrl_c, pump, clicks, system_theme);
-            })
-            .with_window(window_config),
+                let listeners = async {
+                    if let Some(receiver_windows) = receiver_windows {
+                        app::run_listeners(
+                            #[cfg(target_os = "linux")]
+                            picker_requests,
+                            receiver_windows,
+                            ui_cmd_rx,
+                        )
+                        .await;
+                    }
+                };
+                tokio::join!(
+                    ctrl_c,
+                    pump,
+                    clicks,
+                    system_theme,
+                    listeners,
+                    tray::run(tray),
+                    gallery::run(station),
+                    updates::run_automatic_check()
+                );
+            }),
     );
     launch(launch_config);
 }
