@@ -27,16 +27,26 @@ pub enum Kind {
     Discovery,
     Firewall,
     ReceiverAdvertise,
+    WifiDirect,
 }
 
 impl Kind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::ScreenCapture,
         Self::AudioLoopback,
         Self::Discovery,
         Self::Firewall,
         Self::ReceiverAdvertise,
+        Self::WifiDirect,
     ];
+
+    /// Whether the row exists on `platform`: Wi-Fi Direct is asked of
+    /// the supplicant on Linux only (Windows has no gate to read, macOS no
+    /// Wi-Fi Direct at all).
+    #[must_use]
+    pub fn applies(self, platform: Platform) -> bool {
+        self != Self::WifiDirect || platform == Platform::Linux
+    }
 
     pub fn title(self) -> &'static str {
         match self {
@@ -48,6 +58,7 @@ impl Kind {
             }
             Self::Firewall => "Firewall",
             Self::ReceiverAdvertise => "Receiver advertise",
+            Self::WifiDirect => "Wi-Fi Direct",
         }
     }
 }
@@ -69,6 +80,94 @@ pub struct Known {
     pub interfaces: Vec<String>,
     pub receivers: Vec<&'static str>,
     pub name: String,
+}
+
+/// Wi-Fi Direct through `wpa_supplicant`, as far as this user reaches it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WifiDirect {
+    /// The supplicant answers and runs `ifname`, which can do P2P.
+    Ready { ifname: String },
+    /// The supplicant answers but no interface of it does P2P.
+    NoRadio,
+    /// The bus policy keeps this user out. `policy`: ferricast's policy
+    /// is installed; `member`: the user is in its group (a login made
+    /// before joining does not carry it yet).
+    Denied { policy: bool, member: bool },
+    /// No supplicant on the system bus (iwd, or no Wi-Fi).
+    NotRunning,
+    /// The system bus failed otherwise.
+    Unreachable(String),
+}
+
+/// The group ferricast's D-Bus policy lets drive the supplicant.
+#[cfg(target_os = "linux")]
+use ferricast::miracast::SUPPLICANT_GROUP;
+#[cfg(not(target_os = "linux"))]
+const SUPPLICANT_GROUP: &str = "ferricast";
+
+/// Where the packages and the NixOS module put that policy.
+const SUPPLICANT_POLICY_PATHS: [&str; 3] = [
+    "/usr/share/dbus-1/system.d/ferricast-wpa_supplicant.conf",
+    "/etc/dbus-1/system.d/ferricast-wpa_supplicant.conf",
+    "/run/current-system/sw/share/dbus-1/system.d/ferricast-wpa_supplicant.conf",
+];
+
+/// The policy itself (`nix/wpa-supplicant-policy.nix`), for installs
+/// that do not carry it (the `AppImage` and the tarball).
+const SUPPLICANT_POLICY: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy group="ferricast">
+    <allow send_destination="fi.w1.wpa_supplicant1"/>
+    <allow receive_sender="fi.w1.wpa_supplicant1" receive_type="signal"/>
+  </policy>
+</busconfig>"#;
+
+/// Ask the supplicant whether this user may drive Wi-Fi Direct; `None`
+/// where the row does not apply.
+#[cfg(target_os = "linux")]
+pub async fn wifi_direct() -> Option<WifiDirect> {
+    use ferricast::miracast::SupplicantAccess;
+    Some(match SupplicantAccess::probe().await {
+        SupplicantAccess::Ready { ifname } => WifiDirect::Ready { ifname },
+        SupplicantAccess::NoP2pRadio => WifiDirect::NoRadio,
+        SupplicantAccess::NotRunning => WifiDirect::NotRunning,
+        SupplicantAccess::Unreachable(e) => WifiDirect::Unreachable(e),
+        SupplicantAccess::Denied => {
+            let (policy, member) = tokio::task::spawn_blocking(|| {
+                let policy = SUPPLICANT_POLICY_PATHS
+                    .iter()
+                    .any(|path| std::path::Path::new(path).exists());
+                (policy, in_supplicant_group())
+            })
+            .await
+            .unwrap_or_default();
+            WifiDirect::Denied { policy, member }
+        }
+    })
+}
+
+/// No supplicant to ask off Linux.
+#[cfg(not(target_os = "linux"))]
+pub async fn wifi_direct() -> Option<WifiDirect> {
+    None
+}
+
+/// Whether the group database lists this user in the policy's group.
+/// Blocking.
+#[cfg(target_os = "linux")]
+fn in_supplicant_group() -> bool {
+    let (Some(user), Some(entry)) = (
+        output("id", &["-un"]),
+        output("getent", &["group", SUPPLICANT_GROUP]),
+    ) else {
+        return false;
+    };
+    // `name:x:gid:user1,user2`
+    entry
+        .rsplit(':')
+        .next()
+        .is_some_and(|members| members.split(',').any(|m| m == user))
 }
 
 /// What the commands found; gathered on a blocking thread.
@@ -371,14 +470,17 @@ pub fn reports(
     screen_access: Option<AccessStatus>,
     facts: &SystemFacts,
     known: &Known,
+    wifi_direct: Option<&WifiDirect>,
 ) -> Vec<Report> {
-    vec![
+    let mut rows = vec![
         screen_capture(backends, screen_access),
         audio_loopback(audio, facts),
         discovery(facts, known),
         firewall(facts),
         receiver(known),
-    ]
+    ];
+    rows.extend(wifi_direct.map(wifi_direct_row));
+    rows
 }
 
 fn screen_capture(backends: &[BackendStatus], access: Option<AccessStatus>) -> Report {
@@ -765,6 +867,80 @@ fn receiver(known: &Known) -> Report {
     }
 }
 
+/// The commands that let this user drive the supplicant.
+fn supplicant_commands(policy: bool) -> String {
+    let join = format!("sudo usermod -aG {SUPPLICANT_GROUP} \"$USER\"");
+    if policy {
+        return join;
+    }
+    format!(
+        "sudo groupadd --system {SUPPLICANT_GROUP}\n\
+         sudo tee {path} >/dev/null <<'XML'\n{SUPPLICANT_POLICY}\nXML\n\
+         sudo busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig\n\
+         {join}",
+        path = SUPPLICANT_POLICY_PATHS[1],
+    )
+}
+
+fn wifi_direct_row(state: &WifiDirect) -> Report {
+    let lan_only = || Some("Windows sources still reach Miracast over the LAN.".to_owned());
+    let relogin = format!("Log out and back in to use the {SUPPLICANT_GROUP} group.");
+    let (grant, line, detail, cta) = match state {
+        WifiDirect::Ready { ifname } => (
+            Grant::Granted,
+            format!("wpa_supplicant on {ifname} · phones can cast"),
+            None,
+            None,
+        ),
+        WifiDirect::NoRadio => (
+            Grant::Denied,
+            "No Wi-Fi interface here does Wi-Fi Direct".to_owned(),
+            lan_only(),
+            None,
+        ),
+        WifiDirect::NotRunning => (
+            Grant::Denied,
+            "wpa_supplicant is not running".to_owned(),
+            lan_only(),
+            None,
+        ),
+        WifiDirect::Unreachable(error) => (
+            Grant::Needs,
+            format!("System bus: {error}"),
+            lan_only(),
+            None,
+        ),
+        WifiDirect::Denied {
+            policy: true,
+            member: true,
+        } => (
+            Grant::Needs,
+            "In the group · log in again to apply".to_owned(),
+            Some(relogin),
+            None,
+        ),
+        WifiDirect::Denied { policy, .. } => (
+            Grant::Needs,
+            format!("wpa_supplicant keeps this user out · join {SUPPLICANT_GROUP}"),
+            Some(relogin),
+            Some(("Copy commands…", Action::Copy(supplicant_commands(*policy)))),
+        ),
+    };
+    Report {
+        kind: Kind::WifiDirect,
+        sub: line.clone(),
+        card: card(
+            grant,
+            "Wi-Fi Direct",
+            "Phones send Miracast over Wi-Fi Direct only.",
+            line,
+            detail,
+            cta,
+        ),
+        button: "Copy commands…",
+    }
+}
+
 /// The macOS Screen Recording grant; other platforms have none to read.
 pub async fn screen_access() -> Option<AccessStatus> {
     if Platform::current() == Platform::MacOs {
@@ -869,6 +1045,40 @@ mod tests {
             discovery(&facts, &Known::default()).card.grant,
             Grant::Needs
         );
+    }
+
+    #[test]
+    fn wifi_direct_row_guides_to_the_group() {
+        let ready = WifiDirect::Ready {
+            ifname: "wlp2s0".to_owned(),
+        };
+        assert_eq!(wifi_direct_row(&ready).card.grant, Grant::Granted);
+        let cta = |state: &WifiDirect| wifi_direct_row(state).card.cta.map(|cta| cta.action);
+        let Some(Action::Copy(install)) = cta(&WifiDirect::Denied {
+            policy: false,
+            member: false,
+        }) else {
+            panic!("expected commands to copy");
+        };
+        assert!(install.contains("groupadd --system ferricast"));
+        assert!(install.contains(r#"<policy group="ferricast">"#));
+        assert!(install.ends_with(r#"sudo usermod -aG ferricast "$USER""#));
+        assert_eq!(
+            cta(&WifiDirect::Denied {
+                policy: true,
+                member: false
+            }),
+            Some(Action::Copy(r#"sudo usermod -aG ferricast "$USER""#.to_owned()))
+        );
+        assert_eq!(
+            cta(&WifiDirect::Denied {
+                policy: true,
+                member: true
+            }),
+            None
+        );
+        assert!(Kind::WifiDirect.applies(Platform::Linux));
+        assert!(!Kind::WifiDirect.applies(Platform::MacOs));
     }
 
     #[test]

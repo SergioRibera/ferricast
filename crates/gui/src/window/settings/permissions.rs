@@ -15,7 +15,7 @@ use crate::ui::{Button, ButtonKind, dot, stroke, text, use_interaction, use_pale
 pub mod matrix;
 mod probe;
 
-use matrix::{Grant, MatrixCard};
+use matrix::{Grant, MatrixCard, Platform};
 use probe::{Kind, Known, Report, SystemFacts};
 
 /// How long after a card's action the states are read again: long
@@ -32,11 +32,21 @@ fn refresh(mut reports: State<Reports>, known: Known) {
         let backends = ferricast::capture::status::backend_statuses().await;
         let audio = ferricast::capture::status::audio_availability().await;
         let access = probe::screen_access().await;
+        let wifi_direct = probe::wifi_direct().await;
         let facts = tokio::task::spawn_blocking(SystemFacts::gather).await;
         let known = Known { receivers, ..known };
         reports.set(Some(
             facts
-                .map(|facts| probe::reports(&backends, audio.as_ref(), access, &facts, &known))
+                .map(|facts| {
+                    probe::reports(
+                        &backends,
+                        audio.as_ref(),
+                        access,
+                        &facts,
+                        &known,
+                        wifi_direct.as_ref(),
+                    )
+                })
                 .map_err(|e| format!("Could not read the permissions: {e}")),
         ));
     });
@@ -86,33 +96,35 @@ impl Component for PermissionsTab {
             }
             rows => {
                 let rows = rows.and_then(Result::ok);
-                rect()
-                    .width(Size::fill())
-                    .spacing(12.)
-                    .children(Kind::ALL.into_iter().map(|kind| {
-                        let report = rows
-                            .as_ref()
-                            .and_then(|rows| rows.iter().find(|r| r.kind == kind).cloned());
-                        let open = *expanded.read() == Some(kind);
-                        rect()
-                            .key(format!("{kind:?}"))
-                            .width(Size::fill())
-                            .child(PermissionRow {
-                                kind,
-                                report: report.clone(),
-                                open,
-                                on_toggle: EventHandler::new(move |()| {
-                                    let next = (*expanded.read() != Some(kind)).then_some(kind);
-                                    expanded.set(next);
-                                }),
-                            })
-                            .maybe_child(report.filter(|_| open).map(|report| {
-                                rect()
-                                    .margin(Gaps::new(12., 0., 0., 40.))
-                                    .child(MatrixCard::new(report.card).on_act(recheck))
-                            }))
-                            .into_element()
-                    }))
+                rect().width(Size::fill()).spacing(12.).children(
+                    Kind::ALL
+                        .into_iter()
+                        .filter(|kind| kind.applies(Platform::current()))
+                        .map(|kind| {
+                            let report = rows
+                                .as_ref()
+                                .and_then(|rows| rows.iter().find(|r| r.kind == kind).cloned());
+                            let open = *expanded.read() == Some(kind);
+                            rect()
+                                .key(format!("{kind:?}"))
+                                .width(Size::fill())
+                                .child(PermissionRow {
+                                    kind,
+                                    report: report.clone(),
+                                    open,
+                                    on_toggle: EventHandler::new(move |()| {
+                                        let next = (*expanded.read() != Some(kind)).then_some(kind);
+                                        expanded.set(next);
+                                    }),
+                                })
+                                .maybe_child(report.filter(|_| open).map(|report| {
+                                    rect()
+                                        .margin(Gaps::new(12., 0., 0., 40.))
+                                        .child(MatrixCard::new(report.card).on_act(recheck))
+                                }))
+                                .into_element()
+                        }),
+                )
             }
         };
 
