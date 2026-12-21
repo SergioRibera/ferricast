@@ -172,7 +172,7 @@ fn linux_firewall() -> Firewall {
 const FIREWALLD_SERVICE: &str = "ferricast";
 
 /// One `firewall-cmd --list-ports` entry: `7000/tcp` or a range such as
-/// `1025-65535/udp` (the default of the FedoraWorkstation zone).
+/// `1025-65535/udp` (the default of the `FedoraWorkstation` zone).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PortRule<'a> {
     from: u16,
