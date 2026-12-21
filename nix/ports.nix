@@ -9,6 +9,8 @@
     # Miracast: RTSP as a source, MS-MICE signalling as a sink.
     7236
     7250
+    # Chromecast receiver: Cast V2 over TLS.
+    8009
   ];
   udp = [
     # mDNS discovery and advertising.

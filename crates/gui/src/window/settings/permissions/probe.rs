@@ -15,7 +15,7 @@ use super::matrix::{Action, CardCopy, Cta, Grant, Platform};
 use crate::state::SettingsTab;
 
 /// TCP ports ferricast listens on with a fixed number (`nix/ports.nix`).
-pub const TCP_PORTS: [u16; 4] = [7000, 7100, 7236, 7250];
+pub const TCP_PORTS: [u16; 5] = [7000, 7100, 7236, 7250, 8009];
 /// UDP ports ferricast listens on with a fixed number (`nix/ports.nix`).
 pub const UDP_PORTS: [u16; 4] = [5353, 6000, 6001, 7011];
 
@@ -168,19 +168,61 @@ fn linux_firewall() -> Firewall {
     }
 }
 
+/// The firewalld service the .deb and .rpm install, naming every port.
+const FIREWALLD_SERVICE: &str = "ferricast";
+
+/// One `firewall-cmd --list-ports` entry: `7000/tcp` or a range such as
+/// `1025-65535/udp` (the default of the FedoraWorkstation zone).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PortRule<'a> {
+    from: u16,
+    to: u16,
+    protocol: &'a str,
+}
+
+impl<'a> PortRule<'a> {
+    fn parse(entry: &'a str) -> Option<Self> {
+        let (ports, protocol) = entry.split_once('/')?;
+        let (from, to) = ports.split_once('-').unwrap_or((ports, ports));
+        Some(Self {
+            from: from.parse().ok()?,
+            to: to.parse().ok()?,
+            protocol,
+        })
+    }
+
+    fn allows(self, port: u16, protocol: &str) -> bool {
+        self.protocol == protocol && (self.from..=self.to).contains(&port)
+    }
+}
+
 /// `firewall-cmd --list-ports` and `--list-services` of the default zone
 /// against the ports ferricast needs.
 fn firewalld_state(ports: &str, services: &str) -> Firewall {
-    let open: Vec<&str> = ports.split_whitespace().collect();
-    let mdns = services.split_whitespace().any(|s| s == "mdns");
+    let by = "firewalld".to_owned();
+    let (ours, mdns) = services
+        .split_whitespace()
+        .fold((false, false), |(ours, mdns), s| {
+            (ours || s == FIREWALLD_SERVICE, mdns || s == "mdns")
+        });
+    if ours {
+        return Firewall::Open { by };
+    }
+    let rules: Vec<PortRule<'_>> = ports
+        .split_whitespace()
+        .filter_map(PortRule::parse)
+        .collect();
     let needed = TCP_PORTS
         .iter()
-        .map(|port| format!("{port}/tcp"))
-        .chain(UDP_PORTS.iter().map(|port| format!("{port}/udp")));
+        .map(|&port| (port, "tcp"))
+        .chain(UDP_PORTS.iter().map(|&port| (port, "udp")));
     let blocked: Vec<String> = needed
-        .filter(|entry| !(open.contains(&entry.as_str()) || (mdns && entry == "5353/udp")))
+        .filter(|&(port, protocol)| {
+            let by_rule = rules.iter().any(|rule| rule.allows(port, protocol));
+            !(by_rule || (mdns && port == 5353 && protocol == "udp"))
+        })
+        .map(|(port, protocol)| format!("{port}/{protocol}"))
         .collect();
-    let by = "firewalld".to_owned();
     match blocked.len() {
         0 => Firewall::Open { by },
         n if n == TCP_PORTS.len() + UDP_PORTS.len() => Firewall::Closed { by },
@@ -740,7 +782,7 @@ mod tests {
     fn firewalld_counts_the_ports_and_the_mdns_service() {
         assert_eq!(
             firewalld_state(
-                "7000/tcp 7100/tcp 7236/tcp 7250/tcp 6000/udp 6001/udp 7011/udp",
+                "7000/tcp 7100/tcp 7236/tcp 7250/tcp 8009/tcp 6000/udp 6001/udp 7011/udp",
                 "mdns ssh"
             ),
             Firewall::Open {
@@ -756,6 +798,25 @@ mod tests {
         };
         assert!(blocked.contains("7236/tcp"));
         assert!(!blocked.contains("5353"));
+    }
+
+    #[test]
+    fn firewalld_reads_port_ranges_and_the_ferricast_service() {
+        // The FedoraWorkstation zone opens every unprivileged port.
+        assert!(matches!(
+            firewalld_state("1025-65535/udp 1025-65535/tcp", "dhcpv6-client ssh"),
+            Firewall::Open { .. }
+        ));
+        assert!(matches!(
+            firewalld_state("", "dhcpv6-client ferricast ssh"),
+            Firewall::Open { .. }
+        ));
+        let Firewall::Partial { blocked, .. } = firewalld_state("7000-7300/tcp", "") else {
+            panic!("expected partial");
+        };
+        assert_eq!(blocked, "8009/tcp, 5353/udp, 6000/udp, 6001/udp, 7011/udp");
+        assert_eq!(PortRule::parse("tcp"), None);
+        assert_eq!(PortRule::parse("70000/tcp"), None);
     }
 
     #[test]

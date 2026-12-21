@@ -73,7 +73,8 @@ in
       description = ''
         Open the firewall for what ferricast listens on: the AirPlay
         receiver (TCP 7000 and 7100, UDP 6000, 6001 and 7011), Miracast
-        (TCP 7236 and 7250), mDNS (UDP 5353) and `streamPorts` over TCP
+        (TCP 7236 and 7250), the Chromecast receiver (TCP 8009), mDNS
+        (UDP 5353) and `streamPorts` over TCP
         and UDP.
       '';
     };
