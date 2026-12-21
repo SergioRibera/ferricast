@@ -9,6 +9,43 @@ else a discrete one), `same-as-capture`, `integrated`, `discrete`, a render
 node (`/dev/dri/renderD129`) or a PCI address (`0000:01:00.0`).
 `ferricast-gui --list-gpus` lists the GPUs and the hardware codecs on each.
 
+## Miracast over Wi-Fi Direct on Linux
+
+Phones send Miracast over Wi-Fi Direct only, which ferricast drives
+through `wpa_supplicant` on the system bus. NetworkManager cannot do it
+for us: its Wi-Fi P2P API only starts connections (`StartFind` and a
+`wifi-p2p` connection) and never accepts one. Most distributions let only
+root talk to `wpa_supplicant` (Debian lets the `netdev` group in, NixOS
+the `wpa_supplicant` group), so without access ferricast logs
+`AccessDenied` and Miracast only works with Windows sources on the LAN.
+
+The `.deb` and `.rpm` install a D-Bus policy for an empty `ferricast`
+group. Add your user to it and log in again:
+
+```sh
+sudo usermod -aG ferricast $USER
+```
+
+Members can reconfigure Wi-Fi as far as `wpa_supplicant` allows. With the
+AppImage or the tarball, install the policy by hand (as root):
+
+```sh
+groupadd --system ferricast
+cat > /usr/share/dbus-1/system.d/ferricast-wpa_supplicant.conf <<'XML'
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy group="ferricast">
+    <allow send_destination="fi.w1.wpa_supplicant1"/>
+    <allow receive_sender="fi.w1.wpa_supplicant1" receive_type="signal"/>
+  </policy>
+</busconfig>
+XML
+busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
+```
+
+On NixOS, `programs.ferricast.miracast.wifiDirect = true` does the same.
+
 ## NixOS
 
 The flake carries a module that installs ferricast and opens the firewall

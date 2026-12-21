@@ -13,6 +13,7 @@ let
   ports = import ./ports.nix;
   name = cfg.package.meta.mainProgram;
   caps = cfg.miracast.capabilities;
+  supplicantPolicy = import ./wpa-supplicant-policy.nix { inherit pkgs; };
   wrapperPath = "${config.security.wrapperDir}/${name}";
 
   portVars = lib.optionalAttrs (cfg.streamPorts != null) {
@@ -102,6 +103,21 @@ in
       '';
     };
 
+    miracast.wifiDirect = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Let the members of the `ferricast` group drive wpa_supplicant over
+        D-Bus, which Miracast needs for Wi-Fi Direct, to send and to
+        receive. The group is created empty; add users to it with
+        `users.users.<name>.extraGroups`. Members of the `wpa_supplicant`
+        group already have that access.
+
+        Off by default: members can reconfigure Wi-Fi as far as
+        wpa_supplicant allows.
+      '';
+    };
+
     streamPorts = lib.mkOption {
       type = lib.types.nullOr (
         lib.types.submodule {
@@ -152,6 +168,11 @@ in
           allowedUDPPortRanges = lib.optional (cfg.streamPorts != null) cfg.streamPorts;
         };
       }
+
+      (lib.mkIf cfg.miracast.wifiDirect {
+        services.dbus.packages = [ supplicantPolicy ];
+        users.groups.${supplicantPolicy.group} = { };
+      })
 
       # The wrapper raises the capabilities into the ambient set and runs
       # the binary itself, not a script; it clears LD_LIBRARY_PATH on the

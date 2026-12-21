@@ -10,6 +10,8 @@
 # - point the binary's RPATH at /opt/ferricast/lib: file capabilities run
 #   it in secure mode, where the loader ignores an `$ORIGIN` outside the
 #   system's library directories (and LD_LIBRARY_PATH);
+# - ship the D-Bus policy that lets the `ferricast` group drive
+#   wpa_supplicant (Wi-Fi Direct), and create that group, empty;
 # - ship a firewalld service and a ufw application profile for the ports
 #   in nix/ports.nix, which the administrator enables, and pin the
 #   per-stream servers to the range those name.
@@ -63,8 +65,33 @@ let
     FERRICAST_PORT_MAX=${toString to}
   '';
 
+  supplicantPolicy = import ./wpa-supplicant-policy.nix { inherit pkgs; };
+  supplicantPolicyFile = "share/dbus-1/system.d/${group}-wpa_supplicant.conf";
+  inherit (supplicantPolicy) group;
+
+  # The system bus reads its policies again: dbus-broker (Fedora, Arch)
+  # does not watch the folder.
+  reloadBus = ''
+    busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig \
+      >/dev/null 2>&1 || true
+  '';
+
+  postremove = pkgs.writeText "${name}-postremove.sh" ''
+    #!/bin/sh
+    ${reloadBus}
+    exit 0
+  '';
+
   postinstall = pkgs.writeText "${name}-postinstall.sh" ''
     #!/bin/sh
+    # The D-Bus policy for Wi-Fi Direct lets in this group's members.
+    if ! getent group ${group} >/dev/null 2>&1; then
+      groupadd --system ${group} || echo "${name}: could not create the ${group} group." >&2
+    fi
+    ${reloadBus}
+    echo "${name}: Miracast over Wi-Fi Direct needs your user in the ${group} group:" >&2
+    echo "${name}:   sudo usermod -aG ${group} \$USER   (then log out and back in)" >&2
+
     # Miracast as a receiver builds its own Wi-Fi Direct group: it needs
     # these capabilities on the binary. Everything else works without them.
     caps=${caps}
@@ -196,7 +223,10 @@ let
         group = "Applications/Multimedia";
       };
       inherit (formats.${packager}) depends recommends;
-      scripts.postinstall = "${postinstall}";
+      scripts = {
+        postinstall = "${postinstall}";
+        postremove = "${postremove}";
+      };
       contents = [
         {
           src = "stage/opt";
@@ -211,6 +241,11 @@ let
         {
           src = "${firewalld}";
           dst = "/usr/lib/firewalld/services/${name}.xml";
+          file_info.mode = 420;
+        }
+        {
+          src = "${supplicantPolicy}/${supplicantPolicyFile}";
+          dst = "/usr/${supplicantPolicyFile}";
           file_info.mode = 420;
         }
         {
