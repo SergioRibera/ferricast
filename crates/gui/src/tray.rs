@@ -106,9 +106,8 @@ impl Tray {
         };
         let config = config.with_global_context(self.clone());
         // macOS hands out status items only once the event loop runs, so
-        // the icon is built when Freya asks for it; elsewhere it is built
-        // now, and a failure leaves the app without a tray instead of
-        // aborting it.
+        // the icon is built when Freya asks for it; elsewhere
+        // `with_icon` built it before.
         #[cfg(target_os = "macos")]
         {
             let tray = self.clone();
@@ -124,16 +123,32 @@ impl Tray {
             )
         }
         #[cfg(not(target_os = "macos"))]
-        match builder().build() {
-            Ok(icon) => {
-                self.0.borrow_mut().icon = Some(icon.clone());
-                config.with_tray(move || icon, on_event)
-            }
-            Err(e) => {
-                tracing::warn!(%e, "no tray icon; the main window and shortcuts still work");
-                config
+        {
+            let icon = self.0.borrow().icon.clone();
+            match icon {
+                Some(icon) => config.with_tray(move || icon, on_event),
+                None => config,
             }
         }
+    }
+
+    /// Build the icon now, which [`Tray::install`] then registers. A
+    /// failure leaves the app without a tray instead of aborting it.
+    ///
+    /// Call it outside the tokio runtime's context: on Linux the icon
+    /// opens its D-Bus connection here and serves it from a thread of its
+    /// own, and zbus binds a connection opened inside the context to
+    /// tokio, which panics on that thread.
+    #[cfg(not(target_os = "macos"))]
+    #[must_use]
+    pub fn with_icon(self) -> Self {
+        match builder().build() {
+            Ok(icon) => self.0.borrow_mut().icon = Some(icon),
+            Err(e) => {
+                tracing::warn!(%e, "no tray icon; the main window and shortcuts still work");
+            }
+        }
+        self
     }
 
     /// Whether the app can live without its main window: the tray icon

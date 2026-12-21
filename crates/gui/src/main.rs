@@ -78,6 +78,10 @@ fn main() -> anyhow::Result<()> {
     let Some(mut daemon) = runtime.block_on(start())? else {
         return Ok(());
     };
+    // Built before entering the runtime: see `Tray::with_icon`.
+    let tray = tray::Tray::default();
+    #[cfg(not(target_os = "macos"))]
+    let tray = tray.with_icon();
     {
         // The window's event loop must run outside `block_on`. Inside
         // it, every tokio resource polled on this thread draws from the
@@ -87,7 +91,7 @@ fn main() -> anyhow::Result<()> {
         // floods the loop with wake-ups (exponentially, as `join!`
         // wakes on both branches) until memory runs out.
         let _runtime = runtime.enter();
-        run_window(&mut daemon);
+        run_window(&mut daemon, tray);
     }
     runtime.block_on(shutdown_manager(&daemon.manager));
     Ok(())
@@ -509,7 +513,7 @@ async fn shutdown_manager(manager: &SharedManager) {
     clippy::too_many_lines,
     reason = "window bring-up wires the state, the window config, the event pump and the Ctrl-C handler; split would just move the pieces"
 )]
-fn run_window(daemon: &mut Daemon) {
+fn run_window(daemon: &mut Daemon, tray: tray::Tray) {
     let Some(mut ui_rx) = daemon.ui_rx.take() else {
         return;
     };
@@ -541,7 +545,6 @@ fn run_window(daemon: &mut Daemon) {
     // Pump → window listener: pairing prompts and receiver lifecycle.
     let (ui_cmd_tx, ui_cmd_rx) = mpsc::channel::<UiCommand>(16);
 
-    let tray = tray::Tray::default();
     #[cfg(target_os = "linux")]
     let picker_requests = daemon.picker_rx.take();
     let receiver_windows = daemon.receiver_window_rx.take();
