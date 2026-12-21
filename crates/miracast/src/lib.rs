@@ -40,7 +40,7 @@ pub use receiver::{MiracastReceiver, MiracastReceiverAdvertiser, MiracastReceive
 pub use session::MiracastSession;
 
 #[cfg(target_os = "linux")]
-pub use transport::linux_p2p::StationLink;
+pub use transport::linux_p2p::{SUPPLICANT_GROUP, StationLink, SupplicantAccess};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub use transport::p2p::PairingMode;
 

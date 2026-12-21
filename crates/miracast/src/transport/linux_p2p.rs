@@ -1497,10 +1497,11 @@ async fn resolve_or_create_interface(conn: &Connection) -> Result<OwnedObjectPat
 
     // Prefer an already-existing interface so we coexist with
     // NetworkManager (which keeps the sole wpa_supplicant around).
-    let existing = root
-        .get_property::<Vec<OwnedObjectPath>>("Interfaces")
-        .await
-        .unwrap_or_default();
+    let existing = match supplicant_interfaces(conn).await {
+        Ok(paths) => paths,
+        Err(e) if denied(&e) => return Err(TransportError::SupplicantDenied),
+        Err(_) => Vec::new(),
+    };
     for path in &existing {
         if supports_p2p(conn, path).await {
             return Ok(path.clone());
@@ -1523,6 +1524,93 @@ async fn resolve_or_create_interface(conn: &Connection) -> Result<OwnedObjectPat
         .deserialize()
         .map_err(|e| TransportError::LinuxP2p(format!("CreateInterface reply: {e}")))?;
     Ok(path)
+}
+
+/// The interfaces the supplicant runs. Read with a plain `Get`: a
+/// caching proxy would first try `GetAll` and log its refusal.
+async fn supplicant_interfaces(conn: &Connection) -> zbus::Result<Vec<OwnedObjectPath>> {
+    let reply = conn
+        .call_method(
+            Some(SUPPLICANT_BUS),
+            SUPPLICANT_ROOT_PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(ROOT_IFACE, "Interfaces"),
+        )
+        .await?;
+    let value: OwnedValue = reply.body().deserialize()?;
+    Ok(Vec::<OwnedObjectPath>::try_from(value)?)
+}
+
+/// The bus error name of a refused call, if `error` is one.
+fn error_name(error: &zbus::Error) -> Option<&str> {
+    match error {
+        zbus::Error::MethodError(name, ..) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// Whether the bus policy kept the call from reaching the supplicant.
+fn denied(error: &zbus::Error) -> bool {
+    error_name(error) == Some("org.freedesktop.DBus.Error.AccessDenied")
+}
+
+/// Whether this process may drive Wi-Fi Direct through `wpa_supplicant`.
+///
+/// Its D-Bus policy lets only root in by default; the .deb, .rpm and
+/// the NixOS module install one more that lets in the members of the
+/// [`SUPPLICANT_GROUP`] group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SupplicantAccess {
+    /// The supplicant answers and runs an interface that can do P2P.
+    Ready {
+        /// That interface's name, such as `wlp2s0`.
+        ifname: String,
+    },
+    /// The supplicant answers but none of its interfaces does P2P.
+    NoP2pRadio,
+    /// The bus policy keeps this user away from the supplicant.
+    Denied,
+    /// No supplicant is on the system bus.
+    NotRunning,
+    /// The system bus failed in some other way.
+    Unreachable(String),
+}
+
+/// The group the D-Bus policy shipped with ferricast lets drive the
+/// supplicant.
+pub const SUPPLICANT_GROUP: &str = "ferricast";
+
+impl SupplicantAccess {
+    /// Ask the supplicant, without changing anything.
+    pub async fn probe() -> Self {
+        let conn = match Connection::system().await {
+            Ok(conn) => conn,
+            Err(e) => return Self::Unreachable(e.to_string()),
+        };
+        let paths = match supplicant_interfaces(&conn).await {
+            Ok(paths) => paths,
+            Err(e) if denied(&e) => return Self::Denied,
+            Err(e) if error_name(&e) == Some("org.freedesktop.DBus.Error.ServiceUnknown") => {
+                return Self::NotRunning;
+            }
+            Err(e) => return Self::Unreachable(e.to_string()),
+        };
+        for path in &paths {
+            if !supports_p2p(&conn, path).await {
+                continue;
+            }
+            let ifname =
+                match Proxy::new(&conn, SUPPLICANT_BUS, path.clone(), INTERFACE_IFACE).await {
+                    Ok(iface) => iface.get_property::<String>("Ifname").await.ok(),
+                    Err(_) => None,
+                };
+            return Self::Ready {
+                ifname: ifname.unwrap_or_else(|| path.to_string()),
+            };
+        }
+        Self::NoP2pRadio
+    }
 }
 
 /// Whether the interface lists `p2p` among the modes its driver runs.

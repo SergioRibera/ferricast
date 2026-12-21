@@ -124,9 +124,9 @@ pub mod protocols {
 pub mod miracast {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     pub use ferricast_miracast::PairingMode;
-    #[cfg(target_os = "linux")]
-    pub use ferricast_miracast::StationLink;
     pub use ferricast_miracast::{MiracastReceiver, MiracastReceiverAdvertiser};
+    #[cfg(target_os = "linux")]
+    pub use ferricast_miracast::{SUPPLICANT_GROUP, StationLink, SupplicantAccess};
 }
 
 /// The AirPlay receiver (screen mirroring and audio from Apple devices).

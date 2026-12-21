@@ -39,6 +39,13 @@ pub enum TransportError {
     #[cfg(target_os = "linux")]
     #[error("wpa_supplicant D-Bus: {0}")]
     LinuxP2p(String),
+    #[cfg(target_os = "linux")]
+    #[error(
+        "wpa_supplicant D-Bus: its policy keeps this user out (root only by default); \
+         join the `{}` group the ferricast package lets in",
+        linux_p2p::SUPPLICANT_GROUP
+    )]
+    SupplicantDenied,
     #[cfg(target_os = "windows")]
     #[error("Wi-Fi Direct: {0}")]
     WindowsP2p(#[from] windows_p2p::WindowsP2pError),
