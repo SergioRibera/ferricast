@@ -1068,7 +1068,9 @@ mod tests {
                 policy: true,
                 member: false
             }),
-            Some(Action::Copy(r#"sudo usermod -aG ferricast "$USER""#.to_owned()))
+            Some(Action::Copy(
+                r#"sudo usermod -aG ferricast "$USER""#.to_owned()
+            ))
         );
         assert_eq!(
             cta(&WifiDirect::Denied {
