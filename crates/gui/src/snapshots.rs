@@ -421,6 +421,101 @@ fn main_window_snapshots() {
     }
 }
 
+/// The main window's pages at the narrow widths a tiled or half-screen
+/// window takes, down to the minimum size.
+#[test]
+#[ignore = "writes PNGs for visual review"]
+fn narrow_snapshots() {
+    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let _guard = runtime.enter();
+    runtime.block_on(crate::window::codecs_inventory());
+
+    let pages = || {
+        let fixed = [
+            ("devices-nearby", full_state()),
+            ("devices-nearby-empty", empty_state()),
+            (
+                "devices-manual",
+                with(full_state(), |s| s.devices_tab = DevicesTab::Manual),
+            ),
+            ("activity", with(full_state(), |s| s.page = Page::Activity)),
+            ("protocols", with(full_state(), |s| s.page = Page::Protocols)),
+            (
+                "onboarding",
+                with(empty_state(), |s| s.library.onboarded = false),
+            ),
+        ]
+        .map(|(name, state)| (name.to_owned(), state));
+        let tabs = SettingsTab::ALL.map(|tab| {
+            (
+                format!("settings-{}", tab.label().to_lowercase()),
+                with(full_state(), |s| {
+                    s.page = Page::Settings;
+                    s.settings_tab = tab;
+                }),
+            )
+        });
+        fixed.into_iter().chain(tabs)
+    };
+    for width in [960., 720., 560.] {
+        for (name, state) in pages() {
+            snap_app(
+                &format!("narrow-{width}-{name}"),
+                (width, 600.),
+                state,
+                || crate::window::MainWindow,
+            );
+        }
+    }
+}
+
+/// The tray popup in both chromes: busy, empty and only a paired device.
+#[test]
+#[ignore = "writes PNGs for visual review"]
+fn tray_snapshots() {
+    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let _guard = runtime.enter();
+    for chrome in [
+        crate::tray::popup::Chrome::Window,
+        crate::tray::popup::Chrome::Anchored,
+    ] {
+        let popup = move || crate::tray::popup::Popup {
+            chrome,
+            on_height: None,
+        };
+        let suffix = match chrome {
+            crate::tray::popup::Chrome::Window => "",
+            crate::tray::popup::Chrome::Anchored => "-anchored",
+        };
+        snap_app(
+            &format!("tray-popup{suffix}"),
+            (360., 540.),
+            full_state(),
+            popup,
+        );
+        snap_app(
+            &format!("tray-popup-empty{suffix}"),
+            (360., 540.),
+            empty_state(),
+            popup,
+        );
+        // Nothing around, one device cast to before.
+        let paired = with(empty_state(), |s| {
+            let device = &nearby()[3];
+            let known = s
+                .library
+                .known_mut(&AppState::key_of(device), &device.name, device.protocol);
+            known.paired = true;
+        });
+        snap_app(
+            &format!("tray-popup-paired{suffix}"),
+            (360., 540.),
+            paired,
+            popup,
+        );
+    }
+}
+
 #[test]
 #[ignore = "writes PNGs for visual review"]
 fn window_snapshots() {
@@ -428,12 +523,7 @@ fn window_snapshots() {
     let _guard = runtime.enter();
 
     reception_snapshots();
-
-    let popup = || crate::tray::popup::Popup {
-        chrome: crate::tray::popup::Chrome::Window,
-    };
-    snap_app("tray-popup", (360., 540.), full_state(), popup);
-    snap_app("tray-popup-empty", (360., 540.), empty_state(), popup);
+    tray_snapshots();
 
     let cards = || {
         use crate::window::settings::permissions::matrix::{CardCopy, Grant, MatrixCard, Platform};
