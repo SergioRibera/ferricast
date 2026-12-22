@@ -18,7 +18,7 @@ use crate::config::Waiting;
 use crate::config::layout::Placement;
 use crate::gallery::luma::Bounds;
 use crate::receiver::tv::Tv;
-use crate::ui::{mono, text};
+use crate::ui::{Icon, icon, mono, text};
 
 /// Layers between the editor's parts: more than any part nests.
 const BAND: i16 = 64;
@@ -549,6 +549,7 @@ impl Component for Editor {
 /// A toolbar button: a 32 px pill.
 fn pill(
     label: &'static str,
+    glyph: Option<Icon>,
     fill: Option<crate::theme::Rgb>,
     fg: crate::theme::Rgb,
     s: f32,
@@ -558,12 +559,16 @@ fn pill(
         .padding(Gaps::new(0., 14. * s, 0., 14. * s))
         .corner_radius(16. * s)
         .map(fill, |r, fill| r.background(Color::from(fill)))
+        .horizontal()
         .main_align(Alignment::Center)
+        .cross_align(Alignment::Center)
+        .spacing(6. * s)
         .cursor(CursorIcon::Pointer)
+        .maybe_child(glyph.map(|g| icon(g, 14. * s, fg)))
         .child(text(label, 13. * s, fg))
 }
 
-/// The bar's + Add, Gallery | Clock, Snap, Reset, Cancel and Done: at
+/// The bar's Add, Gallery | Clock, Snap, Reset, Cancel and Done: at
 /// the top of the screen, or at the bottom of a screen `low` pixels high.
 fn toolbar(
     editor: State<Option<EditorState>>,
@@ -585,7 +590,7 @@ fn toolbar(
         .child(
             rect()
                 .child(
-                    pill("+ Add", Some(SURFACE), TEXT, s)
+                    pill("Add", Some(Icon::Plus), Some(SURFACE), TEXT, s)
                         .width(Size::px(76. * s))
                         .center()
                         .on_press(move |_| {
@@ -611,7 +616,8 @@ fn toolbar(
         ))
         .child(
             pill(
-                if snapping { "Snap ✓" } else { "Snap" },
+                "Snap",
+                snapping.then_some(Icon::Check),
                 None,
                 if snapping { TEXT } else { MUTED },
                 s,
@@ -624,13 +630,13 @@ fn toolbar(
                 .height(Size::px(24. * s))
                 .background(Color::from(BORDER)),
         )
-        .child(pill("Reset", None, MUTED, s).on_press(move |_| with(editor, EditorState::reset)))
-        .child(pill("Cancel", None, MUTED, s).on_press(move |_| {
+        .child(pill("Reset", None, None, MUTED, s).on_press(move |_| with(editor, EditorState::reset)))
+        .child(pill("Cancel", None, None, MUTED, s).on_press(move |_| {
             let mut editor = editor;
             editor.set(None);
         }))
         .child(
-            pill("Done", Some(ACCENT), crate::theme::Rgb(0xFF, 0xFF, 0xFF), s).on_press(
+            pill("Done", None, Some(ACCENT), crate::theme::Rgb(0xFF, 0xFF, 0xFF), s).on_press(
                 move |_| {
                     let mut editor = editor;
                     let finished = editor.write().take();

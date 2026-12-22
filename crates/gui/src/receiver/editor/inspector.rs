@@ -17,7 +17,7 @@ use crate::config::{DateFormat, TimeFormat};
 use crate::gallery::luma::Bounds;
 use crate::receiver::tv::Tv;
 use crate::theme::Rgba;
-use crate::ui::{ColorPicker, PickerColors, mono, styled_text, text};
+use crate::ui::{ColorPicker, Icon, PickerColors, icon, mono, styled_text, text};
 
 /// What choosing an option of a dropdown does.
 type Pick = Box<dyn Fn(&mut EditorState)>;
@@ -296,13 +296,13 @@ impl Component for Inspector {
                             rect()
                                 .cursor(CursorIcon::Pointer)
                                 .on_press(step(-1.))
-                                .child(text("–", 12. * s, MUTED)),
+                                .child(icon(Icon::Minus, 12. * s, MUTED)),
                         )
                         .child(
                             rect()
                                 .cursor(CursorIcon::Pointer)
                                 .on_press(step(1.))
-                                .child(text("+", 12. * s, MUTED)),
+                                .child(icon(Icon::Plus, 12. * s, MUTED)),
                         ),
                 ),
         );

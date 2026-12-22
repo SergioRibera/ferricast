@@ -11,7 +11,7 @@ use crate::config::Diagnostics;
 use crate::services::Services;
 use crate::state::{AppChannel, AppState, Release};
 use crate::theme::{Palette, Rgb, radius, size};
-use crate::ui::{Button, ButtonKind, Toggle, mono, stroke, text, use_interaction, use_palette};
+use crate::ui::{Button, ButtonKind, Icon, Toggle, icon, mono, stroke, text, use_interaction, use_palette};
 use crate::updates::{self, UpdateStatus};
 use crate::{log_file, recorder};
 
@@ -476,7 +476,7 @@ impl Component for ActionRow {
                     .child(text(self.title, size::BODY_LG, p.fg_default))
                     .child(text(line, size::CAPTION, color)),
             )
-            .child(text("↗", size::BODY_LG, p.fg_muted));
+            .child(icon(Icon::ExternalLink, 16., p.fg_muted));
         interaction.attach(
             el,
             true,

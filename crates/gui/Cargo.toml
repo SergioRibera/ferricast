@@ -87,7 +87,7 @@ futures-util.workspace = true
 # blocks on D-Bus, which must not happen on a tokio worker.
 futures-executor = "0.3"
 
-freya = { version = "0.6.0-alpha.2", features = ["icons", "router", "radio", "engine", "tray"] }
+freya = { version = "0.6.0-alpha.2", features = ["icons-lucide", "router", "radio", "engine", "tray"] }
 # The storage owner behind a reactive context that lives outside any
 # window (the tray follows the state with the main window closed). Same
 # version Freya resolves.

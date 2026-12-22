@@ -11,7 +11,7 @@ use super::{PAGE_PADDING, page_header};
 use crate::library::now_secs;
 use crate::state::{AppChannel, AppState, DevicesTab};
 use crate::theme::{Palette, radius, size};
-use crate::ui::{Button, ButtonKind, Segmented, TextField, paragraph_text, text, use_palette};
+use crate::ui::{Button, ButtonKind, Icon, Segmented, TextField, paragraph_text, text, use_palette};
 
 mod actions;
 mod dialogs;
@@ -211,7 +211,8 @@ impl Component for DevicesPage {
                     )
                     .child(rect().width(Size::flex(1.)))
                     .maybe_child((tab == DevicesTab::Manual).then(|| {
-                        Button::new("+ Add device")
+                        Button::new("Add device")
+                            .icon(Icon::Plus)
                             .primary()
                             .on_press(move |()| adding.set(true))
                     })),
@@ -233,7 +234,7 @@ fn empty_state(p: &Palette, tab: DevicesTab, mut adding: State<bool>) -> Rect {
         DevicesTab::Nearby => (
             "Searching your network…",
             "mDNS, Bonjour and SSDP are active. Some devices take 5–30 s.",
-            Some("Enter one by IP"),
+            Some(("Enter one by IP", None)),
         ),
         DevicesTab::Paired => (
             "Nothing paired yet.",
@@ -243,7 +244,7 @@ fn empty_state(p: &Palette, tab: DevicesTab, mut adding: State<bool>) -> Rect {
         DevicesTab::Manual => (
             "No manual entries.",
             "Add a device by hostname or IP if mDNS can't reach across your VLANs.",
-            Some("+ Add device"),
+            Some(("Add device", Some(Icon::Plus))),
         ),
     };
     rect()
@@ -260,11 +261,15 @@ fn empty_state(p: &Palette, tab: DevicesTab, mut adding: State<bool>) -> Rect {
                 .margin(Gaps::new(6., 0., 0., 0.))
                 .child(paragraph_text(body, size::BODY, p.fg_muted)),
         )
-        .maybe_child(cta.map(|label| {
+        .maybe_child(cta.map(|(label, glyph)| {
+            let button = match glyph {
+                Some(glyph) => Button::new(label).icon(glyph),
+                None => Button::new(label),
+            };
             rect()
                 .position(Position::new_absolute().top(100.).left(24.))
                 .child(
-                    Button::new(label)
+                    button
                         .kind(ButtonKind::Plain)
                         .size(Size::px(200.), 40.)
                         .on_press(move |()| adding.set(true)),

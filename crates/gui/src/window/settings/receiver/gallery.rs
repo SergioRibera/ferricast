@@ -11,7 +11,7 @@ use super::source_dialog::Editing;
 use crate::gallery::{GalleryState, MediaKind, Provider, Source, SourceKind, Status, picture};
 use crate::state::{AppChannel, AppState};
 use crate::theme::{Palette, radius, size};
-use crate::ui::{Button, Menu, MenuEntry, Toggle, card, text, use_palette};
+use crate::ui::{Button, Icon, Menu, MenuEntry, Toggle, card, text, use_palette};
 
 /// Thumbnail box of a source row.
 const THUMB: (f32, f32) = (64., 44.);
@@ -132,7 +132,8 @@ impl Component for Sources {
             .child(
                 rect()
                     .child(
-                        Button::new("+ Add source")
+                        Button::new("Add source")
+                            .icon(Icon::Plus)
                             .size(Size::px(140.), 32.)
                             .on_press(move |()| menu.toggle()),
                     )

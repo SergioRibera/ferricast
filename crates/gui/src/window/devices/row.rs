@@ -13,7 +13,7 @@ use crate::library::clock;
 use crate::state::{AppChannel, AppState};
 use crate::theme::{Palette, Rgb, radius, size};
 use crate::ui::{
-    Avatar, Button, ButtonKind, Menu, MenuEntry, mono, paragraph_text, progress_bar, stroke, text,
+    Avatar, Button, ButtonKind, Icon, Menu, MenuEntry, icon, mono, paragraph_text, progress_bar, stroke, text,
     use_interaction, use_palette,
 };
 
@@ -299,7 +299,7 @@ impl MarginTop for Button {
     }
 }
 
-/// The `⋯` glyph over the button's right edge. Focusable so the menu
+/// The ellipsis glyph over the button's right edge. Focusable so the menu
 /// opens from the keyboard too.
 #[derive(Clone, PartialEq)]
 struct MoreGlyph {
@@ -318,7 +318,7 @@ impl Component for MoreGlyph {
                 el.border(stroke(p.focus_ring, 2.))
             })
             .center()
-            .child(text("⋯", size::BODY_LG, p.fg_muted));
+            .child(icon(Icon::More, 16., p.fg_muted));
         interaction
             .attach(
                 el,

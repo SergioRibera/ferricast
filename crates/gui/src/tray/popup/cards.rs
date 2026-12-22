@@ -153,7 +153,7 @@ impl Component for Offline {
             .padding(Gaps::new(10., 12., 0., 12.))
             .horizontal()
             .spacing(8.)
-            .child(text("●", size::BODY, p.signal_warn).margin(Gaps::new(2., 0., 0., 0.)))
+            .child(crate::ui::dot(p.signal_warn, 8.).margin(Gaps::new(6., 0., 0., 0.)))
             .child(
                 rect()
                     .width(Size::flex(1.))
@@ -392,7 +392,7 @@ impl Component for MoreLink {
                 .maybe(interaction.keyboard_focused(), |el| {
                     el.border(stroke(p.focus_ring, 2.))
                 })
-                .child(text(format!("+ {} more…", self.hidden), size::LABEL, color)),
+                .child(text(format!("{} more…", self.hidden), size::LABEL, color)),
             true,
             AccessibilityRole::Link,
             Some(self.on_press.clone()),

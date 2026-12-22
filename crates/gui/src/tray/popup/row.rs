@@ -167,7 +167,7 @@ impl Component for DeviceRow {
             .on_secondary_down(move |_| open_menu())
             .child(Avatar::compact(&p, entry.code(), live))
             .child(rect().width(Size::flex(1.)).child(name_slot))
-            .maybe_child(live.then(|| text("●", size::BODY, p.accent)))
+            .maybe_child(live.then(|| crate::ui::dot(p.accent, 8.)))
             .maybe_child((!live).then(|| more.into_element()));
         let row = interaction.attach(
             row,
@@ -277,7 +277,9 @@ impl Component for MoreButton {
             .height(Size::px(24.))
             .corner_radius(radius::XS)
             .center()
-            .maybe(self.visible, |el| el.child(text("⋯", size::BODY, color)));
+            .maybe(self.visible, |el| {
+                el.child(crate::ui::icon(crate::ui::Icon::More, 16., color))
+            });
         interaction.attach(
             el,
             self.visible,

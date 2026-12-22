@@ -152,7 +152,11 @@ impl Component for MenuRow {
             .child(
                 rect()
                     .width(Size::px(30.))
-                    .maybe_child(self.entry.checked.then(|| text("✓", size::BODY, p.accent))),
+                    .maybe_child(
+                        self.entry
+                            .checked
+                            .then(|| super::icon(super::Icon::Check, 14., p.accent)),
+                    ),
             )
             .child(
                 rect().width(Size::px(self.shortcut_width)).maybe_child(

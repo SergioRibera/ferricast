@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use freya::prelude::*;
 
-use super::{stroke, text, use_interaction, use_palette};
+use super::{Icon, icon, stroke, text, use_interaction, use_palette};
 use crate::theme::{Palette, Rgb, radius, size};
 
 /// Button looks from the components page plus the two flat variants the
@@ -86,6 +86,7 @@ impl ButtonKind {
 #[derive(Clone, PartialEq)]
 pub struct Button {
     label: Cow<'static, str>,
+    icon: Option<Icon>,
     kind: ButtonKind,
     width: Size,
     height: f32,
@@ -100,6 +101,7 @@ impl Button {
     pub fn new(label: impl Into<Cow<'static, str>>) -> Self {
         Self {
             label: label.into(),
+            icon: None,
             kind: ButtonKind::default(),
             width: Size::px(160.),
             height: 40.,
@@ -114,6 +116,13 @@ impl Button {
     #[must_use]
     pub fn kind(mut self, kind: ButtonKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    /// A glyph before the label.
+    #[must_use]
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -180,6 +189,7 @@ impl Component for Button {
         } else {
             look.border.map(|c| stroke(c, 1.))
         };
+        let fg = self.fg.unwrap_or(look.fg);
         let el = rect()
             .width(self.width.clone())
             .height(Size::px(self.height))
@@ -194,11 +204,9 @@ impl Component for Button {
             })
             .cross_align(Alignment::Center)
             .padding(Gaps::new(0., 12., 0., 12.))
-            .child(text(
-                self.label.clone(),
-                self.font_size,
-                self.fg.unwrap_or(look.fg),
-            ));
+            .spacing(6.)
+            .maybe_child(self.icon.map(|i| icon(i, self.font_size + 2., fg)))
+            .child(text(self.label.clone(), self.font_size, fg));
         interaction.attach(
             el,
             enabled,
