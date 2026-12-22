@@ -19,7 +19,7 @@ use crate::library::{DeviceKey, now_secs};
 use crate::services::app_window;
 use crate::state::{AppChannel, AppState, Page};
 use crate::theme::{Palette, radius, size};
-use crate::ui::{Icon, divider, icon, text, use_interaction, use_palette};
+use crate::ui::{Icon, IconButton, divider, text, use_palette};
 
 mod cards;
 mod model;
@@ -27,6 +27,12 @@ mod row;
 
 use model::{EntryKind, PopupModel};
 
+/// Opens Settings from the popup, as in the main window.
+const SETTINGS_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "⌘,"
+} else {
+    "Ctrl+,"
+};
 /// Device rows shown before the `+ N more…` line (Hick's law).
 const MAX_ROWS: usize = 7;
 /// Where the anchor sits along the card's width: the arrow of the
@@ -231,6 +237,9 @@ impl Component for Popup {
         let menu_open = menu_owner.read().is_some();
         let on_key = move |e: Event<KeyboardEventData>| match &e.key {
             Key::Named(NamedKey::Escape) if !menu_open => Tray::get().close_popup(),
+            Key::Character(c) if c == "," && (e.modifiers.ctrl() || e.modifiers.meta()) => {
+                Tray::get().open_page(Page::Settings);
+            }
             Key::Named(NamedKey::ArrowDown) => move_focus(true),
             Key::Named(NamedKey::ArrowUp) => move_focus(false),
             _ => {}
@@ -320,25 +329,44 @@ fn move_focus(forward: bool) {
         }));
 }
 
-/// Windows and macOS: brand, state line, body, footer links.
+/// Windows and macOS: brand and state line beside the actions, then the
+/// list.
 fn anchored(p: &Palette, subtitle: String, body: ScrollView) -> Rect {
     rect()
         .width(Size::fill())
-        .padding(Gaps::new(14., 16., 14., 16.))
-        .child(text("ferricast", size::BODY_LG, p.fg_default))
-        .child(text(subtitle, size::CAPTION, p.fg_muted).margin(Gaps::new(2., 0., 0., 0.)))
-        .child(divider(p).margin(Gaps::new(13., 0., 0., 0.)))
+        .padding(Gaps::new(14., 12., 14., 16.))
         .child(
             rect()
                 .width(Size::fill())
-                .margin(Gaps::new(11., 0., 0., 0.))
-                .child(body),
+                .horizontal()
+                .content(Content::Flex)
+                .cross_align(Alignment::Center)
+                .child(
+                    rect()
+                        .width(Size::flex(1.))
+                        .child(text("ferricast", size::BODY_LG, p.fg_default))
+                        .child(
+                            text(subtitle, size::CAPTION, p.fg_muted)
+                                .margin(Gaps::new(2., 0., 0., 0.)),
+                        ),
+                )
+                .child(actions(false)),
         )
-        .child(divider(p).margin(Gaps::new(12., 0., 0., 0.)))
-        .child(footer("Open window").margin(Gaps::new(11., 0., 0., 0.)))
+        .child(
+            rect()
+                .width(Size::fill())
+                .padding(Gaps::new(0., 4., 0., 0.))
+                .child(divider(p).margin(Gaps::new(13., 0., 0., 0.)))
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .margin(Gaps::new(11., 0., 0., 0.))
+                        .child(body),
+                ),
+        )
 }
 
-/// Linux: title bar with ×, device count, body, footer under the list.
+/// Linux: title bar with the actions and ×, device count, the list.
 fn windowed(p: &Palette, header: String, body: ScrollView) -> Rect {
     rect().width(Size::fill()).child(TitleBar).child(
         rect()
@@ -351,50 +379,22 @@ fn windowed(p: &Palette, header: String, body: ScrollView) -> Rect {
                     .width(Size::fill())
                     .margin(Gaps::new(15., 0., 0., 0.))
                     .child(body),
-            )
-            .child(divider(p).margin(Gaps::new(16., 0., 0., 0.)))
-            .child(footer("Open main window").margin(Gaps::new(11., 0., 0., 0.))),
+            ),
     )
 }
 
-/// The 36 px bar of the Linux window: name, drag area, close button.
+/// The 40 px bar of the Linux window: name, drag area, the actions.
 #[derive(Clone, Copy, PartialEq)]
 struct TitleBar;
 
 impl Component for TitleBar {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
-        let interaction = use_interaction();
-        let close = interaction.attach(
-            rect()
-                .width(Size::px(24.))
-                .height(Size::px(24.))
-                .corner_radius(radius::XS)
-                .maybe(interaction.hovered(), |el| {
-                    el.background(Color::from(p.bg_surface_alt))
-                })
-                .center()
-                .maybe(interaction.keyboard_focused(), |el| {
-                    el.border(crate::ui::stroke(p.focus_ring, 2.))
-                })
-                .child(icon(
-                    Icon::Close,
-                    14.,
-                    if interaction.hovered() {
-                        p.fg_default
-                    } else {
-                        p.fg_muted
-                    },
-                )),
-            true,
-            AccessibilityRole::Button,
-            Some(EventHandler::new(|()| Tray::get().close_popup())),
-        );
         rect()
             .width(Size::fill())
-            .height(Size::px(36.))
+            .height(Size::px(40.))
             .background(Color::from(p.bg_canvas))
-            .padding(Gaps::new(0., 8., 0., 16.))
+            .padding(Gaps::new(0., 6., 0., 16.))
             .horizontal()
             .content(Content::Flex)
             .cross_align(Alignment::Center)
@@ -404,66 +404,27 @@ impl Component for TitleBar {
                     .width(Size::flex(1.))
                     .child(text("ferricast", size::LABEL, p.fg_default)),
             )
-            .child(close)
+            .child(actions(true))
     }
 }
 
-/// Settings on the left, the window link on the right.
-fn footer(open: &'static str) -> Rect {
+/// Settings, the main window and, on the Linux window, close: always in
+/// reach above the list, however long it gets.
+fn actions(close: bool) -> Rect {
     rect()
-        .width(Size::fill())
         .horizontal()
-        .content(Content::Flex)
-        .child(FooterLink {
-            label: "Settings",
-            icon: Icon::Settings,
-            target: Some(Page::Settings),
-        })
-        .child(rect().width(Size::flex(1.)))
-        .child(FooterLink {
-            label: open,
-            icon: Icon::ExternalLink,
-            target: None,
-        })
-}
-
-/// A footer text link: Settings opens the window on Settings, the other
-/// one just brings the window up.
-#[derive(Clone, Copy, PartialEq)]
-struct FooterLink {
-    label: &'static str,
-    icon: Icon,
-    target: Option<Page>,
-}
-
-impl Component for FooterLink {
-    fn render(&self) -> impl IntoElement {
-        let p = use_palette();
-        let interaction = use_interaction();
-        let target = self.target;
-        let color = if interaction.hovered() || interaction.keyboard_focused() {
-            p.fg_default
-        } else {
-            p.fg_muted
-        };
-        interaction.attach(
-            rect()
-                .horizontal()
-                .cross_align(Alignment::Center)
-                .spacing(6.)
-                .maybe(interaction.keyboard_focused(), |el| {
-                    el.border(crate::ui::stroke(p.focus_ring, 2.))
-                })
-                .child(icon(self.icon, 14., color))
-                .child(text(self.label, size::CAPTION, color)),
-            true,
-            AccessibilityRole::Link,
-            Some(EventHandler::new(move |()| match target {
-                Some(page) => Tray::get().open_page(page),
-                None => Tray::get().show_main_window(),
-            })),
+        .spacing(2.)
+        .child(
+            IconButton::new(Icon::Settings, format!("Settings  {SETTINGS_SHORTCUT}"))
+                .on_press(|()| Tray::get().open_page(Page::Settings)),
         )
-    }
+        .child(
+            IconButton::new(Icon::ExternalLink, "Open main window")
+                .on_press(|()| Tray::get().show_main_window()),
+        )
+        .maybe_child(close.then(|| {
+            IconButton::new(Icon::Close, "Close").on_press(|()| Tray::get().close_popup())
+        }))
 }
 
 /// Popup state the body needs.

@@ -478,6 +478,15 @@ fn narrow_snapshots() {
 fn tray_snapshots() {
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     let _guard = runtime.enter();
+
+    // The settings button's label after the pointer rests on it.
+    let (mut hovered, _) = runner((360., 540.), full_state(), || crate::tray::popup::Popup {
+        chrome: crate::tray::popup::Chrome::Window,
+        on_height: None,
+    });
+    hovered.move_cursor((280., 20.));
+    hovered.poll(Duration::from_millis(50), Duration::from_millis(600));
+    hovered.render_to_file(out_dir().join("tray-popup-tooltip.png"));
     for chrome in [
         crate::tray::popup::Chrome::Window,
         crate::tray::popup::Chrome::Anchored,
