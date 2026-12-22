@@ -13,8 +13,8 @@ use crate::library::clock;
 use crate::state::{AppChannel, AppState};
 use crate::theme::{Palette, Rgb, radius, size};
 use crate::ui::{
-    Avatar, Button, ButtonKind, Icon, Menu, MenuEntry, icon, mono, paragraph_text, progress_bar, stroke, text,
-    use_interaction, use_palette,
+    Avatar, Button, ButtonKind, Icon, Menu, MenuEntry, icon, mono, paragraph_text, progress_bar,
+    stroke, text, use_interaction, use_palette,
 };
 
 /// Height of a row; rows sit 8 px apart.

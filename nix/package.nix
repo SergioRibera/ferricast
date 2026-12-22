@@ -27,6 +27,8 @@ let
       # Discovery icons embedded by the AirPlay and Chromecast crates.
       ../assets/airplay.svg
       ../assets/chromecast.svg
+      # The mark on the main window's folded sidebar.
+      ../assets/brand/symbol/ferricast-symbol.svg
       # The launcher icon istmo-build reads (crates/gui/istmo.toml); on
       # Windows it becomes the executable's icon.
       ../assets/brand/png/ferricast-symbol-1024.png

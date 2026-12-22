@@ -55,7 +55,7 @@ pub fn main_window() -> WindowConfig {
         .with_title("ferricast")
         .with_app_id("rs.sergioribera.ferricast")
         .with_size(1280., 800.)
-        .with_min_size(960., 600.)
+        .with_min_size(600., 480.)
         .with_background(Color::from(canvas))
         .with_root_context(station)
         .with_root_context(services)

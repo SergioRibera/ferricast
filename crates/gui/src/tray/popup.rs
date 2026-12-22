@@ -186,10 +186,8 @@ fn fit_window(height: f32, grows_up: bool) {
             return;
         }
         let width = f64::from(current.width) / scale;
-        let _ = window.request_surface_size(Size::Logical(LogicalSize::new(
-            width,
-            f64::from(height),
-        )));
+        let _ =
+            window.request_surface_size(Size::Logical(LogicalSize::new(width, f64::from(height))));
         if grows_up && let Ok(at) = window.outer_position() {
             #[expect(
                 clippy::cast_possible_truncation,
@@ -342,24 +340,21 @@ fn anchored(p: &Palette, subtitle: String, body: ScrollView) -> Rect {
 
 /// Linux: title bar with ×, device count, body, footer under the list.
 fn windowed(p: &Palette, header: String, body: ScrollView) -> Rect {
-    rect()
-        .width(Size::fill())
-        .child(TitleBar)
-        .child(
-            rect()
-                .width(Size::fill())
-                .padding(Gaps::new(16., 16., 14., 16.))
-                .child(text(header, size::LABEL, p.fg_muted))
-                .child(divider(p).margin(Gaps::new(9., 0., 0., 0.)))
-                .child(
-                    rect()
-                        .width(Size::fill())
-                        .margin(Gaps::new(15., 0., 0., 0.))
-                        .child(body),
-                )
-                .child(divider(p).margin(Gaps::new(16., 0., 0., 0.)))
-                .child(footer("Open main window").margin(Gaps::new(11., 0., 0., 0.))),
-        )
+    rect().width(Size::fill()).child(TitleBar).child(
+        rect()
+            .width(Size::fill())
+            .padding(Gaps::new(16., 16., 14., 16.))
+            .child(text(header, size::LABEL, p.fg_muted))
+            .child(divider(p).margin(Gaps::new(9., 0., 0., 0.)))
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .margin(Gaps::new(15., 0., 0., 0.))
+                    .child(body),
+            )
+            .child(divider(p).margin(Gaps::new(16., 0., 0., 0.)))
+            .child(footer("Open main window").margin(Gaps::new(11., 0., 0., 0.))),
+    )
 }
 
 /// The 36 px bar of the Linux window: name, drag area, close button.

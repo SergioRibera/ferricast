@@ -13,7 +13,8 @@ use crate::state::{AppChannel, AppState, StreamStatus};
 use crate::system_sources;
 use crate::theme::{Palette, size};
 use crate::ui::{
-    Button, ButtonKind, Chip, ChipTone, Select, Toggle, card, divider, text, use_palette,
+    Button, ButtonKind, Chip, ChipTone, Select, Toggle, card, divider, paragraph_text, text,
+    use_palette,
 };
 
 const AIRPLAY: bool = cfg!(feature = "airplay");
@@ -227,11 +228,12 @@ impl Component for ProtocolCard {
         card(&p)
             .padding(Gaps::new(16., 24., 16., 24.))
             .child(header)
-            .child(rect().margin(Gaps::new(4., 0., 0., 0.)).child(text(
-                description,
-                size::BODY,
-                p.fg_muted,
-            )))
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .margin(Gaps::new(4., 0., 0., 0.))
+                    .child(paragraph_text(description, size::BODY, p.fg_muted)),
+            )
             .maybe_child(choices)
     }
 }
@@ -249,7 +251,7 @@ fn choice_row(p: &Palette, choice: &Choice) -> Rect {
                 .width(Size::flex(1.))
                 .spacing(4.)
                 .child(text(choice.label, size::BODY, p.fg_default))
-                .child(text(choice.hint, size::CAPTION, p.fg_muted))
+                .child(paragraph_text(choice.hint, size::CAPTION, p.fg_muted))
                 .maybe_child(
                     choice
                         .status

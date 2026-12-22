@@ -8,7 +8,7 @@ use crate::config::Settings;
 use crate::services::Services;
 use crate::state::{AppChannel, AppState, SettingsTab};
 use crate::theme::{Palette, radius, size};
-use crate::ui::{stroke, text, use_interaction, use_palette};
+use crate::ui::{paragraph_text, stroke, text, use_interaction, use_palette};
 
 mod about;
 mod capture;
@@ -19,8 +19,6 @@ pub(crate) mod permissions;
 pub mod protocols;
 pub(crate) mod receiver;
 
-/// Side inset of the title, the tabs and the tab content.
-const SIDE: f32 = 32.;
 /// Gap between the separator under the tabs and the tab content.
 const CONTENT_TOP: f32 = 39.;
 
@@ -34,13 +32,14 @@ impl Component for SettingsPage {
         let tab = nav.read().settings_tab;
         let subtitles = use_future(|| async { Subtitles::load().await });
         let subtitle = subtitles.read().ok().and_then(|s| s.of(tab));
+        let side = super::Room::current().side();
 
         rect()
             .expanded()
             .child(
                 rect()
                     .width(Size::fill())
-                    .padding(Gaps::new(24., SIDE, 0., SIDE))
+                    .padding(Gaps::new(24., side, 0., side))
                     .child(text("Settings", size::H1, p.fg_default))
                     .child(
                         rect()
@@ -64,7 +63,7 @@ impl Component for SettingsPage {
                     .child(
                         rect()
                             .width(Size::fill())
-                            .padding(Gaps::new(CONTENT_TOP, SIDE, 24., SIDE))
+                            .padding(Gaps::new(CONTENT_TOP, side, 24., side))
                             .child(match tab {
                                 SettingsTab::General => general::GeneralTab.into_element(),
                                 SettingsTab::Protocols => protocols::ProtocolsTab.into_element(),
@@ -159,10 +158,16 @@ impl Component for TabBar {
             }
         };
 
+        // Tabs that do not fit on one line wrap to the next.
         rect()
+            .width(Size::fill())
             .horizontal()
+            .content(Content::wrap_spacing(6.))
             .margin(Gaps::new(0., 0., 0., -10.))
-            .spacing(16.)
+            .spacing(match super::Room::current() {
+                super::Room::Regular => 16.,
+                super::Room::Compact => 4.,
+            })
             .a11y_id(interaction.a11y)
             .a11y_role(AccessibilityRole::TabList)
             .a11y_focusable(true)
@@ -260,8 +265,8 @@ pub(crate) enum Control {
     Select,
 }
 
-/// A label + hint row with its control on the right, `height` tall
-/// (the row pitch of the column).
+/// A label + hint row with its control on the right, at least `height`
+/// tall (the row pitch of the column); a hint that does not fit wraps.
 pub(crate) fn setting_row(
     p: &Palette,
     label: impl Into<std::borrow::Cow<'static, str>>,
@@ -276,18 +281,17 @@ pub(crate) fn setting_row(
     };
     rect()
         .width(Size::fill())
-        .height(Size::px(height))
+        .min_height(Size::px(height))
+        .padding(Gaps::new(0., right, 12., 0.))
+        .horizontal()
+        .content(Content::Flex)
+        .spacing(24.)
         .child(
             rect()
-                .width(Size::fill())
-                .padding(Gaps::new(0., 260., 0., 0.))
+                .width(Size::flex(1.))
                 .spacing(4.)
                 .child(text(label, size::BODY, p.fg_default))
-                .child(text(hint, size::CAPTION, p.fg_muted)),
+                .child(paragraph_text(hint, size::CAPTION, p.fg_muted)),
         )
-        .child(
-            rect()
-                .position(Position::new_absolute().right(right).top(top))
-                .child(control),
-        )
+        .child(rect().margin(Gaps::new(top, 0., 0., 0.)).child(control))
 }

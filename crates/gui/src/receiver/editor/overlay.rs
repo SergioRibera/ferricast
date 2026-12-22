@@ -630,21 +630,28 @@ fn toolbar(
                 .height(Size::px(24. * s))
                 .background(Color::from(BORDER)),
         )
-        .child(pill("Reset", None, None, MUTED, s).on_press(move |_| with(editor, EditorState::reset)))
+        .child(
+            pill("Reset", None, None, MUTED, s).on_press(move |_| with(editor, EditorState::reset)),
+        )
         .child(pill("Cancel", None, None, MUTED, s).on_press(move |_| {
             let mut editor = editor;
             editor.set(None);
         }))
         .child(
-            pill("Done", None, Some(ACCENT), crate::theme::Rgb(0xFF, 0xFF, 0xFF), s).on_press(
-                move |_| {
-                    let mut editor = editor;
-                    let finished = editor.write().take();
-                    if let Some(state) = finished {
-                        save(state.finish());
-                    }
-                },
-            ),
+            pill(
+                "Done",
+                None,
+                Some(ACCENT),
+                crate::theme::Rgb(0xFF, 0xFF, 0xFF),
+                s,
+            )
+            .on_press(move |_| {
+                let mut editor = editor;
+                let finished = editor.write().take();
+                if let Some(state) = finished {
+                    save(state.finish());
+                }
+            }),
         );
     let top = low.map_or(20. * s, |high| high - (20. + 48.) * s);
     rect()

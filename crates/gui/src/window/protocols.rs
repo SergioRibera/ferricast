@@ -4,7 +4,7 @@
 use freya::prelude::*;
 
 use super::settings::protocols::{ProtocolsTab, subtitle};
-use super::{PAGE_PADDING, page_header};
+use super::{Room, page_header};
 use crate::ui::use_palette;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -16,7 +16,7 @@ impl Component for ProtocolsPage {
         ScrollView::new().expanded().child(
             rect()
                 .width(Size::fill())
-                .padding(PAGE_PADDING)
+                .padding(Room::current().page_padding())
                 .spacing(24.)
                 .child(page_header(&p, "Protocols", Some(subtitle())))
                 .child(ProtocolsTab),

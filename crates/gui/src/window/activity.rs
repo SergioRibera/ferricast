@@ -6,19 +6,17 @@ use std::time::Duration;
 use freya::prelude::*;
 use freya::radio::use_radio;
 
-use super::{PAGE_PADDING, page_header};
+use super::{Room, page_header};
 use crate::library::{self, Quality, SessionRecord, now_secs};
 use crate::picker::start_cast;
 use crate::services::Services;
 use crate::state::{AppChannel, AppState, DevicesTab, NoticeLevel, Page};
 use crate::theme::{Palette, Rgb, radius, size};
 use crate::ui::{
-    Button, ButtonKind, Menu, MenuEntry, mono, paragraph_text, text, use_interaction, use_palette,
+    Button, ButtonKind, Menu, MenuEntry, fitting_columns, mono, paragraph_text, text,
+    use_interaction, use_palette,
 };
 
-/// Column pitch of the table.
-const COLUMN: f32 = 170.;
-const COLUMNS: [&str; 6] = ["WHEN", "DEVICE", "PROTOCOL", "CODEC", "DURATION", "QUALITY"];
 const ROW_HEIGHT: f32 = 36.;
 const ROW_GAP: f32 = 8.;
 const MENU_WIDTH: f32 = 200.;
@@ -28,6 +26,91 @@ const MENU_HEIGHT: f32 = 56.;
 const CONFIRM_WINDOW: Duration = Duration::from_secs(4);
 /// Relative times (`2 min ago`) refresh this often.
 const TICK: Duration = Duration::from_secs(30);
+
+/// The table's columns, left to right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Column {
+    When,
+    Device,
+    Protocol,
+    Codec,
+    Duration,
+    Quality,
+}
+
+impl Column {
+    const ALL: [Self; 6] = [
+        Self::When,
+        Self::Device,
+        Self::Protocol,
+        Self::Codec,
+        Self::Duration,
+        Self::Quality,
+    ];
+    /// Which columns stay first when the table narrows, by index in
+    /// [`Self::ALL`].
+    const BY_PRIORITY: [usize; 6] = [1, 0, 5, 4, 2, 3];
+
+    const fn heading(self) -> &'static str {
+        match self {
+            Self::When => "WHEN",
+            Self::Device => "DEVICE",
+            Self::Protocol => "PROTOCOL",
+            Self::Codec => "CODEC",
+            Self::Duration => "DURATION",
+            Self::Quality => "QUALITY",
+        }
+    }
+
+    /// Narrowest the column reads at.
+    const fn min_width(self) -> f32 {
+        match self {
+            Self::When => 96.,
+            Self::Device => 150.,
+            Self::Protocol => 100.,
+            Self::Codec => 130.,
+            Self::Duration => 84.,
+            Self::Quality => 76.,
+        }
+    }
+
+    /// The column's share of the spare width.
+    const fn weight(self) -> f32 {
+        match self {
+            Self::Device => 1.6,
+            Self::Codec => 1.2,
+            Self::When | Self::Protocol => 1.,
+            Self::Duration => 0.8,
+            Self::Quality => 0.7,
+        }
+    }
+}
+
+/// The columns a table `width` px wide has room for, by priority, in
+/// their left-to-right order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Columns([bool; 6]);
+
+impl Columns {
+    fn fitting(width: f32) -> Self {
+        let mut shown = [false; 6];
+        for i in fitting_columns(
+            &Column::ALL.map(Column::min_width),
+            &Column::BY_PRIORITY,
+            width,
+        ) {
+            shown[i] = true;
+        }
+        Self(shown)
+    }
+
+    fn iter(self) -> impl Iterator<Item = Column> {
+        Column::ALL
+            .into_iter()
+            .zip(self.0)
+            .filter_map(|(column, shown)| shown.then_some(column))
+    }
+}
 
 /// A row's context menu, at window coordinates.
 #[derive(Clone, PartialEq)]
@@ -78,7 +161,7 @@ impl Component for ActivityPage {
 
         rect()
             .expanded()
-            .padding(PAGE_PADDING)
+            .padding(Room::current().page_padding())
             .content(Content::Flex)
             .on_sized(move |e: Event<SizedEventData>| page_area.set_if_modified(e.area))
             .child(if sessions.is_empty() {
@@ -104,7 +187,15 @@ impl Component for ActivityPage {
                                 sessions: sessions.len(),
                             }),
                     )
-                    .child(table(&p, sessions, now, &open_menu))
+                    .child(table(
+                        &p,
+                        sessions,
+                        now,
+                        &open_menu,
+                        Columns::fitting(
+                            area.width() - Room::current().page_padding().horizontal(),
+                        ),
+                    ))
             })
             .maybe_child(menu_el)
     }
@@ -126,6 +217,7 @@ fn table(
     sessions: Vec<SessionRecord>,
     now: u64,
     open_menu: &EventHandler<RowMenu>,
+    columns: Columns,
 ) -> Rect {
     rect()
         .width(Size::fill())
@@ -136,11 +228,9 @@ fn table(
             rect()
                 .width(Size::fill())
                 .horizontal()
-                .children(COLUMNS.into_iter().map(|heading| {
-                    rect()
-                        .width(Size::px(COLUMN))
-                        .child(text(heading, size::CAPTION, p.fg_muted))
-                        .into_element()
+                .content(Content::Flex)
+                .children(columns.iter().map(|column| {
+                    cell(column, text(column.heading(), size::CAPTION, p.fg_muted)).into_element()
                 })),
         )
         .child(
@@ -164,6 +254,7 @@ fn table(
                             when: library::when(record.started, now),
                             record,
                             odd: index % 2 == 1,
+                            columns,
                             on_menu: open_menu.clone(),
                         })
                         .into_element()
@@ -176,6 +267,7 @@ struct SessionRow {
     record: SessionRecord,
     when: String,
     odd: bool,
+    columns: Columns,
     on_menu: EventHandler<RowMenu>,
 }
 
@@ -239,29 +331,33 @@ impl Component for SessionRow {
             .background(Color::from(bg))
             .padding(Gaps::new(8., 0., 0., 0.))
             .horizontal()
+            .content(Content::Flex)
             .maybe(interaction.keyboard_focused(), |el| {
                 el.border(crate::ui::stroke(p.focus_ring, 2.))
             })
             .on_sized(move |e: Event<SizedEventData>| area.set_if_modified(e.area))
             .on_secondary_down(on_secondary)
             .on_key_down(on_key)
-            .child(cell(text(self.when.clone(), size::LABEL, p.fg_muted)))
-            .child(cell(text(r.device.clone(), size::LABEL, p.fg_default)))
-            .child(cell(text(r.protocol.clone(), size::LABEL, p.fg_muted)))
-            .child(cell(mono(r.codec.clone(), size::LABEL, p.fg_muted)))
-            .child(cell(mono(
-                library::clock(r.duration_secs),
-                size::LABEL,
-                p.fg_muted,
-            )))
-            .child(cell(text(quality, size::LABEL, quality_color)));
+            .children(self.columns.iter().map(|column| {
+                let content = match column {
+                    Column::When => text(self.when.clone(), size::LABEL, p.fg_muted),
+                    Column::Device => text(r.device.clone(), size::LABEL, p.fg_default),
+                    Column::Protocol => text(r.protocol.clone(), size::LABEL, p.fg_muted),
+                    Column::Codec => mono(r.codec.clone(), size::LABEL, p.fg_muted),
+                    Column::Duration => {
+                        mono(library::clock(r.duration_secs), size::LABEL, p.fg_muted)
+                    }
+                    Column::Quality => text(quality, size::LABEL, quality_color),
+                };
+                cell(column, content).into_element()
+            }));
         interaction.attach(el, true, AccessibilityRole::Row, None)
     }
 }
 
-fn cell(content: Label) -> Rect {
+fn cell(column: Column, content: Label) -> Rect {
     rect()
-        .width(Size::px(COLUMN))
+        .width(Size::flex(column.weight()))
         .padding(Gaps::new(0., 12., 0., 0.))
         .child(content)
 }

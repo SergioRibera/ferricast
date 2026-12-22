@@ -11,7 +11,9 @@ use crate::config::Diagnostics;
 use crate::services::Services;
 use crate::state::{AppChannel, AppState, Release};
 use crate::theme::{Palette, Rgb, radius, size};
-use crate::ui::{Button, ButtonKind, Icon, Toggle, icon, mono, stroke, text, use_interaction, use_palette};
+use crate::ui::{
+    Button, ButtonKind, Icon, Toggle, icon, mono, stroke, text, use_interaction, use_palette,
+};
 use crate::updates::{self, UpdateStatus};
 use crate::{log_file, recorder};
 

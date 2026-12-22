@@ -421,8 +421,8 @@ fn main_window_snapshots() {
     }
 }
 
-/// The main window's pages at the narrow widths a tiled or half-screen
-/// window takes, down to the minimum size.
+/// The main window's pages at the widths a tiled or half-screen window
+/// takes, down to the minimum size.
 #[test]
 #[ignore = "writes PNGs for visual review"]
 fn narrow_snapshots() {
@@ -439,7 +439,10 @@ fn narrow_snapshots() {
                 with(full_state(), |s| s.devices_tab = DevicesTab::Manual),
             ),
             ("activity", with(full_state(), |s| s.page = Page::Activity)),
-            ("protocols", with(full_state(), |s| s.page = Page::Protocols)),
+            (
+                "protocols",
+                with(full_state(), |s| s.page = Page::Protocols),
+            ),
             (
                 "onboarding",
                 with(empty_state(), |s| s.library.onboarded = false),
@@ -457,7 +460,7 @@ fn narrow_snapshots() {
         });
         fixed.into_iter().chain(tabs)
     };
-    for width in [960., 720., 560.] {
+    for width in [1280., 860., 720., 600.] {
         for (name, state) in pages() {
             snap_app(
                 &format!("narrow-{width}-{name}"),
@@ -502,9 +505,9 @@ fn tray_snapshots() {
         // Nothing around, one device cast to before.
         let paired = with(empty_state(), |s| {
             let device = &nearby()[3];
-            let known = s
-                .library
-                .known_mut(&AppState::key_of(device), &device.name, device.protocol);
+            let known =
+                s.library
+                    .known_mut(&AppState::key_of(device), &device.name, device.protocol);
             known.paired = true;
         });
         snap_app(

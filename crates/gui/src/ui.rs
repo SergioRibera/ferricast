@@ -21,6 +21,7 @@ mod menu;
 mod progress;
 mod segmented;
 mod select;
+mod table;
 mod toast;
 mod toggle;
 
@@ -34,6 +35,7 @@ pub use menu::{Menu, MenuEntry};
 pub use progress::progress_bar;
 pub use segmented::Segmented;
 pub use select::Select;
+pub use table::fitting_columns;
 pub use toast::{Toast, ToastTone};
 pub use toggle::Toggle;
 

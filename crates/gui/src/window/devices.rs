@@ -7,11 +7,13 @@ use std::borrow::Cow;
 use freya::prelude::*;
 use freya::radio::use_radio;
 
-use super::{PAGE_PADDING, page_header};
+use super::{Room, page_header};
 use crate::library::now_secs;
 use crate::state::{AppChannel, AppState, DevicesTab};
 use crate::theme::{Palette, radius, size};
-use crate::ui::{Button, ButtonKind, Icon, Segmented, TextField, paragraph_text, text, use_palette};
+use crate::ui::{
+    Button, ButtonKind, Icon, Segmented, TextField, paragraph_text, text, use_palette,
+};
 
 mod actions;
 mod dialogs;
@@ -26,7 +28,13 @@ use model::{Inputs, RowModel};
 use row::{DeviceRow, ROW_GAP};
 
 const SEARCH_WIDTH: f32 = 440.;
+/// Narrowest the search field gets beside the tabs.
+const SEARCH_MIN: f32 = 240.;
 const SEGMENTED_WIDTH: f32 = 320.;
+/// Gap between the toolbar's pieces.
+const TOOLBAR_GAP: f32 = 24.;
+/// Width of `Add device`.
+const ADD_WIDTH: f32 = 160.;
 const SEARCH_PREFIX: &str = if cfg!(target_os = "macos") {
     "⌘F ·"
 } else {
@@ -54,6 +62,7 @@ impl Component for DevicesPage {
         let focused = use_state(|| None::<String>);
         let mut rename = use_state(|| None::<RowModel>);
         let mut adding = use_state(|| false);
+        let mut toolbar_width = use_state(|| f32::INFINITY);
         let mut support = use_state(|| None::<EncoderSupport>);
         use_hook(move || {
             spawn(async move {
@@ -180,43 +189,74 @@ impl Component for DevicesPage {
             (DevicesTab::Manual, "Manual".into()),
         ];
 
+        let field = |width: Size| {
+            rect().width(width).child(
+                TextField::new(search, "Search by name…")
+                    .size(Size::fill(), 40.)
+                    .leading(SEARCH_PREFIX)
+                    .a11y_id(search_id),
+            )
+        };
+        let tabs = rect()
+            .width(Size::px(SEGMENTED_WIDTH))
+            .corner_radius(radius::ROW)
+            .background(Color::from(p.bg_surface_alt))
+            .child(Segmented::new(segments, tab, move |value| {
+                nav.write().devices_tab = value;
+            }));
+        let add = (tab == DevicesTab::Manual).then(|| {
+            Button::new("Add device")
+                .icon(Icon::Plus)
+                .size(Size::px(ADD_WIDTH), 40.)
+                .primary()
+                .on_press(move |()| adding.set(true))
+        });
+        // One line when the search keeps a usable width beside the tabs,
+        // otherwise the tabs go on their own line above it.
+        let beside = TOOLBAR_GAP
+            + SEGMENTED_WIDTH
+            + if add.is_some() {
+                TOOLBAR_GAP + ADD_WIDTH
+            } else {
+                0.
+            };
+        let room = *toolbar_width.read() - beside;
+        let stacked = room < SEARCH_MIN;
+        let line = || {
+            rect()
+                .width(Size::fill())
+                .horizontal()
+                .content(Content::Flex)
+                .cross_align(Alignment::Center)
+                .spacing(TOOLBAR_GAP)
+        };
+        let toolbar = if stacked {
+            rect()
+                .width(Size::fill())
+                .spacing(12.)
+                .child(tabs)
+                .child(line().child(field(Size::flex(1.))).maybe_child(add))
+        } else {
+            rect().width(Size::fill()).child(
+                line()
+                    .child(field(Size::px(room.min(SEARCH_WIDTH))))
+                    .child(tabs)
+                    .child(rect().width(Size::flex(1.)))
+                    .maybe_child(add),
+            )
+        };
+
         rect()
             .expanded()
-            .padding(PAGE_PADDING)
+            .padding(Room::current().page_padding())
             .content(Content::Flex)
             .on_global_key_down(on_key)
             .child(page_header(&p, "Devices", Some(subtitle)))
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .margin(Gaps::new(16., 0., 0., 0.))
-                    .horizontal()
-                    .content(Content::Flex)
-                    .cross_align(Alignment::Center)
-                    .child(
-                        TextField::new(search, "Search by name…")
-                            .size(Size::px(SEARCH_WIDTH), 40.)
-                            .leading(SEARCH_PREFIX)
-                            .a11y_id(search_id),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::px(SEGMENTED_WIDTH))
-                            .margin(Gaps::new(0., 0., 0., 24.))
-                            .corner_radius(radius::ROW)
-                            .background(Color::from(p.bg_surface_alt))
-                            .child(Segmented::new(segments, tab, move |value| {
-                                nav.write().devices_tab = value;
-                            })),
-                    )
-                    .child(rect().width(Size::flex(1.)))
-                    .maybe_child((tab == DevicesTab::Manual).then(|| {
-                        Button::new("Add device")
-                            .icon(Icon::Plus)
-                            .primary()
-                            .on_press(move |()| adding.set(true))
-                    })),
-            )
+            .child(toolbar.margin(Gaps::new(16., 0., 0., 0.)).on_sized(
+                move |e: Event<SizedEventData>| {
+                    toolbar_width.set_if_modified(e.area.width());
+                },
+            ))
             .child(list)
             .maybe_child(
                 rename

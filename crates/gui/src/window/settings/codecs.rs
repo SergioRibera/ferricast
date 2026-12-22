@@ -14,7 +14,7 @@ use super::{Control, current, edit_settings, section, setting_row};
 use crate::config::{Codecs, codec_orders};
 use crate::state::{AppChannel, AppState};
 use crate::theme::{Palette, Rgb, size};
-use crate::ui::{Button, ButtonKind, Toggle, card, dot, mono, text, use_palette};
+use crate::ui::{Button, ButtonKind, Toggle, card, dot, mono, paragraph_text, text, use_palette};
 
 /// One codec job and the standing of each of its backends.
 #[derive(Debug, Clone, PartialEq)]
@@ -325,7 +325,7 @@ impl Component for CodecsTab {
 
         rect()
             .width(Size::fill())
-            .child(text(
+            .child(paragraph_text(
                 "Ferricast tries these from the top and uses the first that works. Move one up to prefer it.",
                 size::BODY,
                 p.fg_muted,

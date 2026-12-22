@@ -11,7 +11,10 @@ use freya::radio::use_radio;
 use crate::services::Services;
 use crate::state::{AppChannel, AppState};
 use crate::theme::{Palette, radius, size};
-use crate::ui::{TextField, caption, divider, mono, stroke, text, use_interaction, use_palette};
+use crate::ui::{
+    TextField, caption, divider, fitting_columns, mono, paragraph_text, stroke, text,
+    use_interaction, use_palette,
+};
 
 /// How long a text field must stay still before its value is saved.
 const COMMIT_DELAY: Duration = Duration::from_millis(500);
@@ -297,6 +300,7 @@ impl Component for GpuTab {
             _ => String::new(),
         });
         let mut rows = use_state(|| None::<Result<Vec<GpuRow>, String>>);
+        let mut table_width = use_state(|| f32::INFINITY);
         use_hook(move || {
             spawn(async move {
                 let scanned = tokio::task::spawn_blocking(scan_rows)
@@ -335,8 +339,10 @@ impl Component for GpuTab {
             .child(caption("PREFERENCE", &p))
             .child(
                 rect()
+                    .width(Size::fill())
                     .margin(Gaps::new(8., 0., 0., 0.))
                     .horizontal()
+                    .content(Content::wrap_spacing(12.))
                     .spacing(12.)
                     .children(Choice::ALL.into_iter().map(|choice| {
                         PreferenceCard {
@@ -362,30 +368,40 @@ impl Component for GpuTab {
                     .margin(Gaps::new(16., 0., 0., 0.))
                     .child(caption("DETECTED GPUs · --list-gpus", &p)),
             )
-            .child(gpu_table(&p, rows.read().as_ref(), &effective))
             .child(
-                rect()
-                    .margin(Gaps::new(18., 0., 0., 0.))
-                    .spacing(4.)
-                    .child(text(
-                        "Override once with FERRICAST_GPU or --gpu — the picker here persists it.",
-                        size::CAPTION,
-                        p.fg_subtle,
-                    ))
-                    .child(text(
-                        match env_value {
-                            Some(value) => format!(
-                                "{GPU_ENV_VAR}={value} is set in this session: it replaces auto."
-                            ),
-                            None => "Applies to casts started from now on; running casts keep \
-                                     their GPU."
-                                .to_owned(),
-                        },
-                        size::CAPTION,
-                        p.fg_subtle,
-                    )),
+                gpu_table(&p, rows.read().as_ref(), &effective, *table_width.read()).on_sized(
+                    move |e: Event<SizedEventData>| {
+                        table_width.set_if_modified(e.area.width());
+                    },
+                ),
             )
+            .child(override_notes(&p, env_value))
     }
+}
+
+/// How to override the choice once, and when it applies.
+fn override_notes(p: &Palette, env_value: Option<String>) -> Rect {
+    rect()
+        .margin(Gaps::new(18., 0., 0., 0.))
+        .width(Size::fill())
+        .spacing(4.)
+        .child(paragraph_text(
+            "Override once with FERRICAST_GPU or --gpu — the picker here persists it.",
+            size::CAPTION,
+            p.fg_subtle,
+        ))
+        .child(paragraph_text(
+            match env_value {
+                Some(value) => {
+                    format!("{GPU_ENV_VAR}={value} is set in this session: it replaces auto.")
+                }
+                None => {
+                    "Applies to casts started from now on; running casts keep their GPU.".to_owned()
+                }
+            },
+            size::CAPTION,
+            p.fg_subtle,
+        ))
 }
 
 /// The custom id field and its validation line.
@@ -433,62 +449,73 @@ fn custom_field(
         .maybe_child(status.map(|(message, color)| text(message, size::CAPTION, color)))
 }
 
-/// Column x offsets from the table's left edge, as `--list-gpus` orders
-/// them.
-const COLUMNS: [(&str, f32); 6] = [
-    ("NODE", 208.),
-    ("PCI", 160.),
-    ("GPU", 230.),
-    ("KIND", 110.),
-    ("ENCODE", 160.),
-    ("DECODE", 128.),
+/// The table's columns as `--list-gpus` orders them: heading, the width
+/// they share the table by, and the narrowest each reads at.
+const COLUMNS: [(&str, f32, f32); 6] = [
+    ("NODE", 208., 150.),
+    ("PCI", 160., 110.),
+    ("GPU", 230., 170.),
+    ("KIND", 110., 80.),
+    ("ENCODE", 160., 120.),
+    ("DECODE", 128., 110.),
 ];
+/// Which columns stay when the table narrows: the name, the node, then
+/// what each does.
+const BY_PRIORITY: [usize; 6] = [2, 0, 3, 4, 5, 1];
+
+/// The columns a `width` px table shows.
+fn shown_columns(width: f32) -> Vec<usize> {
+    fitting_columns(&COLUMNS.map(|(_, _, min)| min), &BY_PRIORITY, width)
+}
 
 fn gpu_table(
     p: &Palette,
     rows: Option<&Result<Vec<GpuRow>, String>>,
     effective: &GpuPreference,
+    width: f32,
 ) -> Rect {
+    let shown = shown_columns(width);
     let header = rect()
         .width(Size::fill())
         .horizontal()
-        .children(COLUMNS.iter().enumerate().map(|(i, (title, width))| {
+        .content(Content::Flex)
+        .children(shown.iter().map(|&i| {
+            let (title, weight, _) = COLUMNS[i];
             rect()
-                .width(column_width(i, *width))
-                .child(text(*title, size::CAPTION, p.fg_muted))
+                .width(Size::flex(weight))
+                .child(text(title, size::CAPTION, p.fg_muted))
                 .into_element()
         }));
-    let body = match rows {
-        None => rect()
-            .width(Size::fill())
-            .height(Size::px(36.))
-            .main_align(Alignment::Center)
-            .child(text("Scanning GPUs…", size::LABEL, p.fg_muted)),
-        Some(Err(message)) => rect()
-            .width(Size::fill())
-            .height(Size::px(36.))
-            .main_align(Alignment::Center)
-            .child(text(message.clone(), size::LABEL, p.signal_error)),
-        Some(Ok(rows)) => {
-            let active = active_row(rows, effective);
-            let no_gpu = rows.iter().find_map(|row| row.gpu.as_ref()).is_none();
-            rect()
+    let body =
+        match rows {
+            None => rect()
                 .width(Size::fill())
-                .spacing(8.)
-                .maybe_child(no_gpu.then(|| {
-                    text(
-                        "No GPU found (DRM render nodes on Linux, DXGI adapters on Windows).",
-                        size::LABEL,
-                        p.fg_muted,
-                    )
-                }))
-                .children(
-                    rows.iter()
-                        .enumerate()
-                        .map(|(i, row)| table_row(p, row, i, active == Some(i)).into_element()),
-                )
-        }
-    };
+                .height(Size::px(36.))
+                .main_align(Alignment::Center)
+                .child(text("Scanning GPUs…", size::LABEL, p.fg_muted)),
+            Some(Err(message)) => rect()
+                .width(Size::fill())
+                .height(Size::px(36.))
+                .main_align(Alignment::Center)
+                .child(text(message.clone(), size::LABEL, p.signal_error)),
+            Some(Ok(rows)) => {
+                let active = active_row(rows, effective);
+                let no_gpu = rows.iter().find_map(|row| row.gpu.as_ref()).is_none();
+                rect()
+                    .width(Size::fill())
+                    .spacing(8.)
+                    .maybe_child(no_gpu.then(|| {
+                        text(
+                            "No GPU found (DRM render nodes on Linux, DXGI adapters on Windows).",
+                            size::LABEL,
+                            p.fg_muted,
+                        )
+                    }))
+                    .children(rows.iter().enumerate().map(|(i, row)| {
+                        table_row(p, row, i, active == Some(i), &shown).into_element()
+                    }))
+            }
+        };
     rect()
         .width(Size::fill())
         .margin(Gaps::new(8., 0., 0., 0.))
@@ -497,16 +524,7 @@ fn gpu_table(
         .child(body)
 }
 
-/// The last column takes what is left of the 996 px table.
-fn column_width(index: usize, width: f32) -> Size {
-    if index + 1 == COLUMNS.len() {
-        Size::flex(1.)
-    } else {
-        Size::px(width)
-    }
-}
-
-fn table_row(p: &Palette, row: &GpuRow, index: usize, active: bool) -> Rect {
+fn table_row(p: &Palette, row: &GpuRow, index: usize, active: bool, shown: &[usize]) -> Rect {
     let cells = [
         (row.node.clone(), p.fg_muted, false),
         (row.pci.clone(), p.fg_muted, false),
@@ -535,19 +553,24 @@ fn table_row(p: &Palette, row: &GpuRow, index: usize, active: bool) -> Rect {
                 .corner_radius(2.)
                 .background(Color::from(p.accent))
         }))
-        .children(cells.into_iter().zip(COLUMNS).enumerate().map(
-            |(i, ((value, color, monospace), (_, width)))| {
-                rect()
-                    .width(column_width(i, width))
-                    .padding(Gaps::new(0., 8., 0., 0.))
-                    .child(if monospace {
-                        mono(value, size::LABEL, color)
-                    } else {
-                        text(value, size::LABEL, color)
-                    })
-                    .into_element()
-            },
-        ))
+        .children(
+            cells
+                .into_iter()
+                .zip(COLUMNS)
+                .enumerate()
+                .filter(|(i, _)| shown.contains(i))
+                .map(|(_, ((value, color, monospace), (_, weight, _)))| {
+                    rect()
+                        .width(Size::flex(weight))
+                        .padding(Gaps::new(0., 8., 0., 0.))
+                        .child(if monospace {
+                            mono(value, size::LABEL, color)
+                        } else {
+                            text(value, size::LABEL, color)
+                        })
+                        .into_element()
+                }),
+        )
 }
 
 /// One 160×72 preference card; the chosen one has a 2 px accent stroke.
