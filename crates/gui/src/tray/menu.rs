@@ -1,7 +1,7 @@
 //! The native tray menu (the shell-drawn `DBusmenu` on Linux, the context
 //! menu on Windows and macOS) and the snapshot of state it is built from.
 
-use freya::tray::menu::{Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu};
+use freya::tray::menu::{IconMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use uuid::Uuid;
 
 use super::icon::IconState;
@@ -90,9 +90,12 @@ impl TrayModel {
         if !self.live.is_empty() {
             items.push(Box::new(label("CURRENT")));
             items.extend(self.live.iter().map(|(id, name)| {
-                Box::new(item(
-                    MenuAction::Stop(*id),
-                    &format!("● Stop casting to {name}"),
+                Box::new(IconMenuItem::with_id(
+                    MenuAction::Stop(*id).id(),
+                    escape(&format!("Stop casting to {name}")),
+                    true,
+                    super::icon::stop_glyph(),
+                    None,
                 )) as Box<dyn freya::tray::menu::IsMenuItem>
             }));
             items.push(Box::new(PredefinedMenuItem::separator()));

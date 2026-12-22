@@ -98,6 +98,58 @@ impl IconState {
     }
 }
 
+/// The rounded square of a stop control, in the 16-unit view box.
+const STOP: (f32, f32, f32) = (3.5, 12.5, 2.);
+
+/// The red stop square the menu shows beside `Stop casting to …`.
+#[must_use]
+pub fn stop_glyph() -> Option<freya::tray::menu::Icon> {
+    let color = ResolvedTheme::Dark.palette().signal_error;
+    freya::tray::menu::Icon::from_rgba(raster(color, in_stop), u32::from(SIDE), u32::from(SIDE))
+        .inspect_err(|e| tracing::warn!(%e, "tray menu icon"))
+        .ok()
+}
+
+/// `SIDE` × `SIDE` RGBA pixels of the shape `inside` tells, in `color`
+/// with antialiased edges.
+fn raster(color: Rgb, inside: fn(f32, f32) -> bool) -> Vec<u8> {
+    let scale = 16. / f32::from(SIDE);
+    let step = 1. / f32::from(SUPERSAMPLE);
+    let samples = f32::from(SUPERSAMPLE * SUPERSAMPLE);
+    (0..SIDE)
+        .flat_map(|py| (0..SIDE).map(move |px| (f32::from(px), f32::from(py))))
+        .flat_map(|(px, py)| {
+            let mut covered = 0_u16;
+            for sy in 0..SUPERSAMPLE {
+                for sx in 0..SUPERSAMPLE {
+                    let x = (px + (f32::from(sx) + 0.5) * step) * scale;
+                    let y = (py + (f32::from(sy) + 0.5) * step) * scale;
+                    if inside(x, y) {
+                        covered += 1;
+                    }
+                }
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "coverage is in 0..=1, so the alpha is in 0..=255"
+            )]
+            let alpha = (f32::from(covered) / samples * 255.).round() as u8;
+            [color.0, color.1, color.2, alpha]
+        })
+        .collect()
+}
+
+/// Inside [`STOP`]: a square with rounded corners.
+fn in_stop(x: f32, y: f32) -> bool {
+    let (from, to, radius) = STOP;
+    let cx = x.clamp(from + radius, to - radius);
+    let cy = y.clamp(from + radius, to - radius);
+    (from..=to).contains(&x)
+        && (from..=to).contains(&y)
+        && (x - cx).powi(2) + (y - cy).powi(2) <= radius * radius
+}
+
 /// Even-odd rule against [`GLYPH`].
 fn in_polygon(x: f32, y: f32) -> bool {
     let mut inside = false;
@@ -124,6 +176,15 @@ mod tests {
     fn pixel(rgba: &[u8], x: usize, y: usize) -> [u8; 4] {
         let i = (y * usize::from(SIDE) + x) * 4;
         [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    }
+
+    #[test]
+    fn stop_glyph_is_a_rounded_square() {
+        let rgba = raster(Rgb(255, 0, 0), in_stop);
+        // The centre is filled, the corners of the square are not.
+        assert_eq!(pixel(&rgba, 16, 16)[3], 255);
+        assert_eq!(pixel(&rgba, 7, 7)[3], 0);
+        assert_eq!(pixel(&rgba, 1, 16)[3], 0);
     }
 
     #[test]
