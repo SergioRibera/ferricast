@@ -15,6 +15,7 @@ let
   caps = cfg.miracast.capabilities;
   supplicantPolicy = import ./wpa-supplicant-policy.nix { inherit pkgs; };
   wrapperPath = "${config.security.wrapperDir}/${name}";
+  appId = "rs.sergioribera.ferricast";
 
   portVars = lib.optionalAttrs (cfg.streamPorts != null) {
     FERRICAST_PORT_MIN = toString cfg.streamPorts.from;
@@ -187,6 +188,18 @@ in
         };
 
         environment.sessionVariables = lib.mapAttrs (_: lib.mkDefault) portVars;
+
+        # Starting with the session, turned on in the app, writes an entry
+        # that names the binary in the store, which would run without the
+        # capabilities. Only a drop-in: with the entry gone, no unit exists.
+        systemd.user.services."app-${appId}@autostart" = {
+          overrideStrategy = "asDropin";
+          enableDefaultPath = false;
+          serviceConfig.ExecStart = [
+            ""
+            "${wrapperPath} --autostart"
+          ];
+        };
       })
     ]
   );

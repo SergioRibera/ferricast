@@ -351,6 +351,10 @@
               config.environment.sessionVariables.FERRICAST_PORT_MIN == "7300"
             ) "the stream ports do not reach the session";
             assert lib.assertMsg (lib.elem 7236 firewall.allowedTCPPorts) "the firewall misses Miracast";
+            assert lib.assertMsg (
+              lib.last config.systemd.user.services."app-rs.sergioribera.${pname}@autostart".serviceConfig.ExecStart
+              == "${config.security.wrapperDir}/${pname} --autostart"
+            ) "starting with the session skips the wrapper";
             pkgs.runCommand "${pname}-nixos-module-check"
               {
                 nativeBuildInputs = [ pkgs.patchelf ];
