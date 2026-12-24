@@ -382,8 +382,6 @@
             (with pkgs; [
               devToolchain
 
-              claude-code
-
               just
               # Releases: version bump and tag (release.toml), notes (cliff.toml).
               cargo-release
