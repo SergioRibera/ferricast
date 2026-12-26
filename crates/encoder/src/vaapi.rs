@@ -286,7 +286,8 @@ impl Vpp {
             && self.caps.pick(frame.orientation).is_some()
     }
 
-    /// Imports `frame`'s DMA-BUF and blits it, turned upright, scaled into
+    /// Imports `frame`'s DMA-BUF and blits it, or only its `source` part
+    /// (in the buffer's pixels, unrotated), turned upright, scaled into
     /// `output` (a region of the encoder's surface, sized for the upright
     /// picture) and converted to NV12, into `dest`.
     ///
@@ -297,6 +298,7 @@ impl Vpp {
         &self,
         display: &Rc<Display>,
         frame: &GpuFrame,
+        source: Option<VARectangle>,
         dest: &Surface<()>,
         output: VARectangle,
     ) -> Result<()> {
@@ -344,17 +346,17 @@ impl Vpp {
         let imported = surfaces
             .pop()
             .ok_or_else(|| FerricastError::Encoder("VA-API VPP: no surface imported".into()))?;
-        // The source region is the whole buffer (unrotated); the driver
+        // Without a source region it is the whole buffer (unrotated); the driver
         // turns it, then scales it into `output` (`va_vpp.h`: "first rotated
         // by the specified angle and then scaled to fit the output_region").
         //
         // Built here and not with cros-libva's `ProcPipelineParameterBuffer`:
-        // the driver reads the output region through this pointer when the
-        // picture is rendered, and `Context::create_buffer` has freed the
-        // wrapper's by then.
+        // the driver reads both regions through these pointers when the picture
+        // is rendered, and `Context::create_buffer` has freed the wrapper's by
+        // then.
         let mut params = VAProcPipelineParameterBuffer {
             surface: imported.id(),
-            surface_region: ptr::null(),
+            surface_region: source.as_ref().map_or(ptr::null(), ptr::from_ref),
             surface_color_standard: VPP_INPUT_STANDARD.into(),
             output_region: &raw const output,
             output_background_color: VPP_BACKGROUND_BLACK,
@@ -372,8 +374,8 @@ impl Vpp {
         let (dpy, ctx) = (display.handle(), self.context.id());
         let mut buffer: VABufferID = 0;
         // SAFETY: `display`, the context and `dest` are live for the calls;
-        // `vaCreateBuffer` copies `params`, and the region it points to
-        // outlives `vaEndPicture`. The buffer is destroyed on every path.
+        // `vaCreateBuffer` copies `params`, and the regions it points to
+        // outlive `vaEndPicture`. The buffer is destroyed on every path.
         unsafe {
             done(
                 "vaCreateBuffer",

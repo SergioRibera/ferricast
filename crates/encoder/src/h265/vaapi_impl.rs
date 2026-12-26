@@ -522,6 +522,7 @@ impl VaapiH265Encoder {
                 vpp.blit(
                     &self.display,
                     &g,
+                    None,
                     target_surface,
                     self.cfg.letterbox_region(width, height),
                 )?;

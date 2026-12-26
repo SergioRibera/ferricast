@@ -118,6 +118,10 @@ pub struct VaapiH264Encoder {
     /// The configuration this session was opened for.
     requested: EncoderConfig,
 
+    /// Top-left corner of the part of each GPU frame that is encoded; see
+    /// [`Self::crop_from`].
+    corner: Option<(u32, u32)>,
+
     /// Fits CPU frames whose size differs from the session into it.
     scaler: FrameScaler,
 }
@@ -345,6 +349,7 @@ impl VaapiH264Encoder {
             pps_nal,
             state,
             requested,
+            corner: None,
             scaler: FrameScaler::default(),
         })
     }
@@ -409,6 +414,17 @@ impl EncoderCfg {
             y: clamp(p.y),
             width: clamp_u(p.size.width),
             height: clamp_u(p.size.height),
+        }
+    }
+
+    /// The session-sized part of a larger picture whose top-left corner is
+    /// `(x, y)`.
+    fn part_at(&self, (x, y): (u32, u32)) -> VARectangle {
+        VARectangle {
+            x: i16::try_from(x).unwrap_or(i16::MAX),
+            y: i16::try_from(y).unwrap_or(i16::MAX),
+            width: u16::try_from(self.width).unwrap_or(u16::MAX),
+            height: u16::try_from(self.height).unwrap_or(u16::MAX),
         }
     }
 
@@ -519,6 +535,13 @@ fn pick_level(width_mbs: u32, height_mbs: u32, fps: u32, bitrate_bps: u32) -> u8
 }
 
 impl VaapiH264Encoder {
+    /// Encodes only the part of each GPU frame that starts at `(x, y)` and
+    /// has the session's size, unscaled, instead of fitting the whole frame.
+    /// CPU frames are not cropped.
+    pub fn crop_from(&mut self, x: u32, y: u32) {
+        self.corner = Some((x, y));
+    }
+
     fn try_configure(&mut self, config: &EncoderConfig) -> Result<()> {
         if self.requested.same_session_shape(config)
             && self.requested.bitrate_kbps == config.bitrate_kbps
@@ -527,7 +550,9 @@ impl VaapiH264Encoder {
         }
         // Surfaces, context, rate control and packed headers are all
         // derived from the config: open a new session.
+        let corner = self.corner;
         *self = Self::probe_with(config)?;
+        self.corner = corner;
         Ok(())
     }
 
@@ -605,10 +630,14 @@ impl VaapiH264Encoder {
             CapturedFrame::Gpu(g)
                 if let Some(vpp) = self.vpp.as_ref().filter(|vpp| vpp.takes(&g)) =>
             {
-                let (width, height) = g.oriented_size();
+                let (width, height) = match self.corner {
+                    Some(_) => (self.cfg.width, self.cfg.height),
+                    None => g.oriented_size(),
+                };
                 vpp.blit(
                     &self.display,
                     &g,
+                    self.corner.map(|corner| self.cfg.part_at(corner)),
                     target_surface,
                     self.cfg.letterbox_region(width, height),
                 )?;
