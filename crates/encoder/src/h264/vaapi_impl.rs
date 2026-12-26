@@ -40,9 +40,9 @@ use cros_libva::{
     PictureH264, RcFlags, Surface, UsageHint, VA_ATTRIB_NOT_SUPPORTED,
     VA_ENC_PACKED_HEADER_PICTURE, VA_ENC_PACKED_HEADER_SEQUENCE, VA_INVALID_ID,
     VA_PICTURE_H264_INVALID, VA_PICTURE_H264_SHORT_TERM_REFERENCE, VA_RC_CBR, VABufferID,
-    VABufferType, VAConfigAttrib, VAConfigAttribType, VAEntrypoint, VAPictureH264, VAProfile,
-    VARectangle, VAStatus, VASurfaceID, vaBeginPicture, vaCreateBuffer, vaDestroyBuffer,
-    vaEndPicture, vaRenderPicture, vaSyncSurface,
+    VABufferType, VAConfigAttrib, VAConfigAttribType, VAEncPackedHeaderParameterBuffer,
+    VAEntrypoint, VAPictureH264, VAProfile, VARectangle, VAStatus, VASurfaceID, vaBeginPicture,
+    vaCreateBuffer, vaDestroyBuffer, vaEndPicture, vaRenderPicture, vaSyncSurface,
 };
 use ferricast_core::{BackendId, CodecError, CodecResult, Operation};
 use ferricast_core::{
@@ -1046,12 +1046,13 @@ fn clone_pic(p: &PictureH264) -> PictureH264 {
     }
 }
 
-/// Bytes of the packed-header parameter buffer `vaCreateBuffer` copies.
+/// Bytes of the packed-header parameter buffer `vaCreateBuffer` copies: the
+/// libva struct, which `EncPackedHeaderParameter` only points to.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "a VA parameter struct is a few dozen bytes"
 )]
-const PARAM_SIZE: u32 = std::mem::size_of::<EncPackedHeaderParameter>() as u32;
+const PARAM_SIZE: u32 = std::mem::size_of::<VAEncPackedHeaderParameterBuffer>() as u32;
 
 unsafe fn create_packed_header(
     context: &Rc<Context>,
@@ -1073,7 +1074,7 @@ unsafe fn create_packed_header(
             VABufferType::VAEncPackedHeaderParameterBufferType,
             PARAM_SIZE,
             1,
-            (&raw mut params).cast::<c_void>(),
+            std::ptr::from_mut(params.inner_mut()).cast::<c_void>(),
             &raw mut p_id,
         ))
         .map_err(|s| FerricastError::Encoder(format!("packed header param: {s:#x}")))?;
@@ -1154,6 +1155,15 @@ mod tests {
 
     fn level(w: u32, h: u32, fps: u32, kbps: u32) -> u8 {
         pick_level(w.div_ceil(16), h.div_ceil(16), fps, kbps * 1000)
+    }
+
+    #[test]
+    fn packed_header_parameters_are_the_libva_struct() {
+        let mut params = EncPackedHeaderParameter::new(EncPackedHeaderType::Sequence, 8, true);
+        assert_eq!(
+            std::mem::size_of_val(params.inner_mut()),
+            PARAM_SIZE as usize
+        );
     }
 
     #[test]

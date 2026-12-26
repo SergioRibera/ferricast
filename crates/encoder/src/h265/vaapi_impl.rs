@@ -32,9 +32,9 @@ use cros_libva::{
     HEVCEncPicFields, HEVCEncSeqFields, HevcEncPicSccFields, HevcEncSeqSccFields,
     HevcEncSliceFields, HevcEncVuiFields, MappedCodedBuffer, PictureHEVC, RcFlags, Surface,
     UsageHint, VA_ATTRIB_NOT_SUPPORTED, VA_ENC_PACKED_HEADER_SEQUENCE, VA_INVALID_ID, VA_RC_CBR,
-    VABufferID, VABufferType, VAConfigAttrib, VAConfigAttribType, VAEntrypoint, VAProfile,
-    VARectangle, VAStatus, vaBeginPicture, vaCreateBuffer, vaDestroyBuffer, vaEndPicture,
-    vaRenderPicture, vaSyncSurface,
+    VABufferID, VABufferType, VAConfigAttrib, VAConfigAttribType, VAEncPackedHeaderParameterBuffer,
+    VAEntrypoint, VAProfile, VARectangle, VAStatus, vaBeginPicture, vaCreateBuffer,
+    vaDestroyBuffer, vaEndPicture, vaRenderPicture, vaSyncSurface,
 };
 use ferricast_core::{BackendId, CodecError, CodecResult, Operation};
 use ferricast_core::{
@@ -922,12 +922,13 @@ fn clone_pic_hevc(p: &PictureHEVC) -> PictureHEVC {
     *p
 }
 
-/// Bytes of the packed-header parameter buffer `vaCreateBuffer` copies.
+/// Bytes of the packed-header parameter buffer `vaCreateBuffer` copies: the
+/// libva struct, which `EncPackedHeaderParameter` only points to.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "a VA parameter struct is a few dozen bytes"
 )]
-const PARAM_SIZE: u32 = std::mem::size_of::<EncPackedHeaderParameter>() as u32;
+const PARAM_SIZE: u32 = std::mem::size_of::<VAEncPackedHeaderParameterBuffer>() as u32;
 
 unsafe fn create_packed_header(
     context: &Rc<Context>,
@@ -949,7 +950,7 @@ unsafe fn create_packed_header(
             VABufferType::VAEncPackedHeaderParameterBufferType,
             PARAM_SIZE,
             1,
-            (&raw mut params).cast::<c_void>(),
+            std::ptr::from_mut(params.inner_mut()).cast::<c_void>(),
             &raw mut p_id,
         ))
         .map_err(|s| FerricastError::Encoder(format!("packed header param: {s:#x}")))?;
