@@ -291,6 +291,18 @@ pub async fn configure(manager: &mut StreamManager, settings: &Settings) {
     }
 }
 
+/// Every sender protocol and every receiver decoder of this build;
+/// [`configure`] switches off what the settings leave out, so they can be
+/// turned back on without a restart.
+#[must_use]
+pub fn with_protocols(builder: ferricast::StreamManagerBuilder) -> ferricast::StreamManagerBuilder {
+    #[cfg(feature = "chromecast")]
+    let builder = builder.with_chromecast();
+    #[cfg(feature = "airplay")]
+    let builder = builder.with_airplay();
+    with_decoders(builder.with_miracast())
+}
+
 /// Every receiver decoder of this build: what a cast to this host may
 /// carry, whichever receiver takes it.
 #[must_use]
@@ -335,17 +347,6 @@ pub fn advertises(settings: &Settings) -> bool {
         && receiver_specs(settings)
             .iter()
             .any(|(_, spec)| spec.is_some())
-}
-
-/// Bring a receivers-only manager in line with `settings`: the port range
-/// and the wanted receivers, with no sender protocol to switch.
-pub async fn configure_receivers(manager: &mut StreamManager, settings: &Settings) {
-    manager.set_port_range(port_range(settings));
-    for (_, spec) in receiver_specs(settings) {
-        if let Some(spec) = spec {
-            install_receiver(manager, spec).await;
-        }
-    }
 }
 
 /// Apply what changed between `old` and `new` to the running process.

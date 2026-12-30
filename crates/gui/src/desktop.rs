@@ -240,16 +240,7 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     live::apply_process(&persisted);
     device_name::set_advertised(&live::receiver_name(&persisted));
 
-    // Every sender protocol and every receiver decoder of this build is
-    // registered; `live::configure` switches off what the settings leave
-    // out, so Settings can turn them back on without a restart.
-    let manager_builder = StreamManager::builder();
-    #[cfg(feature = "chromecast")]
-    let manager_builder = manager_builder.with_chromecast();
-    #[cfg(feature = "airplay")]
-    let manager_builder = manager_builder.with_airplay();
-    let manager_builder = live::with_decoders(manager_builder.with_miracast());
-    let mut manager_builder = manager_builder;
+    let mut manager_builder = live::with_protocols(StreamManager::builder());
 
     if let Some(gpu) = args.gpu.clone() {
         tracing::info!(%gpu, "GPU preference set");

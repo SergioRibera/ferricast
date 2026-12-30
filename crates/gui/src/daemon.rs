@@ -636,23 +636,48 @@ pub async fn start(
     forward_tx: Option<mpsc::Sender<ManagerEvent>>,
     picker_req_tx: Option<tokio::sync::mpsc::Sender<PickerRequest>>,
 ) -> zbus::Result<zbus::Connection> {
-    // Subscribe BEFORE serve_at so we can't lose initial events.
+    let conn = zbus::connection::Builder::session()?
+        .name(BUS_NAME)?
+        .build()
+        .await?;
+    serve(
+        &conn,
+        manager,
+        enumerator,
+        event_rx,
+        forward_tx,
+        picker_req_tx,
+    )
+    .await?;
+    Ok(conn)
+}
+
+/// Export the manager service on `conn`, under whatever name it owns:
+/// the desktop app's, or the receiver service's when it sends too.
+/// Signals follow `event_rx` as in [`start`].
+pub async fn serve(
+    conn: &zbus::Connection,
+    manager: SharedManager,
+    enumerator: Arc<dyn SourceEnumerator>,
+    event_rx: mpsc::Receiver<ManagerEvent>,
+    forward_tx: Option<mpsc::Sender<ManagerEvent>>,
+    picker_req_tx: Option<tokio::sync::mpsc::Sender<PickerRequest>>,
+) -> zbus::Result<()> {
+    // Subscribe BEFORE serving so we can't lose initial events.
     // Re-subscribing inside the spawned task would race the
     // first burst of monitors_dirty / windows_dirty from the
     // enumerator's startup roundtrip.
     let source_rx = enumerator.subscribe();
 
-    let conn = zbus::connection::Builder::session()?
-        .name(BUS_NAME)?
-        .serve_at(
+    conn.object_server()
+        .at(
             OBJECT_PATH,
             ManagerService {
                 manager,
                 enumerator,
                 picker_req_tx,
             },
-        )?
-        .build()
+        )
         .await?;
 
     let signal_conn = conn.clone();
@@ -665,7 +690,7 @@ pub async fn start(
         source_signal_loop(source_conn, source_rx).await;
     });
 
-    Ok(conn)
+    Ok(())
 }
 
 async fn source_signal_loop(

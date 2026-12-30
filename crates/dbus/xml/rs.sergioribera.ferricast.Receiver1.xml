@@ -6,6 +6,8 @@
   Object: /rs/sergioribera/ferricast/Receiver.
   Read-write properties are settings: a write applies at once, is saved
   and is announced with org.freedesktop.DBus.Properties.PropertiesChanged.
+  The service casts too: the same name serves rs.sergioribera.ferricast.Manager1
+  at /rs/sergioribera/ferricast (ListDevices, StartStream, StopStream, ...).
 -->
 <node>
   <interface name="rs.sergioribera.ferricast.Receiver1">

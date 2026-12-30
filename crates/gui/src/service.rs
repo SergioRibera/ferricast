@@ -2,7 +2,11 @@
 //! target with no tray and no main window, configured over D-Bus
 //! ([`ferricast_dbus::RECEIVER_INTERFACE`]). A sender waiting for
 //! Accept shows up as a notification; the only windows are the ones a
-//! cast opens.
+//! cast opens, and the source picker.
+//!
+//! It casts too: the desktop app's [`ferricast_dbus::INTERFACE`] is
+//! served under the service's name, so a shell or a settings panel can
+//! list devices and start or stop a cast with no app open.
 
 mod bus;
 
@@ -16,6 +20,7 @@ use tokio::sync::mpsc;
 
 use crate::app::{AppState, ReceiverWindowReq, UiCommand};
 use crate::config::{Settings, SettingsStore};
+use crate::daemon::PickerRequest;
 use crate::services::{Services, SharedManager};
 use crate::{app, device_name, live, log_file, notify, receiver, recorder, runtime, state, theme};
 
@@ -33,6 +38,7 @@ struct Service {
     settings: Settings,
     settings_store: Option<SettingsStore>,
     windows: mpsc::Receiver<ReceiverWindowReq>,
+    pickers: mpsc::Receiver<PickerRequest>,
     events: mpsc::Receiver<ManagerEvent>,
     edits: mpsc::Receiver<bus::SettingsEdit>,
 }
@@ -84,7 +90,7 @@ async fn start() -> anyhow::Result<(Service, zbus::Connection, Arc<istmo_core::R
         .map_err(|_| anyhow::anyhow!("a rustls crypto provider was already installed"))?;
 
     let (windows_tx, windows) = mpsc::channel::<ReceiverWindowReq>(16);
-    let mut builder = live::with_decoders(StreamManager::builder());
+    let mut builder = live::with_protocols(StreamManager::builder());
     if let Some(gpu) = live::gpu_preference(&settings) {
         builder = builder.with_gpu(gpu);
     }
@@ -98,12 +104,15 @@ async fn start() -> anyhow::Result<(Service, zbus::Connection, Arc<istmo_core::R
         .build_with_events();
     let manager: SharedManager = Arc::new(tokio::sync::RwLock::new(manager));
 
+    // The manager's events go to the casting interface's signals, then
+    // to the receiver interface, then to the window loop.
+    let (receiver_events_tx, receiver_events) = mpsc::channel::<ManagerEvent>(256);
     let (events_tx, events) = mpsc::channel::<ManagerEvent>(256);
     let (edits_tx, edits) = mpsc::channel::<bus::SettingsEdit>(16);
     let bus = bus::start(
         manager.clone(),
         settings.clone(),
-        manager_events,
+        receiver_events,
         events_tx,
         edits_tx,
     )
@@ -115,7 +124,28 @@ async fn start() -> anyhow::Result<(Service, zbus::Connection, Arc<istmo_core::R
     );
     // Only once the name is ours: a second instance stops before it
     // touches the receivers' ports and identities.
-    live::configure_receivers(&mut *manager.write().await, &settings).await;
+    live::configure(&mut *manager.write().await, &settings).await;
+
+    let enumerator = ferricast::capture::auto_enumerator();
+    crate::local::install_sources(enumerator.clone());
+    let (pickers_tx, pickers) = mpsc::channel::<PickerRequest>(4);
+    crate::daemon::serve(
+        &bus,
+        manager.clone(),
+        enumerator,
+        manager_events,
+        Some(receiver_events_tx),
+        Some(pickers_tx),
+    )
+    .await?;
+    {
+        let manager = manager.clone();
+        tokio::spawn(async move {
+            if let Err(e) = manager.read().await.start_discovery().await {
+                tracing::error!(%e, "discovery did not start");
+            }
+        });
+    }
 
     if settings.general.start_receiver {
         let manager = manager.clone();
@@ -134,6 +164,7 @@ async fn start() -> anyhow::Result<(Service, zbus::Connection, Arc<istmo_core::R
         settings,
         settings_store,
         windows,
+        pickers,
         events,
         edits,
     };
@@ -147,6 +178,7 @@ fn run(service: Service) {
         settings,
         settings_store,
         windows,
+        pickers,
         events,
         mut edits,
     } = service;
@@ -193,7 +225,7 @@ fn run(service: Service) {
                 }
             });
             let pump = app::pump_events(events, task_services, commands_tx);
-            let listeners = app::run_listeners(None, windows, commands);
+            let listeners = app::run_listeners(Some(pickers), windows, commands);
             let settings = async {
                 while let Some(edit) = edits.recv().await {
                     crate::window::settings::edit_settings(edit);
