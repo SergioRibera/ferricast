@@ -70,15 +70,36 @@ pub enum StartError {
 /// The istmo runtime fails to start or the autostart publisher cannot
 /// install itself on this platform.
 pub fn start() -> Result<Started, StartError> {
-    let RuntimeInit { runtime, outbound } =
-        Runtime::init(RuntimeConfig::inline()).map_err(StartError::Runtime)?;
+    let runtime = start_without_autostart()?;
 
     let config = autostart_config();
     let args = AutostartPublisher::install(&runtime, &config, std::env::args_os().skip(1))
         .map_err(StartError::Publisher)?;
+    runtime.register_host(AutostartHost::new(DesktopAutostart::new(config)));
+    let at_login = LaunchReasonClient::from_runtime(&runtime)
+        .map_err(StartError::Launch)?
+        .current()
+        .map_err(StartError::Launch)?
+        .is_some_and(LaunchReason::is_login);
+
+    Ok(Started {
+        runtime,
+        args: args.into_iter().collect(),
+        at_login,
+    })
+}
+
+/// Initialise the runtime for the background service, which systemd
+/// starts. The autostart plugin points the "Open at login" entry at
+/// whatever program runs it, so here it would replace the desktop app.
+///
+/// # Errors
+/// The istmo runtime fails to start.
+pub fn start_without_autostart() -> Result<Arc<Runtime>, StartError> {
+    let RuntimeInit { runtime, outbound } =
+        Runtime::init(RuntimeConfig::inline()).map_err(StartError::Runtime)?;
 
     runtime.register_host(DataStoreHost::new(DesktopDataStoreFactory));
-    runtime.register_host(AutostartHost::new(DesktopAutostart::new(config)));
     let notifications = notifications();
     runtime.register_host(NotificationsHost::new(notifications.clone()));
     let file_picker = DesktopFilePicker::new();
@@ -93,21 +114,11 @@ pub fn start() -> Result<Started, StartError> {
         scope.spawn(|| notifications.attach(&runtime));
     });
 
-    let at_login = LaunchReasonClient::from_runtime(&runtime)
-        .map_err(StartError::Launch)?
-        .current()
-        .map_err(StartError::Launch)?
-        .is_some_and(LaunchReason::is_login);
-
     drain_outbound(outbound);
     start_theme_sampler(&runtime);
 
     let _ = RUNTIME.set(runtime.clone());
-    Ok(Started {
-        runtime,
-        args: args.into_iter().collect(),
-        at_login,
-    })
+    Ok(runtime)
 }
 
 /// How often the light/dark preference is sampled; the publisher caps

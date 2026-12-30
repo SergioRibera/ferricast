@@ -73,8 +73,8 @@ async fn start() -> anyhow::Result<(Service, zbus::Connection, Arc<istmo_core::R
     log_file::init_daemon_tracing(SERVICE_LOG);
     tracing::info!("ferricast service starting");
 
-    let istmo = runtime::start()?;
-    let store = SettingsStore::open_service(&istmo.runtime).await;
+    let istmo = runtime::start_without_autostart()?;
+    let store = SettingsStore::open_service(&istmo).await;
     let mut settings = store.load();
     let settings_store = Some(store);
     // A notification is how the service asks whether to accept a cast; it
@@ -168,7 +168,7 @@ async fn start() -> anyhow::Result<(Service, zbus::Connection, Arc<istmo_core::R
         events,
         edits,
     };
-    Ok((service, bus, istmo.runtime))
+    Ok((service, bus, istmo))
 }
 
 /// The Freya loop, with no window until a cast opens one.
