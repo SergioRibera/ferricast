@@ -288,6 +288,24 @@ pub trait Receiver {
     #[zbus(property)]
     fn set_gallery_cache_days(&self, value: u32) -> zbus::Result<()>;
 
+    /// Gallery sources of the reception screen, as JSON.
+    #[zbus(property)]
+    fn gallery_sources(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_gallery_sources(&self, value: &str) -> zbus::Result<()>;
+
+    /// What the gallery shows over the photos, as JSON.
+    #[zbus(property)]
+    fn gallery_layout(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_gallery_layout(&self, value: &str) -> zbus::Result<()>;
+
+    /// What the clock screen shows, as JSON.
+    #[zbus(property)]
+    fn clock_layout(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_clock_layout(&self, value: &str) -> zbus::Result<()>;
+
     /// `off`, `advertising` or `receiving` (see [`state`]).
     #[zbus(property)]
     fn state(&self) -> zbus::Result<String>;

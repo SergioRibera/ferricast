@@ -180,6 +180,16 @@ pub fn main_window() -> WindowConfig {
 /// The daemon's requests that end in a window: source pickers for D-Bus
 /// casts, receiver windows, pairing prompts and PINs. Runs for the life
 /// of the app, whether the main window is open or not.
+/// Close the app once `signal` resolves.
+pub async fn exit_on(proxy: &freya::prelude::LaunchHandle, signal: impl Future<Output = ()>) {
+    signal.await;
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method path is not general over the context lifetime"
+    )]
+    let _ = proxy.post_callback(|ctx| ctx.exit()).await;
+}
+
 pub async fn run_listeners(
     #[cfg(target_os = "linux")] picker_requests: Option<mpsc::Receiver<PickerRequest>>,
     receiver_windows: mpsc::Receiver<ReceiverWindowReq>,

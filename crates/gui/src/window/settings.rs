@@ -233,6 +233,8 @@ pub(crate) fn edit_settings(change: impl FnOnce(&mut Settings)) {
         (old, settings.clone())
     };
     services.persist_settings();
+    #[cfg(target_os = "linux")]
+    crate::handover::settings::push(&old, &new);
     crate::live::apply(&services.manager, &old, &new);
     if old.reception.sources != new.reception.sources {
         crate::gallery::apply(&new.reception.sources);

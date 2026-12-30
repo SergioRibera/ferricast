@@ -178,14 +178,7 @@ fn run(service: Service) {
         // The last cast window closing leaves the service running.
         .with_exit_on_close(false)
         .with_task(move |proxy| async move {
-            let exit = async {
-                stopped().await;
-                #[expect(
-                    clippy::redundant_closure_for_method_calls,
-                    reason = "the method path is not general over the context lifetime"
-                )]
-                let _ = proxy.post_callback(|ctx| ctx.exit()).await;
-            };
+            let exit = crate::app::exit_on(&proxy, stopped());
             let clicks = notify::follow_clicks(
                 proxy.clone(),
                 task_services.clone(),

@@ -4,23 +4,37 @@
 //! mDNS names and the Wi-Fi Direct radio. When the service goes away
 //! the desktop app takes reception back, as its settings ask.
 
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ferricast_dbus::RECEIVER_BUS_NAME;
 use futures_util::StreamExt as _;
+use tokio::sync::watch;
 use zbus::fdo::DBusProxy;
 use zbus::names::BusName;
 
 use crate::services::SharedManager;
 
+pub mod settings;
+
 /// Whether the receiver service runs reception now.
-static HANDED_OVER: AtomicBool = AtomicBool::new(false);
+static HANDED_OVER: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::Sender::new(false));
 
 /// Whether the receiver service runs reception now, so this process
 /// must leave its receivers off.
 pub fn handed_over() -> bool {
-    HANDED_OVER.load(Ordering::Relaxed)
+    *HANDED_OVER.borrow()
+}
+
+/// Record whether the service runs reception; whether that changed.
+fn set_handed_over(present: bool) -> bool {
+    HANDED_OVER.send_replace(present) != present
+}
+
+/// Follow whether the service runs reception.
+fn follow_service() -> watch::Receiver<bool> {
+    HANDED_OVER.subscribe()
 }
 
 /// Start the receivers when `wanted` and nothing else runs reception,
@@ -34,7 +48,7 @@ pub async fn run(manager: SharedManager, bus: zbus::Connection, wanted: bool) {
             .await?;
         let name = BusName::try_from(RECEIVER_BUS_NAME)?;
         let present = dbus.name_has_owner(name).await?;
-        HANDED_OVER.store(present, Ordering::Relaxed);
+        set_handed_over(present);
         if present {
             tracing::info!("the receiver service runs reception; receivers stay off here");
         } else if wanted {
@@ -42,7 +56,7 @@ pub async fn run(manager: SharedManager, bus: zbus::Connection, wanted: bool) {
         }
         while let Some(change) = owners.next().await {
             let present = change.args()?.new_owner().is_some();
-            if HANDED_OVER.swap(present, Ordering::Relaxed) == present {
+            if !set_handed_over(present) {
                 continue;
             }
             if present {

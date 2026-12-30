@@ -14,7 +14,9 @@ use zbus::fdo;
 use zbus::fdo::RequestNameFlags;
 use zbus::object_server::{InterfaceRef, SignalEmitter};
 
+use crate::config::layout::Layout;
 use crate::config::{CacheKeep, CacheSize, Interval, Settings, SourceKind, Waiting};
+use crate::gallery::Source;
 use crate::live;
 use crate::services::SharedManager;
 
@@ -217,6 +219,18 @@ fn choose<T: Copy + Into<i64>>(all: &[T], value: u32, expected: &str) -> fdo::Re
         .copied()
         .find(|choice| (*choice).into() == i64::from(value))
         .ok_or_else(|| invalid(expected, &value))
+}
+
+/// A structured setting as the wire carries it: JSON text.
+fn to_json(value: &impl serde::Serialize) -> String {
+    serde_json::to_string(value).unwrap_or_else(|e| {
+        tracing::warn!("setting not encoded: {e}");
+        String::new()
+    })
+}
+
+fn from_json<T: serde::de::DeserializeOwned>(text: &str) -> fdo::Result<T> {
+    serde_json::from_str(text).map_err(|e| fdo::Error::InvalidArgs(format!("not valid: {e}")))
 }
 
 fn session_id(id: &str) -> fdo::Result<Uuid> {
@@ -692,6 +706,42 @@ impl ReceiverBus {
     fn set_gallery_cache_days(&mut self, value: u32) -> fdo::Result<()> {
         let keep = choose(&CacheKeep::ALL, value, "7, 30, 90 or 0")?;
         self.edit(move |s| s.reception.cache_keep = keep);
+        Ok(())
+    }
+
+    #[zbus(property)]
+    fn gallery_sources(&self) -> String {
+        to_json(&self.settings.reception.sources)
+    }
+
+    #[zbus(property)]
+    fn set_gallery_sources(&mut self, value: &str) -> fdo::Result<()> {
+        let sources: Vec<Source> = from_json(value)?;
+        self.edit(move |s| s.reception.sources.clone_from(&sources));
+        Ok(())
+    }
+
+    #[zbus(property)]
+    fn gallery_layout(&self) -> String {
+        to_json(&self.settings.reception.gallery_layout)
+    }
+
+    #[zbus(property)]
+    fn set_gallery_layout(&mut self, value: &str) -> fdo::Result<()> {
+        let layout: Layout = from_json(value)?;
+        self.edit(move |s| s.reception.gallery_layout = layout.clone());
+        Ok(())
+    }
+
+    #[zbus(property)]
+    fn clock_layout(&self) -> String {
+        to_json(&self.settings.reception.clock_layout)
+    }
+
+    #[zbus(property)]
+    fn set_clock_layout(&mut self, value: &str) -> fdo::Result<()> {
+        let layout: Layout = from_json(value)?;
+        self.edit(move |s| s.reception.clock_layout = layout.clone());
         Ok(())
     }
 

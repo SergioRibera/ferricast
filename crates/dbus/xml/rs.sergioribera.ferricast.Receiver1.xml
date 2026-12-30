@@ -57,6 +57,11 @@
     <property name="ReceptionVideoSound" type="b" access="readwrite"/>
     <property name="GalleryCacheSize" type="u" access="readwrite"/>
     <property name="GalleryCacheDays" type="u" access="readwrite"/>
+    <!-- JSON: the gallery's sources, and what the gallery and the clock
+         screens show. A value that does not parse is refused. -->
+    <property name="GallerySources" type="s" access="readwrite"/>
+    <property name="GalleryLayout" type="s" access="readwrite"/>
+    <property name="ClockLayout" type="s" access="readwrite"/>
     <!-- "off", "advertising" or "receiving". -->
     <property name="State" type="s" access="read"/>
     <!-- (id, sender, protocol, address) -->

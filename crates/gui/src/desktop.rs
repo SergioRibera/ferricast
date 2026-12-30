@@ -94,9 +94,10 @@ struct Daemon {
     settings_store: Option<config::SettingsStore>,
     library: library::Library,
     library_store: Option<library::LibraryStore>,
-    /// Owns the bus name for as long as the window runs.
+    /// Owns the bus name for as long as the window runs, and follows the
+    /// receiver service.
     #[cfg(target_os = "linux")]
-    _bus: zbus::Connection,
+    bus: zbus::Connection,
     /// istmo runtime, kept alive for the lifetime of the GUI. Settings
     /// + autostart surfaces reach it with `crate::runtime::current()`.
     _istmo: std::sync::Arc<istmo_core::Runtime>,
@@ -383,7 +384,7 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
         library,
         library_store,
         #[cfg(target_os = "linux")]
-        _bus: bus,
+        bus,
         _istmo: istmo.runtime.clone(),
     }))
 }
@@ -441,6 +442,7 @@ fn run_window(daemon: &mut Daemon, tray: tray::Tray) {
     #[cfg(target_os = "linux")]
     let picker_requests = daemon.picker_rx.take();
     let receiver_windows = daemon.receiver_window_rx.take();
+    let receiver_settings = follow_receiver_service(daemon, station);
 
     let launch_config = tray.install(
         LaunchConfig::new()
@@ -471,15 +473,10 @@ fn run_window(daemon: &mut Daemon, tray: tray::Tray) {
                 // Drain manager events into the state, and exit cleanly
                 // on Ctrl-C so `--background` can still be stopped from
                 // the launching terminal.
-                let ctrl_c = async {
+                let ctrl_c = app::exit_on(&proxy, async {
                     let _ = tokio::signal::ctrl_c().await;
                     tracing::info!("Ctrl-C received, exiting");
-                    #[expect(
-                        clippy::redundant_closure_for_method_calls,
-                        reason = "the method path is not general over the context lifetime"
-                    )]
-                    let _ = proxy.post_callback(|ctx| ctx.exit()).await;
-                };
+                });
                 let clicks = notify::follow_clicks(
                     proxy.clone(),
                     pump_services.clone(),
@@ -513,11 +510,27 @@ fn run_window(daemon: &mut Daemon, tray: tray::Tray) {
                     listeners,
                     tray::run(tray),
                     gallery::run(station),
-                    updates::run_automatic_check()
+                    updates::run_automatic_check(),
+                    receiver_settings
                 );
             }),
     );
     launch(launch_config);
+}
+
+/// Settings · Receiver on the receiver service's settings while it runs
+/// (Linux, where the service exists).
+fn follow_receiver_service(
+    daemon: &Daemon,
+    station: RadioStation<state::AppState, state::AppChannel>,
+) -> impl Future<Output = ()> + use<> {
+    #[cfg(target_os = "linux")]
+    return crate::handover::settings::follow(daemon.bus.clone(), station);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (daemon, station);
+        std::future::ready(())
+    }
 }
 
 async fn run_client(cmd: Command, sender: local::SenderOptions) -> anyhow::Result<()> {
