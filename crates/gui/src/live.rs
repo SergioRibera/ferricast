@@ -291,6 +291,63 @@ pub async fn configure(manager: &mut StreamManager, settings: &Settings) {
     }
 }
 
+/// Every receiver decoder of this build: what a cast to this host may
+/// carry, whichever receiver takes it.
+#[must_use]
+pub fn with_decoders(builder: ferricast::StreamManagerBuilder) -> ferricast::StreamManagerBuilder {
+    #[cfg(feature = "airplay")]
+    let builder = builder.with_airplay_decoders();
+    let builder = builder.with_miracast_decoders().with_h264_decoder();
+    #[cfg(feature = "aac")]
+    let builder = builder.with_aac_decoder();
+    #[cfg(feature = "hevc-decode")]
+    let builder = builder.register_video_decoder::<ferricast::decoder::H265Decoder>();
+    #[cfg(feature = "vp8-decode")]
+    let builder = builder.register_video_decoder::<ferricast::decoder::Vp8Decoder>();
+    #[cfg(feature = "vp9-decode")]
+    let builder = builder.register_video_decoder::<ferricast::decoder::Vp9Decoder>();
+    #[cfg(feature = "av1-decode")]
+    let builder = builder.register_video_decoder::<ferricast::decoder::Av1Decoder>();
+    #[cfg(feature = "opus-decode")]
+    let builder = builder.register_audio_decoder::<ferricast::decoder::OpusDecoder>();
+    // Audio files the demuxer decodes itself (MP3, FLAC, Vorbis, WAV)
+    // arrive as 16-bit PCM.
+    builder.register_audio_decoder::<ferricast::decoder::PcmDecoder>()
+}
+
+/// The GPU preference Settings holds; `None` when unset or unreadable.
+#[must_use]
+pub fn gpu_preference(settings: &Settings) -> Option<ferricast::GpuPreference> {
+    let raw = settings.gpu.preference.as_deref()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    raw.parse::<ferricast::GpuPreference>()
+        .inspect(|pref| tracing::debug!(gpu = %pref, "applying persisted GPU preference"))
+        .inspect_err(|err| tracing::warn!(value = %raw, "ignoring persisted GPU preference: {err}"))
+        .ok()
+}
+
+/// Whether `settings` has any receiver advertised.
+#[must_use]
+pub fn advertises(settings: &Settings) -> bool {
+    settings.general.start_receiver
+        && receiver_specs(settings)
+            .iter()
+            .any(|(_, spec)| spec.is_some())
+}
+
+/// Bring a receivers-only manager in line with `settings`: the port range
+/// and the wanted receivers, with no sender protocol to switch.
+pub async fn configure_receivers(manager: &mut StreamManager, settings: &Settings) {
+    manager.set_port_range(port_range(settings));
+    for (_, spec) in receiver_specs(settings) {
+        if let Some(spec) = spec {
+            install_receiver(manager, spec).await;
+        }
+    }
+}
+
 /// Apply what changed between `old` and `new` to the running process.
 pub fn apply(manager: &SharedManager, old: &Settings, new: &Settings) {
     if old.codecs != new.codecs || old.protocols.cast_streaming != new.protocols.cast_streaming {

@@ -153,8 +153,21 @@ fn wanted(state: &AppState) -> bool {
             .is_none_or(|s| s.general.notifications)
 }
 
+/// What a click on the body of a notification brings up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnOpen {
+    /// The main window, from the tray.
+    MainWindow,
+    /// Nothing: the receiver service has no main window.
+    Nothing,
+}
+
 /// Follow clicks on ferricast's notifications for the life of the app.
-pub async fn follow_clicks(proxy: freya::prelude::LaunchHandle, services: Services) {
+pub async fn follow_clicks(
+    proxy: freya::prelude::LaunchHandle,
+    services: Services,
+    on_open: OnOpen,
+) {
     let Ok(responses) = NotificationResponses::acquire() else {
         return;
     };
@@ -172,12 +185,12 @@ pub async fn follow_clicks(proxy: freya::prelude::LaunchHandle, services: Servic
                 };
                 services.answer_incoming(receiver_id, decision);
             }
-            Some(Click::Open) => {
+            Some(Click::Open) if on_open == OnOpen::MainWindow => {
                 let _ = proxy
                     .post_callback(|_| crate::tray::Tray::get().show_main_window())
                     .await;
             }
-            None => {}
+            Some(Click::Open) | None => {}
         }
         complete(response.ack);
     }

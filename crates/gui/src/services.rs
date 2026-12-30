@@ -37,7 +37,7 @@ impl Services {
             return;
         };
         let library = self.station.peek().library.clone();
-        tokio::spawn(async move { store.save(&library).await });
+        queue_save(async move { store.save(&library).await });
     }
 
     /// Write the settings as they are now.
@@ -48,7 +48,7 @@ impl Services {
         let Some(settings) = self.station.peek().settings.clone() else {
             return;
         };
-        tokio::spawn(async move { store.save(&settings).await });
+        queue_save(async move { store.save(&settings).await });
     }
 
     /// Stop (or cancel the start of) a device's stream.
@@ -113,6 +113,38 @@ impl Services {
         station.write_channel(AppChannel::Receiver).receiver.edit =
             Some(crate::receiver::editor::Request::default());
         crate::receiver::show_screen(&self.station);
+    }
+}
+
+/// The last write queued to the stores. A store write rewrites a whole
+/// file once per key, so it takes a while: writes run one at a time, in
+/// order, and the process waits for them before it exits.
+static LAST_SAVE: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>> =
+    std::sync::Mutex::new(None);
+
+fn queue_save(save: impl Future<Output = ()> + Send + 'static) {
+    let mut last = LAST_SAVE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let previous = last.take();
+    *last = Some(tokio::spawn(async move {
+        if let Some(previous) = previous {
+            let _ = previous.await;
+        }
+        save.await;
+    }));
+}
+
+/// Wait for every queued store write to land.
+pub async fn flush_saves() {
+    let last = LAST_SAVE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(last) = last
+        && let Err(e) = last.await
+    {
+        tracing::warn!(%e, "a settings write did not finish");
     }
 }
 

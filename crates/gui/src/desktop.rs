@@ -68,7 +68,10 @@ pub fn main() -> anyhow::Result<()> {
         let _runtime = runtime.enter();
         run_window(&mut daemon, tray);
     }
-    runtime.block_on(shutdown_manager(&daemon.manager));
+    runtime.block_on(async {
+        crate::services::flush_saves().await;
+        shutdown_manager(&daemon.manager).await;
+    });
     Ok(())
 }
 
@@ -203,25 +206,9 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     }
     // Persisted GPU preference applies only when neither `--gpu` nor
     // `FERRICAST_GPU` is set (clap already folds the env var into
-    // `args.gpu`). The grammar matches the CLI, so a straight parse.
-    if args.gpu.is_none()
-        && let Some(raw) = persisted.gpu.preference.as_deref()
-    {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            match trimmed.parse::<ferricast::GpuPreference>() {
-                Ok(pref) => {
-                    tracing::debug!(gpu = %pref, "applying persisted GPU preference");
-                    args.gpu = Some(pref);
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        value = %trimmed,
-                        "ignoring persisted GPU preference: {err}"
-                    );
-                }
-            }
-        }
+    // `args.gpu`).
+    if args.gpu.is_none() {
+        args.gpu = live::gpu_preference(&persisted);
     }
 
     rustls::crypto::ring::default_provider()
@@ -264,30 +251,8 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     #[cfg(feature = "chromecast")]
     let manager_builder = manager_builder.with_chromecast();
     #[cfg(feature = "airplay")]
-    let manager_builder = manager_builder.with_airplay().with_airplay_decoders();
-    let manager_builder = manager_builder.with_miracast().with_miracast_decoders();
-    let manager_builder = manager_builder.with_h264_decoder();
-    #[cfg(feature = "aac")]
-    let manager_builder = manager_builder.with_aac_decoder();
-    #[cfg(feature = "hevc-decode")]
-    let manager_builder =
-        manager_builder.register_video_decoder::<ferricast::decoder::H265Decoder>();
-    #[cfg(feature = "vp8-decode")]
-    let manager_builder =
-        manager_builder.register_video_decoder::<ferricast::decoder::Vp8Decoder>();
-    #[cfg(feature = "vp9-decode")]
-    let manager_builder =
-        manager_builder.register_video_decoder::<ferricast::decoder::Vp9Decoder>();
-    #[cfg(feature = "av1-decode")]
-    let manager_builder =
-        manager_builder.register_video_decoder::<ferricast::decoder::Av1Decoder>();
-    #[cfg(feature = "opus-decode")]
-    let manager_builder =
-        manager_builder.register_audio_decoder::<ferricast::decoder::OpusDecoder>();
-    // Audio files the demuxer decodes itself (MP3, FLAC, Vorbis, WAV)
-    // arrive as 16-bit PCM.
-    let manager_builder =
-        manager_builder.register_audio_decoder::<ferricast::decoder::PcmDecoder>();
+    let manager_builder = manager_builder.with_airplay();
+    let manager_builder = live::with_decoders(manager_builder.with_miracast());
     let mut manager_builder = manager_builder;
 
     if let Some(gpu) = args.gpu.clone() {
@@ -422,7 +387,7 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
 
 /// Stop streams (receivers get a STOP, nothing keeps showing our
 /// splash), receivers and discovery (mDNS goodbye) before exiting.
-async fn shutdown_manager(manager: &SharedManager) {
+pub(crate) async fn shutdown_manager(manager: &SharedManager) {
     const WRITE_LOCK_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
     tracing::info!("shutting down streams, receivers and discovery");
     // Cancels in-flight starts too, which releases their read locks.
@@ -512,7 +477,11 @@ fn run_window(daemon: &mut Daemon, tray: tray::Tray) {
                     )]
                     let _ = proxy.post_callback(|ctx| ctx.exit()).await;
                 };
-                let clicks = notify::follow_clicks(proxy.clone(), pump_services.clone());
+                let clicks = notify::follow_clicks(
+                    proxy.clone(),
+                    pump_services.clone(),
+                    notify::OnOpen::MainWindow,
+                );
                 let mut theme_station = station;
                 let system_theme = runtime::follow_system_theme(move |dark| {
                     if theme_station.peek().os_dark != dark {

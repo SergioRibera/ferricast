@@ -23,6 +23,8 @@ mod receiver;
 mod receiver_window;
 mod recorder;
 mod runtime;
+#[cfg(target_os = "linux")]
+pub mod service;
 mod services;
 #[cfg(test)]
 mod snapshots;

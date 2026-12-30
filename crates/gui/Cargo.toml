@@ -8,6 +8,11 @@ description = "Freya-based desktop GUI + ferricast D-Bus daemon"
 name = "ferricast-gui"
 path = "src/main.rs"
 
+# The receiver service: no tray, no main window, configured over D-Bus.
+[[bin]]
+name = "ferricast-receiver"
+path = "src/bin/ferricast-receiver.rs"
+
 [features]
 # Forward the lib's backend/protocol features so packagers can build
 # the binary with only the surface they actually ship (e.g. a Chromecast-

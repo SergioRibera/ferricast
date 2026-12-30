@@ -30,6 +30,14 @@ pub use reception::{CacheKeep, CacheSize, DateFormat, Interval, Reception, TimeF
 /// Namespace the settings live under in the data-store.
 pub const NAMESPACE: &str = "ferricast.settings";
 
+/// Namespace of the receiver service's settings. Its own file: the
+/// store keeps a whole copy in memory per process and writes it back
+/// whole, so two processes sharing one would undo each other.
+pub const SERVICE_NAMESPACE: &str = "ferricast.receiver-service.settings";
+
+/// Set once the service's settings were seeded from the desktop app's.
+const SEEDED_KEY: &str = "service.seeded";
+
 // --- Field groups ---------------------------------------------------------
 
 /// Window chrome + system integration.
@@ -319,11 +327,41 @@ impl SettingsStore {
     /// # Errors
     /// The data-store plugin is not available on this runtime.
     pub async fn open(runtime: &Arc<Runtime>) -> Result<Self, IstmoError> {
+        Self::open_namespace(runtime, NAMESPACE).await
+    }
+
+    /// Open the receiver service's own store.
+    ///
+    /// # Errors
+    /// The data-store plugin is not available on this runtime.
+    pub async fn open_service(runtime: &Arc<Runtime>) -> Result<Self, IstmoError> {
+        Self::open_namespace(runtime, SERVICE_NAMESPACE).await
+    }
+
+    async fn open_namespace(runtime: &Arc<Runtime>, namespace: &str) -> Result<Self, IstmoError> {
         let client =
-            DataStoreClient::from_runtime_with(runtime, DataStoreConfig::new(NAMESPACE)).await?;
+            DataStoreClient::from_runtime_with(runtime, DataStoreConfig::new(namespace)).await?;
         Ok(Self {
             client: Arc::new(client),
         })
+    }
+
+    /// Read the service's settings. The first time they start as the
+    /// desktop app's, so the name and protocols chosen there carry over.
+    pub async fn load_seeded(&self, runtime: &Arc<Runtime>) -> Settings {
+        if self.read_bool(SEEDED_KEY, false).await {
+            return self.load().await;
+        }
+        let settings = match Self::open(runtime).await {
+            Ok(desktop) => desktop.load().await,
+            Err(err) => {
+                tracing::debug!("desktop settings not read: {err}");
+                Settings::default()
+            }
+        };
+        self.save(&settings).await;
+        self.write_bool(SEEDED_KEY, true).await;
+        settings
     }
 
     /// Read every setting; anything missing or unreadable keeps its
