@@ -121,7 +121,9 @@ async fn start() -> anyhow::Result<(Service, zbus::Connection, Arc<istmo_core::R
 
     if settings.general.start_receiver {
         let manager = manager.clone();
+        let bus = bus.clone();
         tokio::spawn(async move {
+            crate::handover::let_desktop_release(&bus).await;
             match manager.write().await.start_receivers().await {
                 Ok(()) => tracing::info!("receivers advertising on the LAN"),
                 Err(e) => tracing::error!(%e, "receivers did not start"),

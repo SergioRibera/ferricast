@@ -12,6 +12,8 @@ mod daemon;
 pub mod desktop;
 mod device_name;
 mod gallery;
+#[cfg(target_os = "linux")]
+mod handover;
 mod library;
 mod live;
 mod local;

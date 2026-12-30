@@ -341,9 +341,17 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     }
     window::restore_manual_devices(&manager, library.manual.clone());
 
-    // Start receivers (Chromecast advertise + accept). Idempotent;
-    // running on its own task so a slow mDNS bind doesn't block the
-    // window from coming up. Settings · General can leave them off.
+    // Start receivers (Chromecast advertise + accept), unless the
+    // receiver service runs reception. On its own task so a slow mDNS
+    // bind doesn't block the window. Settings · General can leave them
+    // off.
+    #[cfg(target_os = "linux")]
+    tokio::spawn(crate::handover::run(
+        manager.clone(),
+        bus.clone(),
+        persisted.general.start_receiver,
+    ));
+    #[cfg(not(target_os = "linux"))]
     if persisted.general.start_receiver {
         let sm = manager.clone();
         tokio::spawn(async move {

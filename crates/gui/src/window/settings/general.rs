@@ -223,6 +223,15 @@ fn set_launch_at_login(on: bool, mut login: State<Option<autostart::Status>>) {
 /// them now.
 fn set_start_receiver(on: bool) {
     edit_settings(|s| s.general.start_receiver = on);
+    #[cfg(target_os = "linux")]
+    {
+        crate::handover::set_wanted(on);
+        // The receiver service runs reception; this only takes effect
+        // once it is gone.
+        if crate::handover::handed_over() {
+            return;
+        }
+    }
     let manager = Services::get().manager;
     tokio::spawn(async move {
         let mut manager = manager.write().await;
