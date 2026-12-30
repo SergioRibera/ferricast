@@ -1,4 +1,4 @@
-# The session pieces of the receiver service (`ferricast-receiver`): a
+# The session pieces of the ferricast service (`ferricast-service`): a
 # systemd user unit tied to the graphical session, the D-Bus activation file
 # that lets a settings panel start it by talking to it, and a preset that
 # turns it on in every session where the distribution allows presets.
@@ -11,17 +11,17 @@
   exec,
 }:
 let
-  unit = "ferricast-receiver.service";
-  busName = "rs.sergioribera.ferricast.Receiver";
+  unit = "ferricast-service.service";
+  busName = "rs.sergioribera.ferricast.Service";
 in
-pkgs.runCommand "ferricast-receiver-session"
+pkgs.runCommand "ferricast-service-session"
   {
     passthru = { inherit unit busName; };
   }
   ''
     install -Dm644 /dev/stdin $out/lib/systemd/user/${unit} <<'EOF'
     [Unit]
-    Description=ferricast receiver: cast to this computer over AirPlay, Chromecast and Miracast
+    Description=ferricast service: cast to and from this computer over AirPlay, Chromecast and Miracast
     Documentation=https://github.com/SergioRibera/ferricast
     # Its windows and its sound live in the graphical session.
     PartOf=graphical-session.target
@@ -45,7 +45,7 @@ pkgs.runCommand "ferricast-receiver-session"
     SystemdService=${unit}
     EOF
 
-    install -Dm644 /dev/stdin $out/lib/systemd/user-preset/80-ferricast-receiver.preset <<'EOF'
+    install -Dm644 /dev/stdin $out/lib/systemd/user-preset/80-ferricast-service.preset <<'EOF'
     enable ${unit}
     EOF
   ''

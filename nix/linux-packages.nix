@@ -15,12 +15,12 @@
 # - ship a firewalld service and a ufw application profile for the ports
 #   in nix/ports.nix, which the administrator enables, and pin the
 #   per-stream servers to the range those name;
-# - with `session` (the receiver service, nix/receiver-service.nix), ship
+# - with `session` (the ferricast service, nix/service-session.nix), ship
 #   its systemd user unit, D-Bus activation file and preset, and apply the
 #   preset so the service starts with every graphical session.
 #
 # Every file outside /opt is named after the package, so `ferricast` and
-# `ferricast-receiver` install side by side.
+# `ferricast-service` install side by side.
 {
   pkgs,
   lib,

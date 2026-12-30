@@ -194,9 +194,7 @@
           drv = ferricast.bundled;
           inherit (nativeTarget) formats;
           packages = linuxPackages;
-          extra = lib.mapAttrs' (
-            format: lib.nameValuePair "${ferricast.receiver}-${format}"
-          ) receiverPackages;
+          extra = lib.mapAttrs' (format: lib.nameValuePair "${ferricast.service}-${format}") servicePackages;
         });
 
         # .deb and .rpm with the Miracast capabilities and the firewall
@@ -213,26 +211,26 @@
           }
         );
 
-        # The receiver service on its own (Linux): no tray, no desktop
-        # entry, configured over D-Bus, started with the graphical session.
-        receiverInfo = info // {
-          name = ferricast.receiver;
-          displayName = "ferricast receiver";
-          description = "Receive screen casts over AirPlay, Miracast and Chromecast as a session service, configured over D-Bus";
-          summary = "Cast receiver service for AirPlay, Miracast and Chromecast";
+        # The service on its own (Linux): no tray, no desktop entry,
+        # configured over D-Bus, started with the graphical session.
+        serviceInfo = info // {
+          name = ferricast.service;
+          displayName = "ferricast service";
+          description = "Send and receive screen casts over AirPlay, Miracast and Chromecast as a session service, configured over D-Bus";
+          summary = "Cast service for AirPlay, Miracast and Chromecast";
           desktopEntries = [ ];
           urlSchemes = [ ];
         };
-        receiverPackages = lib.optionalAttrs (buildable && pkgs.stdenv.hostPlatform.isLinux) (
+        servicePackages = lib.optionalAttrs (buildable && pkgs.stdenv.hostPlatform.isLinux) (
           import ./nix/linux-packages.nix {
             inherit
               pkgs
               lib
               bundler
               ;
-            info = receiverInfo;
-            drv = ferricast.receiverBundled;
-            session = ferricast.receiverSession "/opt/${ferricast.receiver}/bin/${ferricast.receiver}";
+            info = serviceInfo;
+            drv = ferricast.serviceBundled;
+            session = ferricast.serviceSession "/opt/${ferricast.service}/bin/${ferricast.service}";
           }
         );
 
@@ -324,12 +322,17 @@
               default = ferricast.wrapped;
               ${pname} = ferricast.wrapped;
               "${pname}-unwrapped" = ferricast.unwrapped;
+            }
+            // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+              ${ferricast.service} = ferricast.serviceWrapped;
+            }
+            // {
               # Built and pushed on its own so CI caches the dependencies.
               inherit (ferricast) cargoArtifacts;
             }
             // nativeBundles
             // lib.mapAttrs' (format: lib.nameValuePair "${pname}-${format}") linuxPackages
-            // lib.mapAttrs' (format: lib.nameValuePair "${ferricast.receiver}-${format}") receiverPackages
+            // lib.mapAttrs' (format: lib.nameValuePair "${ferricast.service}-${format}") servicePackages
           )
           // lib.optionalAttrs (system == "x86_64-linux") (
             windowsBundles
@@ -356,7 +359,11 @@
                       enable = true;
                       openFirewall = true;
                       miracast.capabilities = true;
-                      receiverService.enable = true;
+                    };
+                    services.ferricast = {
+                      enable = true;
+                      openFirewall = true;
+                      miracast.capabilities = true;
                     };
                     boot.loader.grub.enable = false;
                     fileSystems."/" = {
@@ -387,10 +394,13 @@
               == "${config.security.wrapperDir}/${pname} --autostart"
             ) "starting with the session skips the wrapper";
             assert lib.assertMsg (
-              lib.last config.systemd.user.services.ferricast-receiver.serviceConfig.ExecStart
-              == "${config.security.wrapperDir}/ferricast-receiver"
-              && config.security.wrappers.ferricast-receiver.capabilities == wrapper.capabilities
-            ) "the receiver service skips its wrapper";
+              lib.last config.systemd.user.services.ferricast-service.serviceConfig.ExecStart
+              == "${config.security.wrapperDir}/ferricast-service"
+              && config.security.wrappers.ferricast-service.capabilities == wrapper.capabilities
+            ) "the service skips its wrapper";
+            assert lib.assertMsg (
+              config.systemd.user.services.ferricast-service.environment.FERRICAST_PORT_MIN == "7300"
+            ) "the stream ports do not reach the service";
             pkgs.runCommand "${pname}-nixos-module-check"
               {
                 nativeBuildInputs = [ pkgs.patchelf ];
@@ -468,6 +478,7 @@
       # `pkgs.ferricast`, for configurations that list their own packages.
       overlays.default = final: _prev: {
         ferricast = self.packages.${final.stdenv.hostPlatform.system}.default;
+        ferricast-service = self.packages.${final.stdenv.hostPlatform.system}.ferricast-service;
       };
     };
 }

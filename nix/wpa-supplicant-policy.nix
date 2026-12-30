@@ -20,4 +20,5 @@ in
       <allow receive_sender="fi.w1.wpa_supplicant1" receive_type="signal"/>
     </policy>
   </busconfig>
-'').overrideAttrs { passthru = { inherit group; }; }
+'').overrideAttrs
+  { passthru = { inherit group; }; }
