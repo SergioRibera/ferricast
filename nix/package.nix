@@ -1,6 +1,8 @@
 # Native desktop build of the `ferricast-gui` binary (crane) for Linux and
 # macOS, shipped as `ferricast`: the name the desktop entry and the D-Bus
-# activation use. Windows is cross-built in nix/windows.nix.
+# activation use. On Linux the same build makes `ferricast-receiver`, the
+# receiver service with no tray, configured over D-Bus. Windows is
+# cross-built in nix/windows.nix.
 {
   pkgs,
   lib,
@@ -12,6 +14,7 @@ let
   inherit (manifest.package) version;
   pname = "ferricast";
   crate = "ferricast-gui";
+  receiver = "ferricast-receiver";
   inherit (pkgs.stdenv.hostPlatform) isLinux isDarwin;
 
   prebuilt = pkgs.callPackage ./prebuilt.nix { inherit system; };
@@ -70,7 +73,8 @@ let
     # Read from the repository, not from `src`: no build at evaluation.
     cargoLock = ../Cargo.lock;
     cargoToml = ../crates/gui/Cargo.toml;
-    cargoExtraArgs = "--locked -p ${crate} --bin ${crate}";
+    cargoExtraArgs =
+      "--locked -p ${crate} --bin ${crate}" + lib.optionalString isLinux " --bin ${receiver}";
     doCheck = false;
 
     nativeBuildInputs = with pkgs; [
@@ -141,6 +145,10 @@ let
     startupWMClass = pname;
   };
 
+  # The receiver service's systemd unit, D-Bus activation and preset,
+  # starting `exec`.
+  receiverSession = exec: import ./receiver-service.nix { inherit pkgs exec; };
+
   # The binary the NixOS module grants network capabilities to (Miracast
   # builds its Wi-Fi Direct group: addresses, DHCP). The capability wrapper
   # drops LD_LIBRARY_PATH before it runs the program, so what the shell
@@ -153,9 +161,11 @@ let
         inherit (unwrapped) meta;
       }
       ''
-        install -Dm755 ${unwrapped}/bin/${pname} $out/bin/${pname}
-        bin=$out/bin/${pname}
-        patchelf --set-rpath "/run/opengl-driver/lib:${lib.makeLibraryPath dlopenLibs}:$(patchelf --print-rpath "$bin")" "$bin"
+        for name in ${pname} ${receiver}; do
+          install -Dm755 ${unwrapped}/bin/$name $out/bin/$name
+          bin=$out/bin/$name
+          patchelf --set-rpath "/run/opengl-driver/lib:${lib.makeLibraryPath dlopenLibs}:$(patchelf --print-rpath "$bin")" "$bin"
+        done
       '';
 
   # `/run/opengl-driver/lib` first: on NixOS it holds the proprietary
@@ -166,11 +176,16 @@ let
         {
           nativeBuildInputs = [ pkgs.makeWrapper ];
           inherit (unwrapped) meta;
-          passthru = { inherit unwrapped capable; };
+          passthru = { inherit unwrapped capable receiverSession; };
         }
         ''
-          makeWrapper ${unwrapped}/bin/${pname} $out/bin/${pname} \
-            --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib:${lib.makeLibraryPath dlopenLibs}
+          for name in ${pname} ${receiver}; do
+            makeWrapper ${unwrapped}/bin/$name $out/bin/$name \
+              --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib:${lib.makeLibraryPath dlopenLibs}
+          done
+          # The receiver service's unit, activation file and preset.
+          cp -r --no-preserve=mode ${receiverSession "@out@/bin/${receiver}"}/. $out/
+          find $out/lib/systemd $out/share/dbus-1 -type f -exec sed -i "s|@out@|$out|g" {} +
           # What a desktop needs to list the app once it is installed.
           install -Dm644 -t $out/share/applications ${desktopItem}/share/applications/*
           mkdir -p $out/share/icons
@@ -213,16 +228,17 @@ let
   # FFmpeg and BlueZ behind it), libva and X11 in that closure although the
   # host provides them. Keeping only the RPATH entries that resolve a
   # NEEDED library the host does not provide leaves libstdc++ and x264.
-  bundled =
+  bundledBinary =
+    name:
     if isLinux then
-      pkgs.runCommand "${pname}-bundled-${version}"
+      pkgs.runCommand "${name}-bundled-${version}"
         {
           nativeBuildInputs = [ pkgs.patchelf ];
           inherit (unwrapped) meta;
         }
         ''
-          install -Dm755 ${unwrapped}/bin/${pname} $out/bin/${pname}
-          bin=$out/bin/${pname}
+          install -Dm755 ${unwrapped}/bin/${name} $out/bin/${name}
+          bin=$out/bin/${name}
           keep=()
           for needed in $(patchelf --print-needed "$bin"); do
             case "$needed" in
@@ -239,6 +255,10 @@ let
         ''
     else
       unwrapped;
+  bundled = bundledBinary pname;
+  # The receiver service alone, for its own packages (Linux).
+  receiverBundled = bundledBinary receiver;
+
 in
 {
   inherit
@@ -249,6 +269,9 @@ in
     capable
     wrapped
     bundled
+    receiver
+    receiverBundled
+    receiverSession
     hostLibs
     prebuilt
     src

@@ -15,6 +15,8 @@ let
   caps = cfg.miracast.capabilities;
   supplicantPolicy = import ./wpa-supplicant-policy.nix { inherit pkgs; };
   wrapperPath = "${config.security.wrapperDir}/${name}";
+  receiver = "ferricast-receiver";
+  receiverWrapperPath = "${config.security.wrapperDir}/${receiver}";
   appId = "rs.sergioribera.ferricast";
 
   portVars = lib.optionalAttrs (cfg.streamPorts != null) {
@@ -119,6 +121,23 @@ in
       '';
     };
 
+    receiverService.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Run the receiver service, `ferricast-receiver`, in every
+        graphical session: what makes this computer a cast target, with no
+        tray icon and no window until a cast arrives. It asks for
+        confirmation through a notification and is configured over the
+        session bus (`rs.sergioribera.ferricast.Receiver`), for instance
+        from a settings panel. While it runs the desktop app leaves
+        reception to it.
+
+        With `miracast.capabilities` it runs from its own security
+        wrapper, {file}`/run/wrappers/bin/ferricast-receiver`.
+      '';
+    };
+
     streamPorts = lib.mkOption {
       type = lib.types.nullOr (
         lib.types.submodule {
@@ -169,6 +188,38 @@ in
           allowedUDPPortRanges = lib.optional (cfg.streamPorts != null) cfg.streamPorts;
         };
       }
+
+      # The package's unit and D-Bus activation file, with the program the
+      # module chose and the session it starts with.
+      (lib.mkIf cfg.receiverService.enable {
+        assertions = [
+          {
+            assertion = cfg.package ? receiverSession;
+            message = "programs.ferricast.receiverService needs a package with the receiver service, like the flake's.";
+          }
+        ];
+        systemd.packages = [ cfg.package ];
+        services.dbus.packages = [ cfg.package ];
+        systemd.user.services.${receiver} = {
+          overrideStrategy = "asDropin";
+          wantedBy = [ "graphical-session.target" ];
+          environment = lib.mkIf (!caps) portVars;
+          serviceConfig.ExecStart = [
+            ""
+            (if caps then receiverWrapperPath else "${cfg.package}/bin/${receiver}")
+          ];
+        };
+      })
+
+      (lib.mkIf (cfg.receiverService.enable && caps) {
+        security.wrappers.${receiver} = {
+          owner = "root";
+          group = "root";
+          setuid = false;
+          capabilities = "cap_net_admin,cap_net_raw,cap_net_bind_service+ep";
+          source = "${cfg.package.capable}/bin/${receiver}";
+        };
+      })
 
       (lib.mkIf cfg.miracast.wifiDirect {
         services.dbus.packages = [ supplicantPolicy ];

@@ -14,13 +14,20 @@
 #   wpa_supplicant (Wi-Fi Direct), and create that group, empty;
 # - ship a firewalld service and a ufw application profile for the ports
 #   in nix/ports.nix, which the administrator enables, and pin the
-#   per-stream servers to the range those name.
+#   per-stream servers to the range those name;
+# - with `session` (the receiver service, nix/receiver-service.nix), ship
+#   its systemd user unit, D-Bus activation file and preset, and apply the
+#   preset so the service starts with every graphical session.
+#
+# Every file outside /opt is named after the package, so `ferricast` and
+# `ferricast-receiver` install side by side.
 {
   pkgs,
   lib,
   bundler,
   info,
   drv,
+  session ? null,
 }:
 let
   inherit (info) name version;
@@ -67,6 +74,7 @@ let
 
   supplicantPolicy = import ./wpa-supplicant-policy.nix { inherit pkgs; };
   supplicantPolicyFile = "share/dbus-1/system.d/${group}-wpa_supplicant.conf";
+  supplicantPolicyDst = "/usr/share/dbus-1/system.d/${name}-wpa_supplicant.conf";
   inherit (supplicantPolicy) group;
 
   # The system bus reads its policies again: dbus-broker (Fedora, Arch)
@@ -76,9 +84,22 @@ let
       >/dev/null 2>&1 || true
   '';
 
+  # Turned on for every user's session through its preset, and off again
+  # only when the package goes (rpm: 0 left; deb: remove or purge), not
+  # on an upgrade.
+  sessionPostinstall = lib.optionalString (session != null) ''
+    systemctl --global preset ${session.unit} >/dev/null 2>&1 || true
+  '';
+  sessionPostremove = lib.optionalString (session != null) ''
+    case "$1" in
+      0 | remove | purge) systemctl --global disable ${session.unit} >/dev/null 2>&1 || true ;;
+    esac
+  '';
+
   postremove = pkgs.writeText "${name}-postremove.sh" ''
     #!/bin/sh
     ${reloadBus}
+    ${sessionPostremove}
     exit 0
   '';
 
@@ -108,6 +129,7 @@ let
       echo "${name}: could not grant the capabilities Miracast needs to receive." >&2
       echo "${name}: try: sudo setcap $caps $bin" >&2
     fi
+    ${sessionPostinstall}
     exit 0
   '';
 
@@ -245,7 +267,7 @@ let
         }
         {
           src = "${supplicantPolicy}/${supplicantPolicyFile}";
-          dst = "/usr/${supplicantPolicyFile}";
+          dst = supplicantPolicyDst;
           file_info.mode = 420;
         }
         {
@@ -260,8 +282,23 @@ let
           file_info.mode = 420;
         }
       ]
-      ++ formats.${packager}.contents;
+      ++ formats.${packager}.contents
+      ++ sessionContents;
     };
+
+  sessionContents = lib.optionals (session != null) (
+    map
+      (path: {
+        src = "${session}/${path}";
+        dst = "/usr/${path}";
+        file_info.mode = 420;
+      })
+      [
+        "lib/systemd/user/${session.unit}"
+        "lib/systemd/user-preset/80-${name}.preset"
+        "share/dbus-1/services/${session.busName}.service"
+      ]
+  );
 
   mkPackage =
     packager:
@@ -280,6 +317,11 @@ let
       ''
         tar -xzf ${tarball}/${tarball.passthru.outFile}
         mv ${name}-${version} stage
+        mkdir -p stage/usr
+        ${lib.optionalString (session != null) ''
+          # The icons belong to the app's package; both install together.
+          rm -rf stage/usr/share/icons
+        ''}
         chmod -R u+w,go-w stage
         patchelf --set-rpath ${prefix}/lib stage${bin}
         find stage -exec touch -h -d @315532800 {} +
