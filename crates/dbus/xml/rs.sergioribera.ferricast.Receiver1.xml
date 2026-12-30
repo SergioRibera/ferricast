@@ -33,6 +33,30 @@
     <property name="MiracastReleaseWifi" type="b" access="readwrite"/>
     <!-- (min, max); (0, 0) lets the system pick. -->
     <property name="PortRange" type="(qq)" access="readwrite"/>
+    <!-- Sending. Codec orders are comma-separated backend names; an
+         empty string picks one automatically. -->
+    <property name="CastStreaming" type="b" access="readwrite"/>
+    <property name="VideoEncodeOrder" type="s" access="readwrite"/>
+    <property name="H265EncodeOrder" type="s" access="readwrite"/>
+    <property name="OpusEncodeOrder" type="s" access="readwrite"/>
+    <property name="CaptureMonitor" type="s" access="readwrite"/>
+    <property name="CaptureAudio" type="b" access="readwrite"/>
+    <property name="CaptureSource" type="s" access="readwrite"/>
+    <!-- Receiving: decoders and GPU. -->
+    <property name="H264DecodeOrder" type="s" access="readwrite"/>
+    <property name="H265DecodeOrder" type="s" access="readwrite"/>
+    <property name="AacDecoder" type="s" access="readwrite"/>
+    <property name="CodecSelectionCache" type="b" access="readwrite"/>
+    <property name="Gpu" type="s" access="readwrite"/>
+    <!-- The reception screen. -->
+    <property name="ReceptionMonitor" type="s" access="readwrite"/>
+    <property name="ReceptionOpenAtStart" type="b" access="readwrite"/>
+    <property name="ReceptionWaiting" type="s" access="readwrite"/>
+    <property name="ReceptionInterval" type="u" access="readwrite"/>
+    <property name="ReceptionShuffle" type="b" access="readwrite"/>
+    <property name="ReceptionVideoSound" type="b" access="readwrite"/>
+    <property name="GalleryCacheSize" type="u" access="readwrite"/>
+    <property name="GalleryCacheDays" type="u" access="readwrite"/>
     <!-- "off", "advertising" or "receiving". -->
     <property name="State" type="s" access="read"/>
     <!-- (id, sender, protocol, address) -->

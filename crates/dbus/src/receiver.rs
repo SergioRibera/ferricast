@@ -168,6 +168,126 @@ pub trait Receiver {
     #[zbus(property)]
     fn set_port_range(&self, value: (u16, u16)) -> zbus::Result<()>;
 
+    /// Offer Cast Streaming (RTP mirror) to Chromecasts that support it; off sends every cast over HLS.
+    #[zbus(property)]
+    fn cast_streaming(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn set_cast_streaming(&self, value: bool) -> zbus::Result<()>;
+
+    /// H.264 encoders to try, in order, comma separated; empty picks one automatically.
+    #[zbus(property)]
+    fn video_encode_order(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_video_encode_order(&self, value: &str) -> zbus::Result<()>;
+
+    /// H.265 encoders to try, in order; empty picks one automatically.
+    #[zbus(property)]
+    fn h265_encode_order(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_h265_encode_order(&self, value: &str) -> zbus::Result<()>;
+
+    /// Opus encoders to try, in order; empty picks one automatically.
+    #[zbus(property)]
+    fn opus_encode_order(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_opus_encode_order(&self, value: &str) -> zbus::Result<()>;
+
+    /// Monitor a cast captures by default, by name; empty is the primary one.
+    #[zbus(property)]
+    fn capture_monitor(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_capture_monitor(&self, value: &str) -> zbus::Result<()>;
+
+    /// Send the system sound with the screen.
+    #[zbus(property)]
+    fn capture_audio(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn set_capture_audio(&self, value: bool) -> zbus::Result<()>;
+
+    /// What a cast captures when nothing else says: `screen` or `window`.
+    #[zbus(property)]
+    fn capture_source(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_capture_source(&self, value: &str) -> zbus::Result<()>;
+
+    /// H.264 decoders to try, in order; empty picks one automatically.
+    #[zbus(property)]
+    fn h264_decode_order(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_h264_decode_order(&self, value: &str) -> zbus::Result<()>;
+
+    /// H.265 decoders to try, in order; empty picks one automatically.
+    #[zbus(property)]
+    fn h265_decode_order(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_h265_decode_order(&self, value: &str) -> zbus::Result<()>;
+
+    /// AAC decoders to try, in order; empty picks one automatically.
+    #[zbus(property)]
+    fn aac_decoder(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_aac_decoder(&self, value: &str) -> zbus::Result<()>;
+
+    /// Remember the codec backend that worked for a stream and try it first next time.
+    #[zbus(property)]
+    fn codec_selection_cache(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn set_codec_selection_cache(&self, value: bool) -> zbus::Result<()>;
+
+    /// GPU that decodes and draws, in the `--gpu` grammar; empty picks one automatically. Applies from the next start.
+    #[zbus(property)]
+    fn gpu(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_gpu(&self, value: &str) -> zbus::Result<()>;
+
+    /// Monitor the reception screen and the casts open on, by name; empty is the primary one.
+    #[zbus(property)]
+    fn reception_monitor(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_reception_monitor(&self, value: &str) -> zbus::Result<()>;
+
+    /// Show the reception screen full screen from the start, not only when a cast arrives.
+    #[zbus(property)]
+    fn reception_open_at_start(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn set_reception_open_at_start(&self, value: bool) -> zbus::Result<()>;
+
+    /// What the reception screen shows while no one casts: `gallery` or `clock`.
+    #[zbus(property)]
+    fn reception_waiting(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_reception_waiting(&self, value: &str) -> zbus::Result<()>;
+
+    /// Seconds each gallery picture stays: 10, 30, 60 or 300.
+    #[zbus(property)]
+    fn reception_interval(&self) -> zbus::Result<u32>;
+    #[zbus(property)]
+    fn set_reception_interval(&self, value: u32) -> zbus::Result<()>;
+
+    /// Show the gallery in random order.
+    #[zbus(property)]
+    fn reception_shuffle(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn set_reception_shuffle(&self, value: bool) -> zbus::Result<()>;
+
+    /// Play the sound of gallery videos.
+    #[zbus(property)]
+    fn reception_video_sound(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn set_reception_video_sound(&self, value: bool) -> zbus::Result<()>;
+
+    /// MiB downloaded gallery pictures may take: 512, 1024, 2048, 5120, or 0 for no limit.
+    #[zbus(property)]
+    fn gallery_cache_size(&self) -> zbus::Result<u32>;
+    #[zbus(property)]
+    fn set_gallery_cache_size(&self, value: u32) -> zbus::Result<()>;
+
+    /// Days an unused gallery download stays: 7, 30, 90, or 0 for ever.
+    #[zbus(property)]
+    fn gallery_cache_days(&self) -> zbus::Result<u32>;
+    #[zbus(property)]
+    fn set_gallery_cache_days(&self, value: u32) -> zbus::Result<()>;
+
     /// `off`, `advertising` or `receiving` (see [`state`]).
     #[zbus(property)]
     fn state(&self) -> zbus::Result<String>;

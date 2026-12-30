@@ -14,7 +14,7 @@ use zbus::fdo;
 use zbus::fdo::RequestNameFlags;
 use zbus::object_server::{InterfaceRef, SignalEmitter};
 
-use crate::config::Settings;
+use crate::config::{CacheKeep, CacheSize, Interval, Settings, SourceKind, Waiting};
 use crate::live;
 use crate::services::SharedManager;
 
@@ -189,6 +189,34 @@ fn sender_name(remote: &RemoteSender) -> String {
         .name
         .clone()
         .unwrap_or_else(|| remote.addr.to_string())
+}
+
+/// A setting that is a name or an order list, empty when unset.
+fn order(value: Option<&String>) -> String {
+    value.cloned().unwrap_or_default()
+}
+
+/// Unset for empty text, so the automatic choice applies.
+fn optional(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn invalid(expected: &str, got: &impl std::fmt::Display) -> fdo::Error {
+    fdo::Error::InvalidArgs(format!("expected {expected}, got {got}"))
+}
+
+/// A setting with a few allowed numbers, as the wire carries it.
+fn wire_number(value: impl Into<i64>) -> u32 {
+    u32::try_from(value.into()).unwrap_or(0)
+}
+
+/// The choice among `all` that is `value` on the wire.
+fn choose<T: Copy + Into<i64>>(all: &[T], value: u32, expected: &str) -> fdo::Result<T> {
+    all.iter()
+        .copied()
+        .find(|choice| (*choice).into() == i64::from(value))
+        .ok_or_else(|| invalid(expected, &value))
 }
 
 fn session_id(id: &str) -> fdo::Result<Uuid> {
@@ -437,6 +465,233 @@ impl ReceiverBus {
             s.protocols.port_min = range.map(|(min, _)| min);
             s.protocols.port_max = range.map(|(_, max)| max);
         });
+        Ok(())
+    }
+
+    #[zbus(property)]
+    fn cast_streaming(&self) -> bool {
+        self.settings.protocols.cast_streaming
+    }
+
+    #[zbus(property)]
+    fn set_cast_streaming(&mut self, value: bool) {
+        self.edit(move |s| s.protocols.cast_streaming = value);
+    }
+
+    #[zbus(property)]
+    fn video_encode_order(&self) -> String {
+        order(self.settings.codecs.video_encode_order.as_ref())
+    }
+
+    #[zbus(property)]
+    fn set_video_encode_order(&mut self, value: &str) {
+        let value = optional(value);
+        self.edit(move |s| s.codecs.video_encode_order.clone_from(&value));
+    }
+
+    #[zbus(property)]
+    fn h265_encode_order(&self) -> String {
+        order(self.settings.codecs.h265_encode_order.as_ref())
+    }
+
+    #[zbus(property)]
+    fn set_h265_encode_order(&mut self, value: &str) {
+        let value = optional(value);
+        self.edit(move |s| s.codecs.h265_encode_order.clone_from(&value));
+    }
+
+    #[zbus(property)]
+    fn opus_encode_order(&self) -> String {
+        order(self.settings.codecs.opus_encode_order.as_ref())
+    }
+
+    #[zbus(property)]
+    fn set_opus_encode_order(&mut self, value: &str) {
+        let value = optional(value);
+        self.edit(move |s| s.codecs.opus_encode_order.clone_from(&value));
+    }
+
+    #[zbus(property)]
+    fn capture_monitor(&self) -> String {
+        order(self.settings.capture.default_monitor.as_ref())
+    }
+
+    #[zbus(property)]
+    fn set_capture_monitor(&mut self, value: &str) {
+        let value = optional(value);
+        self.edit(move |s| s.capture.default_monitor.clone_from(&value));
+    }
+
+    #[zbus(property)]
+    fn capture_audio(&self) -> bool {
+        self.settings.capture.include_audio
+    }
+
+    #[zbus(property)]
+    fn set_capture_audio(&mut self, value: bool) {
+        self.edit(move |s| s.capture.include_audio = value);
+    }
+
+    #[zbus(property)]
+    fn capture_source(&self) -> String {
+        <&'static str>::from(self.settings.capture.source_kind).to_owned()
+    }
+
+    #[zbus(property)]
+    fn set_capture_source(&mut self, value: &str) -> fdo::Result<()> {
+        let kind = match value {
+            "screen" => SourceKind::Screen,
+            "window" => SourceKind::Window,
+            _ => return Err(invalid("screen or window", &value)),
+        };
+        self.edit(move |s| s.capture.source_kind = kind);
+        Ok(())
+    }
+
+    #[zbus(property)]
+    fn h264_decode_order(&self) -> String {
+        order(self.settings.codecs.h264_decode_backend.as_ref())
+    }
+
+    #[zbus(property)]
+    fn set_h264_decode_order(&mut self, value: &str) {
+        let value = optional(value);
+        self.edit(move |s| s.codecs.h264_decode_backend.clone_from(&value));
+    }
+
+    #[zbus(property)]
+    fn h265_decode_order(&self) -> String {
+        order(self.settings.codecs.h265_decode_order.as_ref())
+    }
+
+    #[zbus(property)]
+    fn set_h265_decode_order(&mut self, value: &str) {
+        let value = optional(value);
+        self.edit(move |s| s.codecs.h265_decode_order.clone_from(&value));
+    }
+
+    #[zbus(property)]
+    fn aac_decoder(&self) -> String {
+        order(self.settings.codecs.aac_decoder.as_ref())
+    }
+
+    #[zbus(property)]
+    fn set_aac_decoder(&mut self, value: &str) {
+        let value = optional(value);
+        self.edit(move |s| s.codecs.aac_decoder.clone_from(&value));
+    }
+
+    #[zbus(property)]
+    fn codec_selection_cache(&self) -> bool {
+        self.settings.codecs.selection_cache
+    }
+
+    #[zbus(property)]
+    fn set_codec_selection_cache(&mut self, value: bool) {
+        self.edit(move |s| s.codecs.selection_cache = value);
+    }
+
+    #[zbus(property)]
+    fn gpu(&self) -> String {
+        order(self.settings.gpu.preference.as_ref())
+    }
+
+    #[zbus(property)]
+    fn set_gpu(&mut self, value: &str) {
+        let value = optional(value);
+        self.edit(move |s| s.gpu.preference.clone_from(&value));
+    }
+
+    #[zbus(property)]
+    fn reception_monitor(&self) -> String {
+        order(self.settings.reception.monitor.as_ref())
+    }
+
+    #[zbus(property)]
+    fn set_reception_monitor(&mut self, value: &str) {
+        let value = optional(value);
+        self.edit(move |s| s.reception.monitor.clone_from(&value));
+    }
+
+    #[zbus(property)]
+    fn reception_open_at_start(&self) -> bool {
+        self.settings.reception.open_at_start
+    }
+
+    #[zbus(property)]
+    fn set_reception_open_at_start(&mut self, value: bool) {
+        self.edit(move |s| s.reception.open_at_start = value);
+    }
+
+    #[zbus(property)]
+    fn reception_waiting(&self) -> String {
+        <&'static str>::from(self.settings.reception.waiting).to_owned()
+    }
+
+    #[zbus(property)]
+    fn set_reception_waiting(&mut self, value: &str) -> fdo::Result<()> {
+        let waiting = match value {
+            "gallery" => Waiting::Gallery,
+            "clock" => Waiting::Clock,
+            _ => return Err(invalid("gallery or clock", &value)),
+        };
+        self.edit(move |s| s.reception.waiting = waiting);
+        Ok(())
+    }
+
+    #[zbus(property)]
+    fn reception_interval(&self) -> u32 {
+        wire_number(self.settings.reception.interval)
+    }
+
+    #[zbus(property)]
+    fn set_reception_interval(&mut self, value: u32) -> fdo::Result<()> {
+        let interval = choose(&Interval::ALL, value, "10, 30, 60 or 300")?;
+        self.edit(move |s| s.reception.interval = interval);
+        Ok(())
+    }
+
+    #[zbus(property)]
+    fn reception_shuffle(&self) -> bool {
+        self.settings.reception.shuffle
+    }
+
+    #[zbus(property)]
+    fn set_reception_shuffle(&mut self, value: bool) {
+        self.edit(move |s| s.reception.shuffle = value);
+    }
+
+    #[zbus(property)]
+    fn reception_video_sound(&self) -> bool {
+        self.settings.reception.video_sound
+    }
+
+    #[zbus(property)]
+    fn set_reception_video_sound(&mut self, value: bool) {
+        self.edit(move |s| s.reception.video_sound = value);
+    }
+
+    #[zbus(property)]
+    fn gallery_cache_size(&self) -> u32 {
+        wire_number(self.settings.reception.cache_size)
+    }
+
+    #[zbus(property)]
+    fn set_gallery_cache_size(&mut self, value: u32) -> fdo::Result<()> {
+        let size = choose(&CacheSize::ALL, value, "512, 1024, 2048, 5120 or 0")?;
+        self.edit(move |s| s.reception.cache_size = size);
+        Ok(())
+    }
+
+    #[zbus(property)]
+    fn gallery_cache_days(&self) -> u32 {
+        wire_number(self.settings.reception.cache_keep)
+    }
+
+    #[zbus(property)]
+    fn set_gallery_cache_days(&mut self, value: u32) -> fdo::Result<()> {
+        let keep = choose(&CacheKeep::ALL, value, "7, 30, 90 or 0")?;
+        self.edit(move |s| s.reception.cache_keep = keep);
         Ok(())
     }
 
