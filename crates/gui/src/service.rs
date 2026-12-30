@@ -72,10 +72,13 @@ async fn start() -> anyhow::Result<(Service, zbus::Connection, Arc<istmo_core::R
         .await
         .inspect_err(|err| tracing::warn!("settings store unavailable: {err}; using defaults"))
         .ok();
-    let settings = match &settings_store {
+    let mut settings = match &settings_store {
         Some(store) => store.load_seeded(&istmo.runtime).await,
         None => Settings::default(),
     };
+    // A notification is how the service asks whether to accept a cast; it
+    // has no window to ask from instead.
+    settings.general.notifications = true;
     recorder::apply(&settings.diagnostics);
     live::set_flags(live::Flags::default());
     live::apply_process(&settings);
