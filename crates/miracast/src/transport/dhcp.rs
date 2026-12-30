@@ -41,6 +41,12 @@ const LEASE_SECS: u32 = 3600;
 /// each one is repeated.
 const CLIENT_ATTEMPTS: usize = 5;
 const CLIENT_RETRY: Duration = Duration::from_secs(2);
+/// How long a group interface that went down mid-exchange gets to come
+/// back by itself, as after a hardware address change, before it is
+/// raised again here. The supplicant ending a group takes the
+/// interface down first and removes it well within this.
+const LINK_COMEBACK: Duration = Duration::from_secs(2);
+const LINK_POLL: Duration = Duration::from_millis(100);
 const MAX_MESSAGE_BYTES: usize = 1500;
 
 #[derive(Debug, Error)]
@@ -65,12 +71,60 @@ pub enum DhcpError {
     Encode(#[from] dhcproto::error::EncodeError),
     #[error("no DHCP {phase} on {iface}")]
     Timeout { phase: &'static str, iface: String },
+    #[error("{iface} disappeared while waiting for the DHCP {phase}: the Wi-Fi Direct group ended")]
+    GroupGone { phase: &'static str, iface: String },
+    #[error(
+        "no DHCP {phase} on {iface}: the interface went down {drops} time(s) while waiting \
+         for it, so another program on this host is taking it down"
+    )]
+    LinkUnstable {
+        phase: &'static str,
+        iface: String,
+        drops: usize,
+    },
     #[error("the DHCP server on {iface} refused the address it offered")]
     Nak { iface: String },
     #[error("the lease on {iface} does not say who the group owner is")]
     NoOwner { iface: String },
     #[error("no device asked for an address on {iface} within {after:?}")]
     NoClient { iface: String, after: Duration },
+}
+
+impl DhcpError {
+    /// Whether the interface stopped carrying frames: taken down, or
+    /// removed with its group.
+    fn is_link_loss(&self) -> bool {
+        let Self::Io { source, .. } = self else {
+            return false;
+        };
+        matches!(
+            source.raw_os_error().map(nix::errno::Errno::from_i32),
+            Some(
+                nix::errno::Errno::ENETDOWN | nix::errno::Errno::ENODEV | nix::errno::Errno::ENXIO
+            )
+        )
+    }
+}
+
+/// Where an interface stands, as the kernel lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkState {
+    Up,
+    Down,
+    Gone,
+}
+
+impl LinkState {
+    fn of(iface: &str) -> io::Result<Self> {
+        let flags = nix::ifaddrs::getifaddrs()?
+            .find(|address| address.interface_name == iface)
+            .map(|address| address.flags);
+        Ok(match flags {
+            None => Self::Gone,
+            Some(flags) if flags.contains(nix::net::if_::InterfaceFlags::IFF_UP) => Self::Up,
+            Some(_) => Self::Down,
+        })
+    }
 }
 
 /// What a group owner's DHCP server granted.
@@ -398,12 +452,16 @@ impl<'a> Client<'a> {
     fn new(iface: &'a str) -> Result<Self, DhcpError> {
         Ok(Self {
             iface,
-            wire: Wire::open(iface).map_err(|source| DhcpError::Io {
-                step: "opening the DHCP socket",
-                iface: iface.to_owned(),
-                source,
-            })?,
+            wire: Self::wire(iface)?,
             xid: rand::random(),
+        })
+    }
+
+    fn wire(iface: &str) -> Result<Wire, DhcpError> {
+        Wire::open(iface).map_err(|source| DhcpError::Io {
+            step: "opening the DHCP socket",
+            iface: iface.to_owned(),
+            source,
         })
     }
 
@@ -425,13 +483,63 @@ impl<'a> Client<'a> {
         message
     }
 
-    /// Sends `request` until the server answers it with a `want`.
+    /// Sends the request `build` makes until the server answers it
+    /// with a `want`. The request is made again for every attempt: a
+    /// link that went down in between may be back with another
+    /// hardware address.
     async fn exchange(
+        &mut self,
+        build: impl Fn(&Self) -> Message,
+        want: MessageType,
+        phase: &'static str,
+    ) -> Result<Message, DhcpError> {
+        let mut drops = 0usize;
+        for attempt in 0..CLIENT_ATTEMPTS {
+            let mut request = build(self);
+            // Asked to answer directly and by broadcast in turn: an
+            // owner may only get one of the two through to a client
+            // that has no address yet.
+            request.set_flags(if attempt % 2 == 0 {
+                Flags::default()
+            } else {
+                Flags::default().set_broadcast()
+            });
+            match self.attempt(&request, want, phase, attempt).await {
+                Ok(Some(answer)) => return Ok(answer),
+                Ok(None) => {}
+                Err(error) if error.is_link_loss() => {
+                    drops += 1;
+                    tracing::warn!(
+                        iface = self.iface,
+                        phase,
+                        %error,
+                        "miracast dhcp: the group interface went down mid-exchange"
+                    );
+                    self.recover(phase).await?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let iface = self.iface.to_owned();
+        Err(if drops == 0 {
+            DhcpError::Timeout { phase, iface }
+        } else {
+            DhcpError::LinkUnstable {
+                phase,
+                iface,
+                drops,
+            }
+        })
+    }
+
+    /// One request and the wait for its answer. `None` when none came.
+    async fn attempt(
         &self,
         request: &Message,
         want: MessageType,
         phase: &'static str,
-    ) -> Result<Message, DhcpError> {
+        attempt: usize,
+    ) -> Result<Option<Message>, DhcpError> {
         let io = |source| DhcpError::Io {
             step: "talking to the DHCP server",
             iface: self.iface.to_owned(),
@@ -445,77 +553,101 @@ impl<'a> Client<'a> {
             Frame::BROADCAST_MAC,
             SocketAddrV4::new(Ipv4Addr::BROADCAST, SERVER_PORT),
         );
-        let mut request = request.clone();
+        let frame = Frame::udp(here, everyone, &encode(request)?)
+            .ok_or_else(|| io(io::ErrorKind::InvalidInput.into()))?;
+        self.wire.send(&frame).await.map_err(io)?;
         let mut buffer = vec![0u8; Frame::MAX_BYTES];
-        for attempt in 0..CLIENT_ATTEMPTS {
-            // Asked to answer directly and by broadcast in turn: an
-            // owner may only get one of the two through to a client
-            // that has no address yet.
-            request.set_flags(if attempt % 2 == 0 {
-                Flags::default()
-            } else {
-                Flags::default().set_broadcast()
-            });
-            let frame = Frame::udp(here, everyone, &encode(&request)?)
-                .ok_or_else(|| io(io::ErrorKind::InvalidInput.into()))?;
-            self.wire.send(&frame).await.map_err(io)?;
-            let mut heard = 0usize;
-            let answer = async {
-                loop {
-                    let len = self.wire.recv(&mut buffer).await.map_err(io)?;
-                    heard += 1;
-                    let Some(message) = buffer
-                        .get(..len)
-                        .and_then(|frame| Frame::payload(frame, SERVER_PORT, CLIENT_PORT))
-                        .and_then(|datagram| Message::decode(&mut Decoder::new(datagram)).ok())
-                    else {
-                        continue;
-                    };
-                    if message.xid() != self.xid {
-                        continue;
-                    }
-                    match message.opts().msg_type() {
-                        Some(kind) if kind == want => return Ok(message),
-                        Some(MessageType::Nak) => {
-                            return Err(DhcpError::Nak {
-                                iface: self.iface.to_owned(),
-                            });
-                        }
-                        _ => {}
-                    }
+        let mut heard = 0usize;
+        let answer = async {
+            loop {
+                let len = self.wire.recv(&mut buffer).await.map_err(io)?;
+                heard += 1;
+                let Some(message) = buffer
+                    .get(..len)
+                    .and_then(|frame| Frame::payload(frame, SERVER_PORT, CLIENT_PORT))
+                    .and_then(|datagram| Message::decode(&mut Decoder::new(datagram)).ok())
+                else {
+                    continue;
+                };
+                if message.xid() != self.xid {
+                    continue;
                 }
-            };
-            if let Ok(answer) = tokio::time::timeout(CLIENT_RETRY, answer).await {
-                return answer;
+                match message.opts().msg_type() {
+                    Some(kind) if kind == want => return Ok(message),
+                    Some(MessageType::Nak) => {
+                        return Err(DhcpError::Nak {
+                            iface: self.iface.to_owned(),
+                        });
+                    }
+                    _ => {}
+                }
             }
-            tracing::debug!(
-                iface = self.iface,
-                phase,
-                attempt,
-                heard,
-                "miracast dhcp: no answer among the frames heard"
-            );
+        };
+        if let Ok(answer) = tokio::time::timeout(CLIENT_RETRY, answer).await {
+            return answer.map(Some);
         }
-        Err(DhcpError::Timeout {
+        tracing::debug!(
+            iface = self.iface,
             phase,
-            iface: self.iface.to_owned(),
-        })
+            attempt,
+            heard,
+            "miracast dhcp: no answer among the frames heard"
+        );
+        Ok(None)
     }
 
-    async fn lease(&self) -> Result<Lease, DhcpError> {
-        let discover = self.message(MessageType::Discover);
+    /// Gets the interface carrying frames again after it went down
+    /// under an exchange: it is given a moment to come back by itself
+    /// and raised again here when it does not.
+    async fn recover(&mut self, phase: &'static str) -> Result<(), DhcpError> {
+        let deadline = tokio::time::Instant::now() + LINK_COMEBACK;
+        loop {
+            let state = LinkState::of(self.iface).map_err(|source| DhcpError::Io {
+                step: "reading the interface state",
+                iface: self.iface.to_owned(),
+                source,
+            })?;
+            match state {
+                LinkState::Gone => {
+                    return Err(DhcpError::GroupGone {
+                        phase,
+                        iface: self.iface.to_owned(),
+                    });
+                }
+                LinkState::Up => break,
+                LinkState::Down if tokio::time::Instant::now() >= deadline => {
+                    Link::raise(self.iface).await?;
+                    break;
+                }
+                LinkState::Down => tokio::time::sleep(LINK_POLL).await,
+            }
+        }
+        // Taken down to change its hardware address, as a manager that
+        // scans from a random one does, the link is back with another.
+        self.wire = Self::wire(self.iface)?;
+        Ok(())
+    }
+
+    async fn lease(&mut self) -> Result<Lease, DhcpError> {
         let offer = self
-            .exchange(&discover, MessageType::Offer, "offer")
+            .exchange(
+                |client| client.message(MessageType::Discover),
+                MessageType::Offer,
+                "offer",
+            )
             .await?;
 
-        let mut request = self.message(MessageType::Request);
-        let options = request.opts_mut();
-        options.insert(DhcpOption::RequestedIpAddress(offer.yiaddr()));
-        if let Some(server) = offer.opts().get(OptionCode::ServerIdentifier) {
-            options.insert(server.clone());
-        }
+        let request = |client: &Self| {
+            let mut request = client.message(MessageType::Request);
+            let options = request.opts_mut();
+            options.insert(DhcpOption::RequestedIpAddress(offer.yiaddr()));
+            if let Some(server) = offer.opts().get(OptionCode::ServerIdentifier) {
+                options.insert(server.clone());
+            }
+            request
+        };
         let ack = self
-            .exchange(&request, MessageType::Ack, "acknowledgement")
+            .exchange(request, MessageType::Ack, "acknowledgement")
             .await?;
         Ok(Lease::from_ack(&ack))
     }
@@ -807,6 +939,35 @@ impl Drop for GroupLink {
 mod tests {
     use super::*;
 
+    fn io_failure(errno: nix::errno::Errno) -> DhcpError {
+        DhcpError::Io {
+            step: "talking to the DHCP server",
+            iface: "p2p-wlan0-0".to_owned(),
+            source: io::Error::from_raw_os_error(errno as i32),
+        }
+    }
+
+    #[test]
+    fn a_link_taken_down_or_removed_is_told_apart_from_other_failures() {
+        use nix::errno::Errno;
+        assert!(io_failure(Errno::ENETDOWN).is_link_loss());
+        assert!(io_failure(Errno::ENODEV).is_link_loss());
+        assert!(io_failure(Errno::ENXIO).is_link_loss());
+        assert!(!io_failure(Errno::EPERM).is_link_loss());
+        assert!(
+            !DhcpError::Nak {
+                iface: "p2p-wlan0-0".to_owned()
+            }
+            .is_link_loss()
+        );
+    }
+
+    #[test]
+    fn reads_the_state_of_an_interface() {
+        assert_eq!(LinkState::of("lo").unwrap(), LinkState::Up);
+        assert_eq!(LinkState::of("p2p-nonexistent-9").unwrap(), LinkState::Gone);
+    }
+
     const PHONE: [u8; 6] = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
     const LAPTOP: [u8; 6] = [0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE];
 
@@ -988,5 +1149,87 @@ mod tests {
         );
 
         assert_eq!(Frame::payload(&frame[..30], SERVER_PORT, CLIENT_PORT), None);
+    }
+
+    /// A veth pair standing in for a group: `<name>0` for the owner,
+    /// `<name>1` for the client. Needs a network namespace of its own,
+    /// which `unshare -rn` gives without privileges.
+    struct Veth(&'static str);
+
+    impl Veth {
+        fn new(name: &'static str) -> Self {
+            let veth = Self(name);
+            veth.ip(&format!("link add {name}0 type veth peer name {name}1"));
+            veth.ip(&format!("link set {name}0 up"));
+            veth.ip(&format!("link set {name}1 up"));
+            veth
+        }
+
+        fn ip(&self, args: &str) {
+            let status = std::process::Command::new("ip")
+                .args(args.split(' '))
+                .status()
+                .unwrap();
+            assert!(status.success(), "ip {args}");
+        }
+
+        fn owner(&self) -> String {
+            format!("{}0", self.0)
+        }
+
+        fn client(&self) -> String {
+            format!("{}1", self.0)
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a network namespace of its own: unshare -rn <test binary> --ignored"]
+    async fn a_client_rides_out_its_link_going_down_with_a_new_address() {
+        let veth = Veth::new("fa");
+        let (owner, client) = (veth.owner(), veth.client());
+        let owner_later = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            veth.ip(&format!("link set {client} down"));
+            veth.ip(&format!("link set {client} address 02:00:00:00:00:42"));
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            veth.ip(&format!("link set {client} up"));
+            GroupLink::bring_up(&owner, GroupRole::Owner).await.unwrap()
+        };
+        let (joined, _owner) =
+            tokio::join!(GroupLink::bring_up(&client, GroupRole::Client), owner_later);
+        assert_eq!(joined.unwrap().local(), Ipv4Addr::new(192, 168, 49, 2));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a network namespace of its own: unshare -rn <test binary> --ignored"]
+    async fn a_client_raises_a_link_left_down() {
+        let veth = Veth::new("fb");
+        let (owner, client) = (veth.owner(), veth.client());
+        let owner_later = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            veth.ip(&format!("link set {client} down"));
+            GroupLink::bring_up(&owner, GroupRole::Owner).await.unwrap()
+        };
+        let (joined, _owner) =
+            tokio::join!(GroupLink::bring_up(&client, GroupRole::Client), owner_later);
+        assert_eq!(joined.unwrap().local(), Ipv4Addr::new(192, 168, 49, 2));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a network namespace of its own: unshare -rn <test binary> --ignored"]
+    async fn a_client_says_the_group_ended_when_its_link_is_removed() {
+        let veth = Veth::new("fc");
+        let client = veth.client();
+        let removed = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            veth.ip(&format!("link set {client} down"));
+            veth.ip(&format!("link del {client}"));
+        };
+        let (joined, ()) = tokio::join!(GroupLink::bring_up(&client, GroupRole::Client), removed);
+        assert!(
+            matches!(joined, Err(DhcpError::GroupGone { .. })),
+            "{:?}",
+            joined.err()
+        );
     }
 }
