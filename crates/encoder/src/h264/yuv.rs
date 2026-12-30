@@ -14,8 +14,8 @@
 //! decoder has to guess.
 
 use cros_libva::{
-    Image, ProcColorProperties, Surface, VA_LSB_FIRST, VA_SOURCE_RANGE_FULL,
-    VA_SOURCE_RANGE_REDUCED, VAImageFormat,
+    Image, Surface, VA_LSB_FIRST, VA_SOURCE_RANGE_FULL, VA_SOURCE_RANGE_REDUCED, VAImageFormat,
+    VAProcColorProperties,
 };
 use ferricast_core::{FerricastError, PixelFormat, Result};
 use yuv::{
@@ -42,8 +42,11 @@ pub(crate) const VPP_BACKGROUND_BLACK: u32 = 0xff00_0000;
     clippy::cast_possible_truncation,
     reason = "VA_SOURCE_RANGE_* are 1 and 2"
 )]
-pub(crate) fn vpp_input_colour() -> ProcColorProperties {
-    ProcColorProperties::new(0, VA_SOURCE_RANGE_FULL as u8, 0, 0, 0)
+pub(crate) fn vpp_input_colour() -> VAProcColorProperties {
+    VAProcColorProperties {
+        color_range: VA_SOURCE_RANGE_FULL as u8,
+        ..Default::default()
+    }
 }
 
 /// Limited-range BT.709 out (H.273 code 1 for primaries / transfer /
@@ -52,8 +55,14 @@ pub(crate) fn vpp_input_colour() -> ProcColorProperties {
     clippy::cast_possible_truncation,
     reason = "VA_SOURCE_RANGE_* are 1 and 2"
 )]
-pub(crate) fn vpp_output_colour() -> ProcColorProperties {
-    ProcColorProperties::new(0, VA_SOURCE_RANGE_REDUCED as u8, 1, 1, 1)
+pub(crate) fn vpp_output_colour() -> VAProcColorProperties {
+    VAProcColorProperties {
+        color_range: VA_SOURCE_RANGE_REDUCED as u8,
+        colour_primaries: 1,
+        transfer_characteristics: 1,
+        matrix_coefficients: 1,
+        ..Default::default()
+    }
 }
 
 /// Limited-range black: luma 16, neutral chroma 128.

@@ -12,14 +12,16 @@
 
 use std::os::fd::RawFd;
 use std::path::Path;
+use std::ptr;
 use std::rc::Rc;
 
 use cros_libva::{
-    BufferType, Config, Context, Display, ExternalBufferDescriptor, MemoryType, Picture,
-    ProcPipelineParameterBuffer, Surface, VA_MIRROR_HORIZONTAL, VA_MIRROR_NONE, VA_MIRROR_VERTICAL,
-    VA_ROTATION_90, VA_ROTATION_180, VA_ROTATION_270, VA_ROTATION_NONE,
-    VADRMPRIMESurfaceDescriptor, VAEntrypoint, VAProcPipelineCaps, VAProfile, VARectangle,
-    vaQueryVideoProcPipelineCaps,
+    Config, Context, Display, ExternalBufferDescriptor, MemoryType, Surface, VA_MIRROR_HORIZONTAL,
+    VA_MIRROR_NONE, VA_MIRROR_VERTICAL, VA_ROTATION_90, VA_ROTATION_180, VA_ROTATION_270,
+    VA_ROTATION_NONE, VABufferID, VABufferType, VADRMPRIMESurfaceDescriptor, VAEntrypoint,
+    VAProcPipelineCaps, VAProcPipelineParameterBuffer, VAProfile, VARectangle, VAStatus,
+    vaBeginPicture, vaCreateBuffer, vaDestroyBuffer, vaEndPicture, vaQueryVideoProcPipelineCaps,
+    vaRenderPicture,
 };
 use ferricast_codec::GpuInput as _;
 use ferricast_core::{
@@ -32,6 +34,13 @@ use crate::h264::yuv::{
     VPP_BACKGROUND_BLACK, VPP_INPUT_STANDARD, VPP_OUTPUT_STANDARD, vpp_input_colour,
     vpp_output_colour,
 };
+
+/// Bytes of the pipeline parameter buffer `vaCreateBuffer` copies.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a VA parameter struct is a few hundred bytes"
+)]
+const PIPELINE_SIZE: u32 = size_of::<VAProcPipelineParameterBuffer>() as u32;
 
 /// Tried in order when the GPU preference names no render node (no
 /// sysfs, or no GPU that suits VA-API encode).
@@ -277,7 +286,8 @@ impl Vpp {
             && self.caps.pick(frame.orientation).is_some()
     }
 
-    /// Imports `frame`'s DMA-BUF and blits it, turned upright, scaled into
+    /// Imports `frame`'s DMA-BUF and blits it, or only its `source` part
+    /// (in the buffer's pixels, unrotated), turned upright, scaled into
     /// `output` (a region of the encoder's surface, sized for the upright
     /// picture) and converted to NV12, into `dest`.
     ///
@@ -288,6 +298,7 @@ impl Vpp {
         &self,
         display: &Rc<Display>,
         frame: &GpuFrame,
+        source: Option<VARectangle>,
         dest: &Surface<()>,
         output: VARectangle,
     ) -> Result<()> {
@@ -335,46 +346,61 @@ impl Vpp {
         let imported = surfaces
             .pop()
             .ok_or_else(|| FerricastError::Encoder("VA-API VPP: no surface imported".into()))?;
-        // The source region is the whole buffer (unrotated); the driver
+        // Without a source region it is the whole buffer (unrotated); the driver
         // turns it, then scales it into `output` (`va_vpp.h`: "first rotated
         // by the specified angle and then scaled to fit the output_region").
-        let pipe = ProcPipelineParameterBuffer::new(
-            imported.id(),
-            None,
-            VPP_INPUT_STANDARD,
-            Some(output),
-            VPP_BACKGROUND_BLACK,
-            VPP_OUTPUT_STANDARD,
-            0,
-            0,
-            None,
-            None,
-            None,
-            turn.rotation,
-            None,
-            turn.mirror,
-            None,
-            0,
-            0,
-            vpp_input_colour(),
-            vpp_output_colour(),
-            0,
-            None,
-        );
-        let buffer = self
-            .context
-            .create_buffer(BufferType::ProcPipelineParameter(pipe))
-            .map_err(|e| fail("vaCreateBuffer", &e))?;
-        let mut picture = Picture::new(frame.timestamp_us, Rc::clone(&self.context), dest);
-        picture.add_buffer(buffer);
-        let picture = picture
-            .begin::<()>()
-            .map_err(|e| fail("vaBeginPicture", &e))?;
-        let picture = picture.render().map_err(|e| fail("vaRenderPicture", &e))?;
-        let picture = picture.end().map_err(|e| fail("vaEndPicture", &e))?;
-        picture
-            .sync::<()>()
-            .map_err(|(e, _)| fail("vaSyncSurface", &e))?;
+        //
+        // Built here and not with cros-libva's `ProcPipelineParameterBuffer`:
+        // the driver reads both regions through these pointers when the picture
+        // is rendered, and `Context::create_buffer` has freed the wrapper's by
+        // then.
+        let mut params = VAProcPipelineParameterBuffer {
+            surface: imported.id(),
+            surface_region: source.as_ref().map_or(ptr::null(), ptr::from_ref),
+            surface_color_standard: VPP_INPUT_STANDARD.into(),
+            output_region: &raw const output,
+            output_background_color: VPP_BACKGROUND_BLACK,
+            output_color_standard: VPP_OUTPUT_STANDARD.into(),
+            rotation_state: turn.rotation,
+            mirror_state: turn.mirror,
+            input_color_properties: vpp_input_colour(),
+            output_color_properties: vpp_output_colour(),
+            ..Default::default()
+        };
+        let done = |step: &str, status: VAStatus| match status {
+            0 => Ok(()),
+            code => Err(fail(step, &format_args!("{code:#x}"))),
+        };
+        let (dpy, ctx) = (display.handle(), self.context.id());
+        let mut buffer: VABufferID = 0;
+        // SAFETY: `display`, the context and `dest` are live for the calls;
+        // `vaCreateBuffer` copies `params`, and the regions it points to
+        // outlive `vaEndPicture`. The buffer is destroyed on every path.
+        unsafe {
+            done(
+                "vaCreateBuffer",
+                vaCreateBuffer(
+                    dpy,
+                    ctx,
+                    VABufferType::VAProcPipelineParameterBufferType,
+                    PIPELINE_SIZE,
+                    1,
+                    (&raw mut params).cast(),
+                    &raw mut buffer,
+                ),
+            )?;
+            let drawn =
+                done("vaBeginPicture", vaBeginPicture(dpy, ctx, dest.id())).and_then(|()| {
+                    let rendered = done(
+                        "vaRenderPicture",
+                        vaRenderPicture(dpy, ctx, &raw mut buffer, 1),
+                    );
+                    rendered.and(done("vaEndPicture", vaEndPicture(dpy, ctx)))
+                });
+            vaDestroyBuffer(dpy, buffer);
+            drawn?;
+        }
+        dest.sync().map_err(|e| fail("vaSyncSurface", &e))?;
         // The driver is done with the per-frame surface.
         drop(imported);
         Ok(())
