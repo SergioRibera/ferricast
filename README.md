@@ -33,9 +33,9 @@ Around that:
   on the screen itself.
 - **Accept or reject** every sender, from the screen or a notification.
 - **A tray icon** with the devices nearby, to cast in two clicks.
-- **A receiver service** for Linux, with no window and no tray, configured
-  and driven over D-Bus: it makes the computer a cast target the way
-  "Project to this PC" does on Windows, and it casts too.
+- **A service** for Linux, `ferricast-service`, with no window and no
+  tray, configured and driven over D-Bus: it makes the computer a cast
+  target the way "Project to this PC" does on Windows, and it casts too.
 - **A command line** to list devices and start or stop a cast.
 
 ## Screenshots
@@ -77,7 +77,8 @@ and cast to it:
 | Streams | 7300–7331 | 7300–7331 |
 
 The `.deb` and `.rpm` ship a firewalld service and a ufw profile, both
-named `ferricast`, for the administrator to turn on:
+named after the package (`ferricast` or `ferricast-service`), for the
+administrator to turn on:
 
 ```sh
 sudo firewall-cmd --permanent --add-service=ferricast && sudo firewall-cmd --reload
@@ -87,34 +88,33 @@ sudo ufw allow ferricast
 
 The Windows installers add a rule for the program.
 
-## The receiver service (Linux)
+## The service (Linux)
 
-`ferricast-receiver` makes the computer a cast target with nothing on
+`ferricast-service` makes the computer a cast target with nothing on
 screen until a cast arrives: no main window and no tray icon. A sender
 waiting for an answer shows up as a notification with Accept and Reject.
-Its own packages, `ferricast-receiver` (`.deb`, `.rpm`), install a systemd
+It is a package of its own (`.deb`, `.rpm`, Nix), which installs a systemd
 user unit that starts with the graphical session:
 
 ```sh
-systemctl --user status ferricast-receiver
+systemctl --user status ferricast-service
 ```
 
 While it runs, the desktop app leaves reception to it, and its Settings ·
 Receiver tab edits the service's settings.
 
 Everything is configured over the session bus, as
-`rs.sergioribera.ferricast.Receiver`: a settings panel, a script or
+`rs.sergioribera.ferricast.Service`: a settings panel, a script or
 `busctl` can change any setting, and the change applies at once and is
 saved.
 
 ```sh
-busctl --user set-property rs.sergioribera.ferricast.Receiver \
+busctl --user set-property rs.sergioribera.ferricast.Service \
   /rs/sergioribera/ferricast/Receiver rs.sergioribera.ferricast.Receiver1 \
   DisplayName s "Living room"
 ```
 
-The service casts too, through the same interface the desktop app
-publishes (`rs.sergioribera.ferricast.Manager1`, at
+It casts too, through the same interface the desktop app publishes (`rs.sergioribera.ferricast.Manager1`, at
 `/rs/sergioribera/ferricast`): `ListDevices`, `StartStream`, `StopStream`,
 `ListMonitors`, … The interfaces are described in
 [`crates/dbus/xml`](crates/dbus/xml).
@@ -125,10 +125,9 @@ Settings live in TOML files, merged in layers, each over the one before:
 
 1. the defaults;
 2. `/etc/ferricast/settings.toml`, for every user of the computer, and for
-   the receiver service `/etc/ferricast/receiver.toml` on top of it;
+   the service `/etc/ferricast/service.toml` on top of it;
 3. the user's own file in `~/.config/rs.sergioribera.ferricast/`:
-   `settings.toml` for the desktop app, `receiver.toml` for the receiver
-   service.
+   `settings.toml` for the desktop app, `service.toml` for the service.
 
 The app writes to the user's file only what differs from the layers below
 it, so a default the system changes later still reaches everyone who did
@@ -136,7 +135,7 @@ not pick a value of their own. A distribution or an administrator can ship
 defaults like these:
 
 ```toml
-# /etc/ferricast/receiver.toml
+# /etc/ferricast/service.toml
 [receiver]
 display_name = "Meeting room"
 confirm_incoming = false
@@ -153,7 +152,7 @@ for one run.
 
 ## Command line
 
-With the app or the receiver service running (Linux):
+With the app or the service running (Linux):
 
 ```sh
 ferricast list              # devices on the network
@@ -218,8 +217,10 @@ On NixOS, `programs.ferricast.miracast.wifiDirect = true` does the same.
 
 ## NixOS
 
-The flake carries a module that installs ferricast and opens the firewall
-for it:
+The flake carries a module with an option for each package:
+`programs.ferricast` for the desktop app and `services.ferricast` for the
+service. Each can open the firewall and receive Miracast over Wi-Fi
+Direct:
 
 ```nix
 {
@@ -230,13 +231,18 @@ for it:
       modules = [
         ferricast.nixosModules.default
         {
+          # The desktop app.
           programs.ferricast = {
             enable = true;
             openFirewall = true;
-            # Optional:
-            receiverService.enable = true;   # the receiver service in every session
-            miracast.capabilities = true;    # receive Miracast over Wi-Fi Direct
-            miracast.wifiDirect = true;      # let the ferricast group drive wpa_supplicant
+            miracast.capabilities = true;  # receive Miracast over Wi-Fi Direct
+            miracast.wifiDirect = true;    # let the ferricast group drive wpa_supplicant
+          };
+
+          # Or the service, in every graphical session.
+          services.ferricast = {
+            enable = true;
+            openFirewall = true;
           };
         }
       ];
@@ -245,30 +251,32 @@ for it:
 }
 ```
 
-`openFirewall` lets in the ports in the table above, and
-`programs.ferricast.streamPorts` (7300 to 7331 by default, TCP and UDP).
+`openFirewall` lets in the ports in the table above, and `streamPorts`
+(7300 to 7331 by default, TCP and UDP).
 The servers started per stream (HLS for Chromecast, Cast Streaming,
 AirPlay timing, the Miracast stream received) would take any free port;
 the module pins them to that range through `FERRICAST_PORT_MIN` and
 `FERRICAST_PORT_MAX`, the same as `--port-min` and `--port-max`.
 
-Without the module, `ferricast.overlays.default` adds `pkgs.ferricast` and
-`ferricast.packages.${system}.default` is the package itself.
+Without the module, `ferricast.overlays.default` adds `pkgs.ferricast`
+and `pkgs.ferricast-service`, and `ferricast.packages.${system}` holds
+both as `default` and `ferricast-service`.
 
 ## Building
 
 With Nix, which brings every dependency:
 
 ```sh
-nix build            # the app, with ferricast-receiver on Linux
-nix develop          # a shell to work on it with cargo
+nix build                     # the desktop app
+nix build .#ferricast-service # the service (Linux)
+nix develop                   # a shell to work on it with cargo
 ```
 
 Then, in that shell:
 
 ```sh
-cargo run -p ferricast-gui                            # the desktop app
-cargo run -p ferricast-gui --bin ferricast-receiver   # the receiver service
+cargo run -p ferricast-gui                           # the desktop app
+cargo run -p ferricast-gui --bin ferricast-service   # the service
 ```
 
 ## License
