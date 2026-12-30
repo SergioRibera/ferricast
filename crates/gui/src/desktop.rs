@@ -18,7 +18,7 @@ use crate::cli::{Cli, Command};
 use crate::services::{Services, SharedManager};
 use crate::{
     app, cli, config, device_name, gallery, library, live, local, log_file, notify, receiver,
-    receiver_window, recorder, runtime, state, system_sources, theme, tray, updates, window,
+    recorder, runtime, state, system_sources, theme, tray, updates, window,
 };
 #[cfg(target_os = "linux")]
 use crate::{client, daemon};
@@ -310,52 +310,7 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
         // event) keeps the rx halves on a single ownership path —
         // sink owns tx, window owns rx, no shared registry.
         .set_sink_factory(move |remote, info| {
-            let label = format!(
-                "{}{}",
-                remote
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| remote.addr.to_string()),
-                if info.video.is_some() {
-                    " (video)"
-                } else {
-                    " (audio)"
-                },
-            );
-            let counters = Arc::new(receiver_window::ReceiverCounters::default());
-            // Channel depths sized to absorb window-startup latency
-            // (Freya + Skia + rodio + alsa init takes several
-            // hundred ms before the drain tasks start consuming).
-            // Video is `try_send` on the sink side — capacity 4 is
-            // just a tiny coalescing buffer, the latest frame wins.
-            // Audio used to be `send().await` with capacity 64; that
-            // path could backpressure the puller into stalling and
-            // losing segments to ring eviction. We now `try_send`
-            // audio too (with a generous 256-slot buffer ≈ 5 s of
-            // playback), trading occasional audio dropouts under
-            // sustained overload for a pipeline that never wedges.
-            let (video_tx, video_rx) = receiver_window::video_channel(4);
-            let (audio_tx, audio_rx) = mpsc::channel::<receiver_window::AudioBuf>(256);
-            let req = ReceiverWindowReq {
-                remote: remote.clone(),
-                info: info.clone(),
-                counters: counters.clone(),
-                video_rx,
-                audio_rx,
-            };
-            let tx = receiver_window_tx_factory.clone();
-            async move {
-                if tx.send(req).await.is_err() {
-                    tracing::warn!(
-                        receiver = %label,
-                        "sink_factory: window request channel closed — \
-                         pipeline will run without a window"
-                    );
-                }
-                Ok(Box::new(receiver_window::WindowSink::new(
-                    label, counters, video_tx, audio_tx,
-                )) as Box<dyn ferricast::FrameSink>)
-            }
+            ReceiverWindowReq::open_sink(receiver_window_tx_factory.clone(), remote, info)
         })
         .build_with_events();
     let mut manager = manager;
@@ -484,12 +439,8 @@ async fn shutdown_manager(manager: &SharedManager) {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "window bring-up wires the state, the window config, the event pump and the Ctrl-C handler; split would just move the pieces"
-)]
 fn run_window(daemon: &mut Daemon, tray: tray::Tray) {
-    let Some(mut ui_rx) = daemon.ui_rx.take() else {
+    let Some(ui_rx) = daemon.ui_rx.take() else {
         return;
     };
     let mut state = AppState {
@@ -509,7 +460,6 @@ fn run_window(daemon: &mut Daemon, tray: tray::Tray) {
     let receive = daemon.receive && daemon.settings.reception.open_at_start;
     let hidden = daemon.hidden;
     let station = RadioStation::create_global(state);
-    let mut pump_station = station;
     let services = Services {
         manager: daemon.manager.clone(),
         station,
@@ -543,8 +493,10 @@ fn run_window(daemon: &mut Daemon, tray: tray::Tray) {
                     let _ = proxy
                         .post_callback(move |ctx| {
                             let window = ctx.launch_window(receiver::screen_config(station));
-                            station.write_channel(state::AppChannel::Receiver).receiver.screen =
-                                Some(window);
+                            station
+                                .write_channel(state::AppChannel::Receiver)
+                                .receiver
+                                .screen = Some(window);
                         })
                         .await;
                 }
@@ -564,66 +516,12 @@ fn run_window(daemon: &mut Daemon, tray: tray::Tray) {
                 let mut theme_station = station;
                 let system_theme = runtime::follow_system_theme(move |dark| {
                     if theme_station.peek().os_dark != dark {
-                        theme_station.write_channel(state::AppChannel::Theme).os_dark = dark;
+                        theme_station
+                            .write_channel(state::AppChannel::Theme)
+                            .os_dark = dark;
                     }
                 });
-                let pump = async {
-                    while let Some(event) = ui_rx.recv().await {
-                        notify::on_event(&event, &pump_station.peek());
-                        let command = match &event {
-                            ManagerEvent::PairingRequired {
-                                device_id,
-                                challenge,
-                                respond,
-                            } => pump_station
-                                .peek()
-                                .pairing_prompt(*device_id, challenge, respond),
-                            ManagerEvent::ReceiverIncoming {
-                                receiver_id,
-                                protocol,
-                                remote,
-                                ..
-                            } => {
-                                tracing::info!(protocol, sender = %remote.addr, "receiver: sender connected");
-                                Some(UiCommand::ReceiverSession {
-                                    receiver_id: *receiver_id,
-                                    remote_id: remote.id,
-                                })
-                            }
-                            ManagerEvent::ReceiverPin { receiver_id, pin } => {
-                                Some(UiCommand::ReceiverPin {
-                                    receiver_id: *receiver_id,
-                                    pin: pin.clone(),
-                                })
-                            }
-                            ManagerEvent::ReceiverStopped { receiver_id }
-                            | ManagerEvent::ReceiverError { receiver_id, .. } => {
-                                Some(UiCommand::ReceiverEnded {
-                                    receiver_id: *receiver_id,
-                                })
-                            }
-                            _ => None,
-                        };
-                        let channels = pump_station.peek().channels_for(&event);
-                        if let Some((first, rest)) = channels.split_first() {
-                            let library_changed = {
-                                let mut state = pump_station.write_channel(*first);
-                                state.apply(&event)
-                            };
-                            for channel in rest {
-                                pump_station.write_channel(*channel);
-                            }
-                            if library_changed {
-                                pump_services.persist_library();
-                            }
-                        }
-                        if let Some(command) = command
-                            && ui_cmd_tx.send(command).await.is_err()
-                        {
-                            tracing::warn!("window listener gone; dropping UI command");
-                        }
-                    }
-                };
+                let pump = app::pump_events(ui_rx, pump_services.clone(), ui_cmd_tx);
                 let listeners = async {
                     if let Some(receiver_windows) = receiver_windows {
                         app::run_listeners(

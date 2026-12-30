@@ -25,6 +25,121 @@ pub struct ReceiverWindowReq {
     pub audio_rx: mpsc::Receiver<receiver_window::AudioBuf>,
 }
 
+impl ReceiverWindowReq {
+    /// The sink a receiver session plays into, with its window asked
+    /// for on `windows`. Allocating the channels and requesting the
+    /// window together keeps the halves on one ownership path: the sink
+    /// owns the `tx`, the window the `rx`, with no shared registry.
+    pub fn open_sink(
+        windows: mpsc::Sender<Self>,
+        remote: &ferricast::RemoteSender,
+        info: &ferricast::MediaInfo,
+    ) -> impl Future<Output = ferricast::Result<Box<dyn ferricast::FrameSink>>> + Send + use<> {
+        let label = format!(
+            "{}{}",
+            remote
+                .name
+                .clone()
+                .unwrap_or_else(|| remote.addr.to_string()),
+            if info.video.is_some() {
+                " (video)"
+            } else {
+                " (audio)"
+            },
+        );
+        let counters = std::sync::Arc::new(receiver_window::ReceiverCounters::default());
+        // Channel depths absorb the window's start-up (Freya, Skia,
+        // rodio and ALSA take several hundred ms before draining).
+        // Both sides `try_send`: video keeps a tiny coalescing buffer
+        // where the latest frame wins, audio ~5 s of playback, so an
+        // overloaded window drops audio instead of wedging the puller.
+        let (video_tx, video_rx) = receiver_window::video_channel(4);
+        let (audio_tx, audio_rx) = mpsc::channel::<receiver_window::AudioBuf>(256);
+        let req = Self {
+            remote: remote.clone(),
+            info: info.clone(),
+            counters: counters.clone(),
+            video_rx,
+            audio_rx,
+        };
+        async move {
+            if windows.send(req).await.is_err() {
+                tracing::warn!(
+                    receiver = %label,
+                    "sink_factory: window request channel closed — \
+                     pipeline will run without a window"
+                );
+            }
+            Ok(Box::new(receiver_window::WindowSink::new(
+                label, counters, video_tx, audio_tx,
+            )) as Box<dyn ferricast::FrameSink>)
+        }
+    }
+}
+
+/// Apply the manager's events to the shared state, notify about them,
+/// and hand the listeners the windows they ask for. Runs for the life
+/// of the app.
+pub async fn pump_events(
+    mut events: mpsc::Receiver<ferricast::ManagerEvent>,
+    services: crate::services::Services,
+    commands: mpsc::Sender<UiCommand>,
+) {
+    use ferricast::ManagerEvent;
+    let mut station = services.station;
+    while let Some(event) = events.recv().await {
+        crate::notify::on_event(&event, &station.peek());
+        let command = match &event {
+            ManagerEvent::PairingRequired {
+                device_id,
+                challenge,
+                respond,
+            } => station
+                .peek()
+                .pairing_prompt(*device_id, challenge, respond),
+            ManagerEvent::ReceiverIncoming {
+                receiver_id,
+                protocol,
+                remote,
+                ..
+            } => {
+                tracing::info!(protocol, sender = %remote.addr, "receiver: sender connected");
+                Some(UiCommand::ReceiverSession {
+                    receiver_id: *receiver_id,
+                    remote_id: remote.id,
+                })
+            }
+            ManagerEvent::ReceiverPin { receiver_id, pin } => Some(UiCommand::ReceiverPin {
+                receiver_id: *receiver_id,
+                pin: pin.clone(),
+            }),
+            ManagerEvent::ReceiverStopped { receiver_id }
+            | ManagerEvent::ReceiverError { receiver_id, .. } => Some(UiCommand::ReceiverEnded {
+                receiver_id: *receiver_id,
+            }),
+            _ => None,
+        };
+        let channels = station.peek().channels_for(&event);
+        if let Some((first, rest)) = channels.split_first() {
+            let library_changed = {
+                let mut state = station.write_channel(*first);
+                state.apply(&event)
+            };
+            for channel in rest {
+                station.write_channel(*channel);
+            }
+            if library_changed {
+                services.persist_library();
+            }
+        }
+        if let Some(command) = command
+            && commands.send(command).await.is_err()
+        {
+            tracing::warn!("window listener gone; dropping UI command");
+        }
+    }
+}
+
 /// The main window. It can close while ferricast keeps running in the
 /// tray: everything it shows lives in the global station, and the
 /// daemon listeners run in [`run_listeners`], outside any window.
