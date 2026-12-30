@@ -346,7 +346,7 @@ fn use_silence(remote_id: Uuid, watch: bool, counters: Arc<ReceiverCounters>) ->
 fn log_folder() -> Option<std::path::PathBuf> {
     let file = match std::env::var("FERRICAST_TRACE_LOG") {
         Ok(path) if !path.is_empty() => Some(std::path::PathBuf::from(path)),
-        _ => Some(crate::default_trace_log_path()),
+        _ => Some(crate::log_file::default_path()),
     }?;
     file.parent().map(std::path::Path::to_path_buf)
 }
