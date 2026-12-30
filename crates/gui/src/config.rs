@@ -2,9 +2,9 @@
 //!
 //! 1. the defaults in this module;
 //! 2. what the system sets for every user, in [`SYSTEM_DIR`]: `settings.toml`,
-//!    and for the receiver service `receiver.toml` over it;
+//!    and for the ferricast service `service.toml` over it;
 //! 3. the user's own file in istmo's config dir: `settings.toml` for the
-//!    desktop app, `receiver.toml` for the receiver service. Two files, so
+//!    desktop app, `service.toml` for the ferricast service. Two files, so
 //!    the two processes never write the same one.
 //!
 //! The user's file holds only what differs from the layers below it, so
@@ -36,9 +36,9 @@ pub const SYSTEM_DIR: &str = "/etc/ferricast";
 /// The desktop app's settings file, in the user's and the system's dir.
 const DESKTOP_FILE: &str = "settings.toml";
 
-/// The receiver service's settings file, in the user's and the system's
+/// The ferricast service's settings file, in the user's and the system's
 /// dir.
-const SERVICE_FILE: &str = "receiver.toml";
+const SERVICE_FILE: &str = "service.toml";
 
 // --- Field groups ---------------------------------------------------------
 
@@ -379,7 +379,7 @@ impl SettingsStore {
         store
     }
 
-    /// The receiver service's settings, over the system's desktop and
+    /// The ferricast service's settings, over the system's desktop and
     /// service defaults. The first time they start as the desktop app's,
     /// so the name and protocols chosen there carry over.
     pub async fn open_service(runtime: &Arc<Runtime>) -> Self {
@@ -793,7 +793,7 @@ mod tests {
         std::fs::create_dir_all(&user).unwrap();
         std::fs::write(user.join(SERVICE_FILE), "[receiver\n").unwrap();
         assert_eq!(store.load(), Settings::default());
-        assert!(user.join("receiver.toml.broken").exists());
+        assert!(user.join("service.toml.broken").exists());
         assert!(!user.join(SERVICE_FILE).exists());
     }
 }

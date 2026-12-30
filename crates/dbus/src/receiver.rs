@@ -1,10 +1,10 @@
-//! D-Bus contract for the receiver service (`ferricast-receiver`): this
+//! D-Bus contract for the ferricast service (`ferricast-service`): this
 //! host as a cast target, run headless and configured over the bus.
 //!
 //! ## Wire layout
 //!
 //! - Bus: **session**
-//! - Bus name: [`RECEIVER_BUS_NAME`] (`rs.sergioribera.ferricast.Receiver`)
+//! - Bus name: [`SERVICE_BUS_NAME`] (`rs.sergioribera.ferricast.Service`)
 //! - Object path: [`RECEIVER_OBJECT_PATH`] (`/rs/sergioribera/ferricast/Receiver`)
 //! - Interface: [`RECEIVER_INTERFACE`] (`rs.sergioribera.ferricast.Receiver1`)
 //!
@@ -19,10 +19,10 @@
 use serde::{Deserialize, Serialize};
 use zbus::zvariant::{OwnedValue, Type, Value};
 
-/// Well-known session-bus name owned by the receiver service.
-pub const RECEIVER_BUS_NAME: &str = "rs.sergioribera.ferricast.Receiver";
+/// Well-known session-bus name owned by the ferricast service.
+pub const SERVICE_BUS_NAME: &str = "rs.sergioribera.ferricast.Service";
 
-/// Object the receiver service exposes.
+/// Object the ferricast service exposes.
 pub const RECEIVER_OBJECT_PATH: &str = "/rs/sergioribera/ferricast/Receiver";
 
 /// Versioned receiver interface name.
@@ -71,7 +71,7 @@ pub struct IncomingDto {
     pub timeout_secs: u32,
 }
 
-/// Strongly-typed proxy for the receiver service.
+/// Strongly-typed proxy for the ferricast service.
 ///
 /// ```no_run
 /// # async fn ex() -> zbus::Result<()> {
@@ -83,7 +83,7 @@ pub struct IncomingDto {
 /// ```
 #[zbus::proxy(
     interface = "rs.sergioribera.ferricast.Receiver1",
-    default_service = "rs.sergioribera.ferricast.Receiver",
+    default_service = "rs.sergioribera.ferricast.Service",
     default_path = "/rs/sergioribera/ferricast/Receiver"
 )]
 pub trait Receiver {

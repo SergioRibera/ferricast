@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use ferricast::{IncomingDecision, ManagerEvent, RemoteSender};
 use ferricast_dbus::{
-    IncomingDto, RECEIVER_BUS_NAME, RECEIVER_OBJECT_PATH, SessionDto, state as wire_state,
+    IncomingDto, RECEIVER_OBJECT_PATH, SERVICE_BUS_NAME, SessionDto, state as wire_state,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -40,7 +40,7 @@ pub struct ReceiverBus {
 /// manager's `events` on the bus and pass each on to `forward`.
 ///
 /// # Errors
-/// No session bus, or another receiver service owns the name.
+/// No session bus, or another ferricast service owns the name.
 pub async fn start(
     manager: SharedManager,
     settings: Settings,
@@ -63,12 +63,12 @@ pub async fn start(
     // The name last, once the object answers: a caller that activated
     // the service waits for the name, then calls straight away.
     let owned = conn
-        .request_name_with_flags(RECEIVER_BUS_NAME, RequestNameFlags::DoNotQueue.into())
+        .request_name_with_flags(SERVICE_BUS_NAME, RequestNameFlags::DoNotQueue.into())
         .await;
     match owned {
         Ok(fdo::RequestNameReply::PrimaryOwner) => {}
         Ok(_) | Err(zbus::Error::NameTaken) => {
-            anyhow::bail!("the receiver service is already running ({RECEIVER_BUS_NAME} is taken)");
+            anyhow::bail!("the ferricast service is already running ({SERVICE_BUS_NAME} is taken)");
         }
         Err(e) => return Err(e.into()),
     }

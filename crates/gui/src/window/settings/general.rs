@@ -226,7 +226,7 @@ fn set_start_receiver(on: bool) {
     #[cfg(target_os = "linux")]
     {
         crate::handover::set_wanted(on);
-        // The receiver service runs reception; this only takes effect
+        // The ferricast service runs reception; this only takes effect
         // once it is gone.
         if crate::handover::handed_over() {
             return;

@@ -1,4 +1,4 @@
-//! ferricast's desktop app and its receiver service, sharing one set
+//! ferricast's desktop app and the ferricast service, sharing one set
 //! of modules: each binary is a thin entry point into this library.
 
 mod app;

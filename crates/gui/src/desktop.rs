@@ -95,7 +95,7 @@ struct Daemon {
     library: library::Library,
     library_store: Option<library::LibraryStore>,
     /// Owns the bus name for as long as the window runs, and follows the
-    /// receiver service.
+    /// ferricast service.
     #[cfg(target_os = "linux")]
     bus: zbus::Connection,
     /// istmo runtime, kept alive for the lifetime of the GUI. Settings
@@ -329,7 +329,7 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
     window::restore_manual_devices(&manager, library.manual.clone());
 
     // Start receivers (Chromecast advertise + accept), unless the
-    // receiver service runs reception. On its own task so a slow mDNS
+    // ferricast service runs reception. On its own task so a slow mDNS
     // bind doesn't block the window. Settings · General can leave them
     // off.
     #[cfg(target_os = "linux")]
@@ -509,7 +509,7 @@ fn run_window(daemon: &mut Daemon, tray: tray::Tray) {
     launch(launch_config);
 }
 
-/// Settings · Receiver on the receiver service's settings while it runs
+/// Settings · Receiver on the ferricast service's settings while it runs
 /// (Linux, where the service exists).
 fn follow_receiver_service(
     daemon: &Daemon,

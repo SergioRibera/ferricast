@@ -15,7 +15,7 @@ use super::{
 /// Namespace of the desktop app's settings.
 pub(super) const NAMESPACE: &str = "ferricast.settings";
 
-/// Namespace of the receiver service's settings.
+/// Namespace of the ferricast service's settings.
 const SERVICE_NAMESPACE: &str = "ferricast.receiver-service.settings";
 
 /// Set once the service's settings were seeded from the desktop app's.
@@ -27,7 +27,7 @@ pub(super) struct LegacyStore {
 }
 
 impl LegacyStore {
-    /// The receiver service's settings, if the service had seeded them.
+    /// The ferricast service's settings, if the service had seeded them.
     pub(super) async fn open_seeded_service(runtime: &Arc<Runtime>) -> Option<Self> {
         let old = Self::open_namespace(runtime, SERVICE_NAMESPACE)
             .await

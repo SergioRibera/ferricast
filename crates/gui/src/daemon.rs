@@ -653,7 +653,7 @@ pub async fn start(
 }
 
 /// Export the manager service on `conn`, under whatever name it owns:
-/// the desktop app's, or the receiver service's when it sends too.
+/// the desktop app's, or the ferricast service's when it sends too.
 /// Signals follow `event_rx` as in [`start`].
 pub async fn serve(
     conn: &zbus::Connection,

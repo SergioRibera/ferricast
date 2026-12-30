@@ -21,8 +21,8 @@ fn rewrap(err: zbus::Error) -> anyhow::Error {
         return anyhow::anyhow!(
             "no ferricast daemon is running on the session bus \
                  (looked for `{BUS_NAME}` and `{}`). Start one with \
-                 `ferricast --background` or `ferricast-receiver` and try again.",
-            ferricast_dbus::RECEIVER_BUS_NAME
+                 `ferricast --background` or `ferricast-service` and try again.",
+            ferricast_dbus::SERVICE_BUS_NAME
         );
     }
     anyhow::Error::new(err)
@@ -47,7 +47,7 @@ pub(crate) async fn proxy() -> anyhow::Result<ManagerProxy<'static>> {
 }
 
 /// The desktop app when it runs (or can be started by activation), the
-/// receiver service when only it runs: both cast.
+/// ferricast service when only it runs: both cast.
 async fn destination(conn: &zbus::Connection) -> &'static str {
     let owned = async |name: &'static str| -> bool {
         let Ok(dbus) = zbus::fdo::DBusProxy::new(conn).await else {
@@ -58,8 +58,8 @@ async fn destination(conn: &zbus::Connection) -> &'static str {
         };
         dbus.name_has_owner(name).await.unwrap_or(false)
     };
-    if !owned(BUS_NAME).await && owned(ferricast_dbus::RECEIVER_BUS_NAME).await {
-        ferricast_dbus::RECEIVER_BUS_NAME
+    if !owned(BUS_NAME).await && owned(ferricast_dbus::SERVICE_BUS_NAME).await {
+        ferricast_dbus::SERVICE_BUS_NAME
     } else {
         BUS_NAME
     }

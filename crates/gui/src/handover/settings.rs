@@ -1,8 +1,8 @@
-//! Settings · Receiver while the receiver service runs reception: the
+//! Settings · Receiver while the ferricast service runs reception: the
 //! tab shows the service's settings and its edits go to the service over
 //! D-Bus, so what the user changes there takes effect.
 
-use ferricast_dbus::{RECEIVER_BUS_NAME, RECEIVER_INTERFACE, RECEIVER_OBJECT_PATH, ReceiverProxy};
+use ferricast_dbus::{RECEIVER_INTERFACE, RECEIVER_OBJECT_PATH, ReceiverProxy, SERVICE_BUS_NAME};
 use freya::radio::RadioStation;
 use futures_util::StreamExt as _;
 use std::sync::OnceLock;
@@ -42,7 +42,7 @@ pub async fn follow(bus: zbus::Connection, mut station: RadioStation<AppState, A
         if *service.borrow_and_update()
             && let Err(e) = mirror(&bus, &mut station, &mut edits, &mut service).await
         {
-            tracing::warn!(%e, "receiver service settings not followed");
+            tracing::warn!(%e, "ferricast service settings not followed");
         }
         // Nothing to hand edits to: they apply here only.
         tokio::select! {
@@ -64,7 +64,7 @@ async fn mirror(
         .build()
         .await?;
     let properties = PropertiesProxy::builder(bus)
-        .destination(RECEIVER_BUS_NAME)?
+        .destination(SERVICE_BUS_NAME)?
         .path(RECEIVER_OBJECT_PATH)?
         .build()
         .await?;
@@ -84,7 +84,7 @@ async fn mirror(
             }
             Some((old, new)) = edits.recv() => {
                 if let Err(e) = send(&receiver, &old, &new).await {
-                    tracing::warn!(%e, "setting not handed to the receiver service");
+                    tracing::warn!(%e, "setting not handed to the ferricast service");
                     pull(&receiver, station).await?;
                 }
             }
@@ -138,7 +138,7 @@ impl Remote {
 
 fn parse<T: serde::de::DeserializeOwned>(json: &str) -> Option<T> {
     serde_json::from_str(json)
-        .inspect_err(|e| tracing::warn!("receiver service setting unreadable: {e}"))
+        .inspect_err(|e| tracing::warn!("ferricast service setting unreadable: {e}"))
         .ok()
 }
 
@@ -155,7 +155,7 @@ async fn pull(
     let remote = Remote::fetch(service, current.receiver, current.reception).await?;
     tracing::debug!(
         name = %remote.receiver.display_name,
-        "Settings · Receiver shows the receiver service's settings"
+        "Settings · Receiver shows the ferricast service's settings"
     );
     let mut state = station.write_channel(AppChannel::Settings);
     let settings = state.settings.get_or_insert_with(Settings::default);
@@ -241,9 +241,9 @@ fn wire(value: impl Into<i64>) -> u32 {
 mod tests {
     use super::*;
 
-    /// Run inside `dbus-run-session` with `ferricast-receiver` on the bus.
+    /// Run inside `dbus-run-session` with `ferricast-service` on the bus.
     #[tokio::test]
-    #[ignore = "needs ferricast-receiver on the session bus"]
+    #[ignore = "needs ferricast-service on the session bus"]
     async fn edits_reach_the_service_and_come_back() {
         let bus = zbus::Connection::session().await.unwrap();
         let service = ReceiverProxy::builder(&bus)

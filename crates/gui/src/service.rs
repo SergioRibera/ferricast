@@ -1,4 +1,4 @@
-//! The receiver service (`ferricast-receiver`): this host as a cast
+//! The ferricast service (`ferricast-service`): this host as a cast
 //! target with no tray and no main window, configured over D-Bus
 //! ([`ferricast_dbus::RECEIVER_INTERFACE`]). A sender waiting for
 //! Accept shows up as a notification; the only windows are the ones a
@@ -25,11 +25,11 @@ use crate::services::{Services, SharedManager};
 use crate::{app, device_name, live, log_file, notify, receiver, recorder, runtime, state, theme};
 
 /// The service's trace log, next to the desktop app's.
-const SERVICE_LOG: &str = "ferricast-receiver.log";
+const SERVICE_LOG: &str = "ferricast-service.log";
 
-/// Receive casts on this host, configured over D-Bus.
+/// Receive and send casts on this host, configured over D-Bus.
 #[derive(Debug, Parser)]
-#[command(name = "ferricast-receiver", version, about, long_about = None)]
+#[command(name = "ferricast-service", version, about, long_about = None)]
 struct Args {}
 
 /// What the window loop needs from the start-up.
@@ -43,10 +43,10 @@ struct Service {
     edits: mpsc::Receiver<bus::SettingsEdit>,
 }
 
-/// Runs the receiver service until it is told to stop.
+/// Runs the ferricast service until it is told to stop.
 ///
 /// # Errors
-/// Start-up failed, or another receiver service owns the bus name.
+/// Start-up failed, or another ferricast service owns the bus name.
 pub fn main() -> anyhow::Result<()> {
     // The desktop app's id: both read and write the same settings.
     istmo_core::path::set_app_info(option_env!("ISTMO_APP_BUNDLE_ID"), env!("CARGO_PKG_NAME"));
@@ -71,7 +71,7 @@ pub fn main() -> anyhow::Result<()> {
 
 async fn start() -> anyhow::Result<(Service, zbus::Connection, Arc<istmo_core::Runtime>)> {
     log_file::init_daemon_tracing(SERVICE_LOG);
-    tracing::info!("ferricast receiver service starting");
+    tracing::info!("ferricast service starting");
 
     let istmo = runtime::start()?;
     let store = SettingsStore::open_service(&istmo.runtime).await;
@@ -118,9 +118,9 @@ async fn start() -> anyhow::Result<(Service, zbus::Connection, Arc<istmo_core::R
     )
     .await?;
     tracing::info!(
-        bus = ferricast_dbus::RECEIVER_BUS_NAME,
+        bus = ferricast_dbus::SERVICE_BUS_NAME,
         path = ferricast_dbus::RECEIVER_OBJECT_PATH,
-        "receiver service published"
+        "ferricast service published"
     );
     // Only once the name is ours: a second instance stops before it
     // touches the receivers' ports and identities.
@@ -253,5 +253,5 @@ async fn stopped() {
         _ = tokio::signal::ctrl_c() => {}
         () = terminate => {}
     }
-    tracing::info!("receiver service stopping");
+    tracing::info!("ferricast service stopping");
 }

@@ -8,10 +8,10 @@ description = "Freya-based desktop GUI + ferricast D-Bus daemon"
 name = "ferricast-gui"
 path = "src/main.rs"
 
-# The receiver service: no tray, no main window, configured over D-Bus.
+# The ferricast service: no tray, no main window, configured over D-Bus.
 [[bin]]
-name = "ferricast-receiver"
-path = "src/bin/ferricast-receiver.rs"
+name = "ferricast-service"
+path = "src/bin/ferricast-service.rs"
 
 [features]
 # Forward the lib's backend/protocol features so packagers can build

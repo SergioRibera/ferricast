@@ -158,7 +158,7 @@ fn wanted(state: &AppState) -> bool {
 pub enum OnOpen {
     /// The main window, from the tray.
     MainWindow,
-    /// Nothing: the receiver service has no main window.
+    /// Nothing: the ferricast service has no main window.
     Nothing,
 }
 
