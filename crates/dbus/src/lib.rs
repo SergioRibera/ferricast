@@ -22,6 +22,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+mod receiver;
+pub use receiver::*;
 use zbus::zvariant::{self, OwnedValue, Type};
 
 /// Well-known session-bus name owned by the daemon while it's running.

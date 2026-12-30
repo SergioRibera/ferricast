@@ -1,0 +1,60 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  rs.sergioribera.ferricast.Receiver1: the receiver service.
+  Bus: session. Name: rs.sergioribera.ferricast.Receiver.
+  Object: /rs/sergioribera/ferricast/Receiver.
+  Read-write properties are settings: a write applies at once, is saved
+  and is announced with org.freedesktop.DBus.Properties.PropertiesChanged.
+-->
+<node>
+  <interface name="rs.sergioribera.ferricast.Receiver1">
+    <method name="Accept">
+      <arg name="id" type="s" direction="in"/>
+    </method>
+    <method name="Reject">
+      <arg name="id" type="s" direction="in"/>
+    </method>
+    <method name="StopSession">
+      <arg name="id" type="s" direction="in"/>
+    </method>
+
+    <property name="Advertising" type="b" access="readwrite"/>
+    <property name="DisplayName" type="s" access="readwrite"/>
+    <property name="AdvertisedName" type="s" access="read"/>
+    <property name="Protocols" type="as" access="read"/>
+    <property name="AirPlay" type="b" access="readwrite"/>
+    <property name="Chromecast" type="b" access="readwrite"/>
+    <property name="Miracast" type="b" access="readwrite"/>
+    <property name="AirPlayPin" type="b" access="readwrite"/>
+    <property name="AirPlayVideo" type="b" access="readwrite"/>
+    <property name="ConfirmIncoming" type="b" access="readwrite"/>
+    <property name="Amoled" type="b" access="readwrite"/>
+    <property name="MiracastReleaseWifi" type="b" access="readwrite"/>
+    <!-- (min, max); (0, 0) lets the system pick. -->
+    <property name="PortRange" type="(qq)" access="readwrite"/>
+    <!-- "off", "advertising" or "receiving". -->
+    <property name="State" type="s" access="read"/>
+    <!-- (id, sender, protocol, address) -->
+    <property name="Sessions" type="a(ssss)" access="read"/>
+    <!-- (id, sender, protocol, address, timeout_secs) -->
+    <property name="Pending" type="a(ssssu)" access="read"/>
+
+    <signal name="IncomingRequest">
+      <arg name="request" type="(ssssu)"/>
+    </signal>
+    <signal name="PinShown">
+      <arg name="id" type="s"/>
+      <arg name="pin" type="s"/>
+    </signal>
+    <signal name="PinCleared">
+      <arg name="id" type="s"/>
+    </signal>
+    <signal name="SessionStarted">
+      <arg name="session" type="(ssss)"/>
+    </signal>
+    <signal name="SessionEnded">
+      <arg name="id" type="s"/>
+    </signal>
+  </interface>
+</node>
