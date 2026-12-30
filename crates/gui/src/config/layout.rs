@@ -177,9 +177,10 @@ impl Placement {
         )
     }
 
-    /// Top-left corner of a `size` element aligned `align`.
-    #[must_use]
-    pub fn origin(self, align: Align, size: (f32, f32), screen: (f32, f32)) -> (f32, f32) {
+    /// Top-left corner of a `size` element aligned `align`: the inverse
+    /// of [`Self::from_bounds`].
+    #[cfg(test)]
+    fn origin(self, align: Align, size: (f32, f32), screen: (f32, f32)) -> (f32, f32) {
         let (px, py) = self.point(screen);
         let (_, ey) = self.anchor.edges();
         (

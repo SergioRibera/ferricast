@@ -8,7 +8,8 @@ use freya::prelude::Color;
 
 /// The theme the user picked. `System` resolves to [`ResolvedTheme::Light`]
 /// or [`ResolvedTheme::Dark`] against the OS preference.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "String", into = "String")]
 pub enum ThemeMode {
     #[default]
     System,

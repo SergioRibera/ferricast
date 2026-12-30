@@ -159,6 +159,8 @@ ferricast-demuxer.workspace = true
 ferricast-keyring.workspace = true
 # Settings · About "Copy diagnostics": the CRC of each stored zip entry.
 crc32fast = "1.5"
+confex = { version = "0.2", default-features = false, features = ["macros", "toml"] }
+toml = "1"
 
 # The D-Bus service and its client subcommands: there is no session bus
 # off Linux.

@@ -11,13 +11,13 @@ use chrono::{DateTime, TimeZone};
 
 use serde::{Deserialize, Serialize};
 
-use super::SettingsStore;
 use super::layout::{Layout, default_recent_colours};
 use crate::gallery::{Limits, Source};
 use crate::theme::Rgba;
 
 /// What the reception screen shows while no one casts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "&'static str")]
 pub enum Waiting {
     /// Photos (and videos) from the gallery sources.
     #[default]
@@ -44,7 +44,8 @@ impl Waiting {
 }
 
 /// How long each gallery picture stays.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "i64", into = "i64")]
 pub enum Interval {
     Seconds10,
     #[default]
@@ -89,7 +90,8 @@ impl Interval {
 }
 
 /// Most space downloaded gallery pictures take.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "i64", into = "i64")]
 pub enum CacheSize {
     Mb512,
     #[default]
@@ -147,7 +149,8 @@ impl CacheSize {
 }
 
 /// How long a downloaded gallery picture stays unused.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "i64", into = "i64")]
 pub enum CacheKeep {
     Days7,
     #[default]
@@ -192,6 +195,57 @@ impl CacheKeep {
         Self::ALL
             .into_iter()
             .find(|k| i64::try_from(k.days()).is_ok_and(|d| d == days))
+    }
+}
+
+// The values the files hold. One a release does not know keeps the
+// default instead of failing the whole file.
+
+impl From<String> for Waiting {
+    fn from(key: String) -> Self {
+        Self::from_key(&key).unwrap_or_default()
+    }
+}
+
+impl From<Waiting> for &'static str {
+    fn from(waiting: Waiting) -> Self {
+        waiting.key()
+    }
+}
+
+impl From<i64> for Interval {
+    fn from(secs: i64) -> Self {
+        Self::from_secs(secs).unwrap_or_default()
+    }
+}
+
+impl From<Interval> for i64 {
+    fn from(interval: Interval) -> Self {
+        i64::try_from(interval.duration().as_secs()).unwrap_or(i64::MAX)
+    }
+}
+
+impl From<i64> for CacheSize {
+    fn from(mib: i64) -> Self {
+        Self::from_mib(mib).unwrap_or_default()
+    }
+}
+
+impl From<CacheSize> for i64 {
+    fn from(size: CacheSize) -> Self {
+        i64::try_from(size.mib()).unwrap_or(0)
+    }
+}
+
+impl From<i64> for CacheKeep {
+    fn from(days: i64) -> Self {
+        Self::from_days(days).unwrap_or_default()
+    }
+}
+
+impl From<CacheKeep> for i64 {
+    fn from(keep: CacheKeep) -> Self {
+        i64::try_from(keep.days()).unwrap_or(0)
     }
 }
 
@@ -289,20 +343,24 @@ impl DateFormat {
 }
 
 /// The reception screen's settings.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Reception {
     /// Monitor the screen opens on, by name; `None` is the primary one.
     pub monitor: Option<String>,
     /// Open the screen full screen when ferricast starts (minimized too).
     pub open_at_start: bool,
     pub waiting: Waiting,
+    #[serde(rename = "interval_secs")]
     pub interval: Interval,
     pub shuffle: bool,
     pub video_sound: bool,
     pub sources: Vec<Source>,
     /// Most space downloaded gallery pictures take.
+    #[serde(rename = "cache_mib")]
     pub cache_size: CacheSize,
     /// How long an unused download stays.
+    #[serde(rename = "cache_days")]
     pub cache_keep: CacheKeep,
     /// What the gallery shows over the photos.
     pub gallery_layout: Layout,
@@ -338,15 +396,6 @@ impl Reception {
         Limits {
             size: self.cache_size.bytes(),
             keep: self.cache_keep.duration(),
-        }
-    }
-
-    /// The layout of `waiting`.
-    #[must_use]
-    pub const fn layout(&self, waiting: Waiting) -> &Layout {
-        match waiting {
-            Waiting::Gallery => &self.gallery_layout,
-            Waiting::Clock => &self.clock_layout,
         }
     }
 }
@@ -484,7 +533,7 @@ enum ValueKind {
     Text,
 }
 
-impl SettingsStore {
+impl super::legacy::LegacyStore {
     pub(super) async fn load_reception(&self) -> Reception {
         let keys = Reception::default().values();
         let mut stored = Vec::with_capacity(keys.len());
@@ -514,20 +563,6 @@ impl SettingsStore {
                 .find(|(k, _)| *k == key)
                 .and_then(|(_, v)| v.clone())
         })
-    }
-
-    pub(super) async fn save_reception(&self, reception: &Reception) {
-        for (key, value) in reception.values() {
-            match value {
-                Value::Bool(on) => self.write_bool(key, on).await,
-                Value::Int(n) => {
-                    if let Err(err) = self.client.set_i64(key.to_owned(), n).await {
-                        tracing::warn!("save setting {key}: {err}");
-                    }
-                }
-                Value::Text(text) => self.write_string(key, text).await,
-            }
-        }
     }
 }
 

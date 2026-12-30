@@ -167,14 +167,9 @@ async fn start() -> anyhow::Result<Option<Daemon>> {
 
     // Load persisted preferences next so the window-open decision sees
     // the user's "Start minimised" choice alongside the autostart hints.
-    let settings_store = config::SettingsStore::open(&istmo.runtime)
-        .await
-        .inspect_err(|err| tracing::warn!("settings store unavailable: {err}; using defaults"))
-        .ok();
-    let persisted = match &settings_store {
-        Some(store) => store.load().await,
-        None => config::Settings::default(),
-    };
+    let store = config::SettingsStore::open(&istmo.runtime).await;
+    let persisted = store.load();
+    let settings_store = Some(store);
     // Before anything else runs, so a crash from here on is recorded.
     recorder::apply(&persisted.diagnostics);
     let library_store = library::LibraryStore::open(&istmo.runtime)

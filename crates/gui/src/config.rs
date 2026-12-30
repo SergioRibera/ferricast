@@ -1,42 +1,44 @@
-//! Persisted user preferences.
+//! Persisted user preferences, as TOML files merged in layers (confex):
 //!
-//! Backed by the istmo `data_store` plugin (one key per setting under
-//! the `ferricast.settings` namespace). The desktop host writes a
-//! platform-native file through `istmo_data_store::DesktopDataStore`;
-//! there is no `~/.config` path logic in this crate.
+//! 1. the defaults in this module;
+//! 2. what the system sets for every user, in [`SYSTEM_DIR`]: `settings.toml`,
+//!    and for the receiver service `receiver.toml` over it;
+//! 3. the user's own file in istmo's config dir: `settings.toml` for the
+//!    desktop app, `receiver.toml` for the receiver service. Two files, so
+//!    the two processes never write the same one.
+//!
+//! The user's file holds only what differs from the layers below it, so
+//! a default the system changes later still reaches every user who did not
+//! pick a value of their own.
 //!
 //! CLI flags (`crates/gui/src/cli.rs`) still override these values at
-//! runtime for the current process without rewriting the store.
+//! runtime for the current process without rewriting the files.
 
-// Wired into the Settings window by the Freya pass that lands in the
-// next change; keep the module compilable in the meantime.
-#![allow(
-    dead_code,
-    reason = "surface is wired into Settings by the Freya window pass"
-)]
-
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use istmo_core::{IstmoError, Runtime};
-use istmo_data_store::{DataStoreClient, DataStoreConfig};
+use confex::{ConfigLoader, ConfigSchema, FileSource, TomlFormat};
+use istmo_core::Runtime;
+use serde::{Deserialize, Serialize};
 
 use crate::theme::ThemeMode;
 
 pub mod layout;
+mod legacy;
 mod reception;
 
 pub use reception::{CacheKeep, CacheSize, DateFormat, Interval, Reception, TimeFormat, Waiting};
 
-/// Namespace the settings live under in the data-store.
-pub const NAMESPACE: &str = "ferricast.settings";
+/// Where the system-wide defaults live (Linux and the BSDs: the
+/// distribution or the administrator writes them).
+pub const SYSTEM_DIR: &str = "/etc/ferricast";
 
-/// Namespace of the receiver service's settings. Its own file: the
-/// store keeps a whole copy in memory per process and writes it back
-/// whole, so two processes sharing one would undo each other.
-pub const SERVICE_NAMESPACE: &str = "ferricast.receiver-service.settings";
+/// The desktop app's settings file, in the user's and the system's dir.
+const DESKTOP_FILE: &str = "settings.toml";
 
-/// Set once the service's settings were seeded from the desktop app's.
-const SEEDED_KEY: &str = "service.seeded";
+/// The receiver service's settings file, in the user's and the system's
+/// dir.
+const SERVICE_FILE: &str = "receiver.toml";
 
 // --- Field groups ---------------------------------------------------------
 
@@ -45,7 +47,8 @@ const SEEDED_KEY: &str = "service.seeded";
     clippy::struct_excessive_bools,
     reason = "every bool here is an independent on/off toggle in Settings · General"
 )]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct General {
     pub theme: ThemeMode,
     pub launch_at_login: bool,
@@ -93,7 +96,8 @@ impl Default for General {
     clippy::struct_excessive_bools,
     reason = "one on/off per protocol — a bitflag would hurt readability for Settings · Receiver"
 )]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Receiver {
     /// Overrides `--receiver-name` for this process; empty means fall
     /// back to the CLI default.
@@ -143,7 +147,8 @@ impl Default for Receiver {
     clippy::struct_excessive_bools,
     reason = "one independent switch per protocol card in Settings · Protocols"
 )]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Protocols {
     pub airplay: bool,
     pub chromecast: bool,
@@ -175,7 +180,8 @@ impl Default for Protocols {
 /// Codec backend preferences. Each order is a comma-separated list of
 /// backend names in the grammar of the job's `FERRICAST_*_BACKEND`
 /// variable; `None` keeps automatic selection.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Codecs {
     /// H.264 encode.
     pub video_encode_order: Option<String>,
@@ -204,7 +210,8 @@ impl Default for Codecs {
 }
 
 /// What a cast captures when nothing else says.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "&'static str")]
 pub enum SourceKind {
     #[default]
     Screen,
@@ -230,8 +237,21 @@ impl SourceKind {
     }
 }
 
+impl From<String> for SourceKind {
+    fn from(key: String) -> Self {
+        Self::from_key(&key)
+    }
+}
+
+impl From<SourceKind> for &'static str {
+    fn from(kind: SourceKind) -> Self {
+        kind.key()
+    }
+}
+
 /// Capture surface defaults.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Capture {
     pub default_monitor: Option<String>,
     pub include_audio: bool,
@@ -249,13 +269,15 @@ impl Default for Capture {
 }
 
 /// GPU preference, matching the CLI `--gpu` grammar.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Gpu {
     pub preference: Option<String>,
 }
 
 /// Update checker preferences.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Updates {
     pub automatic: bool,
     pub skipped_version: Option<String>,
@@ -272,7 +294,8 @@ impl Default for Updates {
 
 /// What the in-app recorder keeps, both off by default: nothing is
 /// recorded unless the user asks.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Diagnostics {
     /// Keep the last minutes of logs in memory and write them to disk
     /// when ferricast panics or dies on a fatal signal.
@@ -284,508 +307,261 @@ pub struct Diagnostics {
     pub seen_crash_ns: u64,
 }
 
-/// Everything the Settings window drives.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Everything the Settings window drives. Each group is a table of the
+/// TOML files, merged key by key across the layers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ConfigSchema)]
+#[config(app_name = "ferricast", version = 1)]
+#[serde(default)]
 pub struct Settings {
+    #[config(merge = "deep")]
     pub general: General,
+    #[config(merge = "deep")]
     pub receiver: Receiver,
+    #[config(merge = "deep")]
     pub protocols: Protocols,
+    #[config(merge = "deep")]
     pub codecs: Codecs,
+    #[config(merge = "deep")]
     pub capture: Capture,
+    #[config(merge = "deep")]
     pub gpu: Gpu,
+    #[config(merge = "deep")]
     pub updates: Updates,
+    #[config(merge = "deep")]
     pub diagnostics: Diagnostics,
+    #[config(merge = "deep")]
     pub reception: Reception,
 }
 
 // --- Store ----------------------------------------------------------------
 
-/// The data-store client the settings live in.
-#[derive(Clone)]
+/// The settings files of one process: the system's, which it only reads,
+/// and the user's, which it writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsStore {
-    client: Arc<DataStoreClient>,
+    files: Arc<Files>,
 }
 
-impl std::fmt::Debug for SettingsStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SettingsStore").finish_non_exhaustive()
-    }
+#[derive(Debug, PartialEq, Eq)]
+struct Files {
+    /// Read in order, each over the one before.
+    system: Vec<PathBuf>,
+    /// Read last, over every system file.
+    user: PathBuf,
 }
 
-impl PartialEq for SettingsStore {
-    fn eq(&self, _other: &Self) -> bool {
-        // One store per process.
-        true
-    }
+/// A settings file that could not be written.
+#[derive(Debug, thiserror::Error)]
+pub enum SaveError {
+    #[error("settings do not fit in TOML: {0}")]
+    Encode(#[from] toml::ser::Error),
+    #[error("write {path}: {source}")]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }
-
-impl Eq for SettingsStore {}
 
 impl SettingsStore {
-    /// Open the store against the currently running istmo runtime.
-    ///
-    /// # Errors
-    /// The data-store plugin is not available on this runtime.
-    pub async fn open(runtime: &Arc<Runtime>) -> Result<Self, IstmoError> {
-        Self::open_namespace(runtime, NAMESPACE).await
+    /// The desktop app's settings. The first time, they carry over what
+    /// the app kept in istmo's data-store up to 0.1.3.
+    pub async fn open(runtime: &Arc<Runtime>) -> Self {
+        let store = Self::at(
+            istmo_core::path::config_dir(),
+            Path::new(SYSTEM_DIR),
+            &[DESKTOP_FILE],
+            DESKTOP_FILE,
+        );
+        if !store.files.user.exists() {
+            store.import(runtime, legacy::NAMESPACE).await;
+        }
+        store
     }
 
-    /// Open the receiver service's own store.
-    ///
-    /// # Errors
-    /// The data-store plugin is not available on this runtime.
-    pub async fn open_service(runtime: &Arc<Runtime>) -> Result<Self, IstmoError> {
-        Self::open_namespace(runtime, SERVICE_NAMESPACE).await
+    /// The receiver service's settings, over the system's desktop and
+    /// service defaults. The first time they start as the desktop app's,
+    /// so the name and protocols chosen there carry over.
+    pub async fn open_service(runtime: &Arc<Runtime>) -> Self {
+        let store = Self::at(
+            istmo_core::path::config_dir(),
+            Path::new(SYSTEM_DIR),
+            &[DESKTOP_FILE, SERVICE_FILE],
+            SERVICE_FILE,
+        );
+        if store.files.user.exists() {
+            return store;
+        }
+        let settings = match legacy::LegacyStore::open_seeded_service(runtime).await {
+            Some(old) => old.load().await,
+            None => Self::open(runtime).await.load(),
+        };
+        // Written even when it holds nothing: the file existing is what
+        // says the service was seeded.
+        store.store(&settings);
+        store
     }
 
-    async fn open_namespace(runtime: &Arc<Runtime>, namespace: &str) -> Result<Self, IstmoError> {
-        let client =
-            DataStoreClient::from_runtime_with(runtime, DataStoreConfig::new(namespace)).await?;
-        Ok(Self {
-            client: Arc::new(client),
+    /// The files `file` names under `user_dir`, over `system_files`
+    /// under `system_dir`.
+    fn at(user_dir: &Path, system_dir: &Path, system_files: &[&str], file: &str) -> Self {
+        Self {
+            files: Arc::new(Files {
+                system: system_files.iter().map(|f| system_dir.join(f)).collect(),
+                user: user_dir.join(file),
+            }),
+        }
+    }
+
+    /// Every setting, merged across the layers. A user file that does not
+    /// parse is set aside (`.broken`), so the next save does not lose it,
+    /// and the layers below it stand. The reader never fails.
+    #[must_use]
+    pub fn load(&self) -> Settings {
+        match self.loader(true).load() {
+            Ok(settings) => settings,
+            Err(err) => {
+                let user = &self.files.user;
+                tracing::warn!("settings in {} unreadable: {err}", user.display());
+                let aside = user.with_extension("toml.broken");
+                if let Err(err) = std::fs::rename(user, &aside) {
+                    tracing::warn!("{} not set aside: {err}", user.display());
+                }
+                self.below_user()
+            }
+        }
+    }
+
+    /// The settings without the user's file: what saving compares with.
+    fn below_user(&self) -> Settings {
+        self.loader(false).load().unwrap_or_else(|err| {
+            tracing::warn!("system settings unreadable, using the defaults: {err}");
+            Settings::default()
         })
     }
 
-    /// Read the service's settings. The first time they start as the
-    /// desktop app's, so the name and protocols chosen there carry over.
-    pub async fn load_seeded(&self, runtime: &Arc<Runtime>) -> Settings {
-        if self.read_bool(SEEDED_KEY, false).await {
-            return self.load().await;
+    fn loader(&self, with_user: bool) -> ConfigLoader<Settings> {
+        let user = with_user.then(|| &self.files.user);
+        self.files
+            .system
+            .iter()
+            .chain(user)
+            .fold(ConfigLoader::default(), |loader, path| {
+                loader.with_source(FileSource::new([path.clone()], TomlFormat))
+            })
+    }
+
+    /// Write `settings` off the async threads; failures are logged, the
+    /// caller keeps its in-memory snapshot.
+    pub async fn save(&self, settings: &Settings) {
+        let store = self.clone();
+        let settings = settings.clone();
+        if let Err(err) = tokio::task::spawn_blocking(move || store.store(&settings)).await {
+            tracing::warn!("settings write did not run: {err}");
         }
-        let settings = match Self::open(runtime).await {
-            Ok(desktop) => desktop.load().await,
+    }
+
+    /// Write `settings` now, logging a failure.
+    fn store(&self, settings: &Settings) {
+        if let Err(err) = self.write(settings) {
+            tracing::warn!("settings not saved: {err}");
+        }
+    }
+
+    /// Write what in `settings` differs from the layers below the user's
+    /// file into it, replacing it whole: a new file renamed over the old
+    /// one, so a crash leaves either.
+    ///
+    /// # Errors
+    /// The settings do not encode, or the file cannot be written.
+    pub fn write(&self, settings: &Settings) -> Result<(), SaveError> {
+        let mut current = toml::Table::try_from(settings)?;
+        let mut below = toml::Table::try_from(self.below_user())?;
+        current.iter_mut().for_each(|(_, v)| shortest_floats(v));
+        below.iter_mut().for_each(|(_, v)| shortest_floats(v));
+        let text = toml::to_string(&user_layer(current, &below))?;
+        let path = &self.files.user;
+        let failed = |source| SaveError::Write {
+            path: path.clone(),
+            source,
+        };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(failed)?;
+        }
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::File::create(&tmp)
+            .and_then(|mut file| {
+                std::io::Write::write_all(&mut file, text.as_bytes())?;
+                file.sync_all()
+            })
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .map_err(failed)
+    }
+
+    /// Carry the settings `namespace` held in istmo's data-store over into
+    /// the user's file; nothing to carry leaves no file.
+    async fn import(&self, runtime: &Arc<Runtime>, namespace: &str) {
+        let old = match legacy::LegacyStore::open_namespace(runtime, namespace).await {
+            Ok(old) => old,
             Err(err) => {
-                tracing::debug!("desktop settings not read: {err}");
-                Settings::default()
+                tracing::debug!("no earlier settings to carry over: {err}");
+                return;
             }
         };
-        self.save(&settings).await;
-        self.write_bool(SEEDED_KEY, true).await;
-        settings
-    }
-
-    /// Read every setting; anything missing or unreadable keeps its
-    /// default. The reader never fails.
-    pub async fn load(&self) -> Settings {
-        let defaults = Settings::default();
-        Settings {
-            general: self.load_general(&defaults.general).await,
-            receiver: self.load_receiver(&defaults.receiver).await,
-            protocols: self.load_protocols(&defaults.protocols).await,
-            codecs: self.load_codecs(&defaults.codecs).await,
-            capture: self.load_capture(&defaults.capture).await,
-            gpu: self.load_gpu(&defaults.gpu).await,
-            updates: self.load_updates(&defaults.updates).await,
-            diagnostics: self.load_diagnostics(&defaults.diagnostics).await,
-            reception: self.load_reception().await,
+        let settings = old.load().await;
+        if settings == Settings::default() {
+            return;
+        }
+        match self.write(&settings) {
+            Ok(()) => tracing::info!("settings carried over into {}", self.files.user.display()),
+            Err(err) => tracing::warn!("earlier settings not carried over: {err}"),
         }
     }
+}
 
-    /// Write every field; failures are logged, the caller keeps its
-    /// in-memory snapshot.
-    pub async fn save(&self, settings: &Settings) {
-        self.save_general(&settings.general).await;
-        self.save_receiver(&settings.receiver).await;
-        self.save_protocols(&settings.protocols).await;
-        self.save_codecs(&settings.codecs).await;
-        self.save_capture(&settings.capture).await;
-        self.save_gpu(&settings.gpu).await;
-        self.save_updates(&settings.updates).await;
-        self.save_diagnostics(&settings.diagnostics).await;
-        self.save_reception(&settings.reception).await;
-    }
-
-    // --- per-group load helpers ------------------------------------------
-
-    async fn load_general(&self, defaults: &General) -> General {
-        General {
-            theme: self
-                .read_string("general.theme")
-                .await
-                .map_or(defaults.theme, |value| theme_from_key(&value)),
-            launch_at_login: self
-                .read_bool("general.launch_at_login", defaults.launch_at_login)
-                .await,
-            start_minimized: self
-                .read_bool("general.start_minimized", defaults.start_minimized)
-                .await,
-            keep_running: self
-                .read_bool("general.keep_running", defaults.keep_running)
-                .await,
-            minimize_on_close: self
-                .read_bool("general.minimize_on_close", defaults.minimize_on_close)
-                .await,
-            reduced_motion: self
-                .read_bool("general.reduced_motion", defaults.reduced_motion)
-                .await,
-            start_receiver: self
-                .read_bool("general.start_receiver", defaults.start_receiver)
-                .await,
-            notifications: self
-                .read_bool("general.notifications", defaults.notifications)
-                .await,
-            hotkey_cast: self
-                .read_string("general.hotkey_cast")
-                .await
-                .unwrap_or_else(|| defaults.hotkey_cast.clone()),
-            hotkey_stop: self
-                .read_string("general.hotkey_stop")
-                .await
-                .unwrap_or_else(|| defaults.hotkey_stop.clone()),
+/// Every float of `value` that is an `f32` widened (layout positions and
+/// sizes) as its shortest decimal, `-0.09` rather than
+/// `-0.09000000357627869`: the file is for people to read too. Reading it
+/// back gives the same `f32`.
+fn shortest_floats(value: &mut toml::Value) {
+    match value {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::float_cmp,
+            reason = "only a value an f32 holds exactly is rewritten"
+        )]
+        toml::Value::Float(float) => {
+            let narrow = *float as f32;
+            if f64::from(narrow) == *float {
+                *float = narrow.to_string().parse().unwrap_or(*float);
+            }
         }
+        toml::Value::Array(items) => items.iter_mut().for_each(shortest_floats),
+        toml::Value::Table(table) => table.iter_mut().for_each(|(_, v)| shortest_floats(v)),
+        toml::Value::String(_)
+        | toml::Value::Integer(_)
+        | toml::Value::Boolean(_)
+        | toml::Value::Datetime(_) => {}
     }
+}
 
-    async fn load_receiver(&self, defaults: &Receiver) -> Receiver {
-        Receiver {
-            display_name: self
-                .read_string("receiver.display_name")
-                .await
-                .unwrap_or_else(|| defaults.display_name.clone()),
-            advertise_airplay: self
-                .read_bool("receiver.advertise_airplay", defaults.advertise_airplay)
-                .await,
-            advertise_chromecast: self
-                .read_bool(
-                    "receiver.advertise_chromecast",
-                    defaults.advertise_chromecast,
-                )
-                .await,
-            advertise_miracast: self
-                .read_bool("receiver.advertise_miracast", defaults.advertise_miracast)
-                .await,
-            airplay_pin: self
-                .read_bool("receiver.airplay_pin", defaults.airplay_pin)
-                .await,
-            advertise_video: self
-                .read_bool("receiver.advertise_video", defaults.advertise_video)
-                .await,
-            amoled: self.read_bool("receiver.amoled", defaults.amoled).await,
-            confirm_incoming: self
-                .read_bool("receiver.confirm_incoming", defaults.confirm_incoming)
-                .await,
-            cast_device_cert: self
-                .read_optional_string("receiver.cast_device_cert")
-                .await
-                .or_else(|| defaults.cast_device_cert.clone()),
-            cast_device_key: self
-                .read_optional_string("receiver.cast_device_key")
-                .await
-                .or_else(|| defaults.cast_device_key.clone()),
-            cast_crl: self
-                .read_optional_string("receiver.cast_crl")
-                .await
-                .or_else(|| defaults.cast_crl.clone()),
-        }
-    }
-
-    async fn load_protocols(&self, defaults: &Protocols) -> Protocols {
-        Protocols {
-            airplay: self.read_bool("protocols.airplay", defaults.airplay).await,
-            chromecast: self
-                .read_bool("protocols.chromecast", defaults.chromecast)
-                .await,
-            miracast: self
-                .read_bool("protocols.miracast", defaults.miracast)
-                .await,
-            cast_streaming: self
-                .read_bool("protocols.cast_streaming", defaults.cast_streaming)
-                .await,
-            airplay_interface: self
-                .read_optional_string("protocols.airplay_interface")
-                .await
-                .or_else(|| defaults.airplay_interface.clone()),
-            miracast_release_wifi: self
-                .read_bool(
-                    "protocols.miracast_release_wifi",
-                    defaults.miracast_release_wifi,
-                )
-                .await,
-            port_min: self
-                .read_optional_port("protocols.port_min")
-                .await
-                .or(defaults.port_min),
-            port_max: self
-                .read_optional_port("protocols.port_max")
-                .await
-                .or(defaults.port_max),
-        }
-    }
-
-    async fn load_codecs(&self, defaults: &Codecs) -> Codecs {
-        Codecs {
-            video_encode_order: self
-                .read_optional_string("codecs.video_encode_order")
-                .await
-                .or_else(|| defaults.video_encode_order.clone()),
-            h264_decode_backend: self
-                .read_optional_string("codecs.h264_decode_backend")
-                .await
-                .or_else(|| defaults.h264_decode_backend.clone()),
-            aac_decoder: self
-                .read_optional_string("codecs.aac_decoder")
-                .await
-                .or_else(|| defaults.aac_decoder.clone()),
-            opus_encode_order: self
-                .read_optional_string("codecs.opus_encode_order")
-                .await
-                .or_else(|| defaults.opus_encode_order.clone()),
-            h265_encode_order: self
-                .read_optional_string("codecs.h265_encode_order")
-                .await
-                .or_else(|| defaults.h265_encode_order.clone()),
-            h265_decode_order: self
-                .read_optional_string("codecs.h265_decode_order")
-                .await
-                .or_else(|| defaults.h265_decode_order.clone()),
-            selection_cache: self
-                .read_bool("codecs.selection_cache", defaults.selection_cache)
-                .await,
-        }
-    }
-
-    async fn load_capture(&self, defaults: &Capture) -> Capture {
-        Capture {
-            default_monitor: self
-                .read_optional_string("capture.default_monitor")
-                .await
-                .or_else(|| defaults.default_monitor.clone()),
-            include_audio: self
-                .read_bool("capture.include_audio", defaults.include_audio)
-                .await,
-            source_kind: self
-                .read_string("capture.source_kind")
-                .await
-                .map_or(defaults.source_kind, |key| SourceKind::from_key(&key)),
-        }
-    }
-
-    async fn load_gpu(&self, defaults: &Gpu) -> Gpu {
-        Gpu {
-            preference: self
-                .read_optional_string("gpu.preference")
-                .await
-                .or_else(|| defaults.preference.clone()),
-        }
-    }
-
-    async fn load_updates(&self, defaults: &Updates) -> Updates {
-        Updates {
-            automatic: self
-                .read_bool("updates.automatic", defaults.automatic)
-                .await,
-            skipped_version: self
-                .read_optional_string("updates.skipped_version")
-                .await
-                .or_else(|| defaults.skipped_version.clone()),
-        }
-    }
-
-    async fn load_diagnostics(&self, defaults: &Diagnostics) -> Diagnostics {
-        Diagnostics {
-            crash_reports: self
-                .read_bool("diagnostics.crash_reports", defaults.crash_reports)
-                .await,
-            remote: self.read_bool("diagnostics.remote", defaults.remote).await,
-            seen_crash_ns: self
-                .read_u64("diagnostics.seen_crash_ns")
-                .await
-                .unwrap_or(defaults.seen_crash_ns),
-        }
-    }
-
-    // --- per-group save helpers ------------------------------------------
-
-    async fn save_general(&self, g: &General) {
-        self.write_string("general.theme", theme_to_key(g.theme))
-            .await;
-        self.write_bool("general.launch_at_login", g.launch_at_login)
-            .await;
-        self.write_bool("general.start_minimized", g.start_minimized)
-            .await;
-        self.write_bool("general.keep_running", g.keep_running)
-            .await;
-        self.write_bool("general.minimize_on_close", g.minimize_on_close)
-            .await;
-        self.write_bool("general.reduced_motion", g.reduced_motion)
-            .await;
-        self.write_bool("general.start_receiver", g.start_receiver)
-            .await;
-        self.write_bool("general.notifications", g.notifications)
-            .await;
-        self.write_string("general.hotkey_cast", g.hotkey_cast.clone())
-            .await;
-        self.write_string("general.hotkey_stop", g.hotkey_stop.clone())
-            .await;
-    }
-
-    async fn save_receiver(&self, r: &Receiver) {
-        self.write_string("receiver.display_name", r.display_name.clone())
-            .await;
-        self.write_bool("receiver.advertise_airplay", r.advertise_airplay)
-            .await;
-        self.write_bool("receiver.advertise_chromecast", r.advertise_chromecast)
-            .await;
-        self.write_bool("receiver.advertise_miracast", r.advertise_miracast)
-            .await;
-        self.write_bool("receiver.airplay_pin", r.airplay_pin).await;
-        self.write_bool("receiver.advertise_video", r.advertise_video)
-            .await;
-        self.write_bool("receiver.amoled", r.amoled).await;
-        self.write_bool("receiver.confirm_incoming", r.confirm_incoming)
-            .await;
-        self.write_optional_string("receiver.cast_device_cert", r.cast_device_cert.as_deref())
-            .await;
-        self.write_optional_string("receiver.cast_device_key", r.cast_device_key.as_deref())
-            .await;
-        self.write_optional_string("receiver.cast_crl", r.cast_crl.as_deref())
-            .await;
-    }
-
-    async fn save_protocols(&self, p: &Protocols) {
-        self.write_bool("protocols.airplay", p.airplay).await;
-        self.write_bool("protocols.chromecast", p.chromecast).await;
-        self.write_bool("protocols.miracast", p.miracast).await;
-        self.write_bool("protocols.cast_streaming", p.cast_streaming)
-            .await;
-        self.write_optional_string(
-            "protocols.airplay_interface",
-            p.airplay_interface.as_deref(),
-        )
-        .await;
-        self.write_bool("protocols.miracast_release_wifi", p.miracast_release_wifi)
-            .await;
-        self.write_optional_port("protocols.port_min", p.port_min)
-            .await;
-        self.write_optional_port("protocols.port_max", p.port_max)
-            .await;
-    }
-
-    async fn save_codecs(&self, c: &Codecs) {
-        self.write_optional_string("codecs.video_encode_order", c.video_encode_order.as_deref())
-            .await;
-        self.write_optional_string(
-            "codecs.h264_decode_backend",
-            c.h264_decode_backend.as_deref(),
-        )
-        .await;
-        self.write_optional_string("codecs.aac_decoder", c.aac_decoder.as_deref())
-            .await;
-        self.write_optional_string("codecs.opus_encode_order", c.opus_encode_order.as_deref())
-            .await;
-        self.write_optional_string("codecs.h265_encode_order", c.h265_encode_order.as_deref())
-            .await;
-        self.write_optional_string("codecs.h265_decode_order", c.h265_decode_order.as_deref())
-            .await;
-        self.write_bool("codecs.selection_cache", c.selection_cache)
-            .await;
-    }
-
-    async fn save_capture(&self, c: &Capture) {
-        self.write_optional_string("capture.default_monitor", c.default_monitor.as_deref())
-            .await;
-        self.write_bool("capture.include_audio", c.include_audio)
-            .await;
-        self.write_string("capture.source_kind", c.source_kind.key().to_owned())
-            .await;
-    }
-
-    async fn save_gpu(&self, g: &Gpu) {
-        self.write_optional_string("gpu.preference", g.preference.as_deref())
-            .await;
-    }
-
-    async fn save_updates(&self, u: &Updates) {
-        self.write_bool("updates.automatic", u.automatic).await;
-        self.write_optional_string("updates.skipped_version", u.skipped_version.as_deref())
-            .await;
-    }
-
-    async fn save_diagnostics(&self, d: &Diagnostics) {
-        self.write_bool("diagnostics.crash_reports", d.crash_reports)
-            .await;
-        self.write_bool("diagnostics.remote", d.remote).await;
-        self.write_u64("diagnostics.seen_crash_ns", d.seen_crash_ns)
-            .await;
-    }
-
-    // --- Primitive IO ----------------------------------------------------
-
-    async fn read_string(&self, key: &str) -> Option<String> {
-        self.client
-            .get_string(key.to_owned())
-            .await
-            .inspect_err(|err| tracing::warn!("read setting {key}: {err}"))
-            .ok()
-            .flatten()
-            .filter(|value| !value.is_empty())
-    }
-
-    async fn read_optional_string(&self, key: &str) -> Option<String> {
-        self.client
-            .get_string(key.to_owned())
-            .await
-            .ok()
-            .flatten()
-            .filter(|value| !value.is_empty())
-    }
-
-    async fn read_bool(&self, key: &str, default: bool) -> bool {
-        self.client
-            .get_bool(key.to_owned())
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or(default)
-    }
-
-    async fn read_optional_port(&self, key: &str) -> Option<u16> {
-        self.client
-            .get_i64(key.to_owned())
-            .await
-            .ok()
-            .flatten()
-            .and_then(|value| u16::try_from(value).ok())
-    }
-
-    async fn read_u64(&self, key: &str) -> Option<u64> {
-        self.client
-            .get_i64(key.to_owned())
-            .await
-            .ok()
-            .flatten()
-            .and_then(|value| u64::try_from(value).ok())
-    }
-
-    async fn write_u64(&self, key: &str, value: u64) {
-        let value = i64::try_from(value).unwrap_or(i64::MAX);
-        if let Err(err) = self.client.set_i64(key.to_owned(), value).await {
-            tracing::warn!("save setting {key}: {err}");
-        }
-    }
-
-    async fn write_string(&self, key: &str, value: String) {
-        if let Err(err) = self.client.set_string(key.to_owned(), value).await {
-            tracing::warn!("save setting {key}: {err}");
-        }
-    }
-
-    async fn write_optional_string(&self, key: &str, value: Option<&str>) {
-        let value = value.unwrap_or_default().to_owned();
-        self.write_string(key, value).await;
-    }
-
-    async fn write_bool(&self, key: &str, value: bool) {
-        if let Err(err) = self.client.set_bool(key.to_owned(), value).await {
-            tracing::warn!("save setting {key}: {err}");
-        }
-    }
-
-    async fn write_optional_port(&self, key: &str, value: Option<u16>) {
-        let value = value.map_or(0_i64, i64::from);
-        if let Err(err) = self.client.set_i64(key.to_owned(), value).await {
-            tracing::warn!("save setting {key}: {err}");
-        }
-    }
+/// What of `current` differs from `below`, group by group. A group's keys
+/// are compared whole: the layers merge them one by one, but a value
+/// inside one (a layout, a source list) replaces the one below it.
+fn user_layer(current: toml::Table, below: &toml::Table) -> toml::Table {
+    current
+        .into_iter()
+        .filter_map(|(group, value)| match (value, below.get(&group)) {
+            (toml::Value::Table(keys), Some(toml::Value::Table(below_keys))) => {
+                let changed: toml::Table = keys
+                    .into_iter()
+                    .filter(|(key, value)| below_keys.get(key) != Some(value))
+                    .collect();
+                (!changed.is_empty()).then_some((group, toml::Value::Table(changed)))
+            }
+            (value, below) => (below != Some(&value)).then_some((group, value)),
+        })
+        .collect()
 }
 
 // --- Codec orders --------------------------------------------------------
@@ -823,7 +599,19 @@ pub fn codec_orders(codecs: &Codecs) -> [(ferricast::CodecTarget, Option<&str>);
     ]
 }
 
-// --- ThemeMode <-> store key ---------------------------------------------
+// --- ThemeMode <-> file value ---------------------------------------------
+
+impl From<String> for ThemeMode {
+    fn from(key: String) -> Self {
+        theme_from_key(&key)
+    }
+}
+
+impl From<ThemeMode> for String {
+    fn from(mode: ThemeMode) -> Self {
+        theme_to_key(mode)
+    }
+}
 
 fn theme_to_key(mode: ThemeMode) -> String {
     match mode {
@@ -877,5 +665,135 @@ mod tests {
         assert!(!defaults.general.launch_at_login);
         assert!(defaults.receiver.advertise_airplay);
         assert!(defaults.updates.automatic);
+    }
+
+    /// A store over `system` (file name, TOML) in a scratch dir.
+    fn store_in(dir: &Path, system: &[(&str, &str)]) -> SettingsStore {
+        let system_dir = dir.join("etc");
+        std::fs::create_dir_all(&system_dir).unwrap();
+        for (name, text) in system {
+            std::fs::write(system_dir.join(name), text).unwrap();
+        }
+        SettingsStore::at(
+            &dir.join("user"),
+            &system_dir,
+            &[DESKTOP_FILE, SERVICE_FILE],
+            SERVICE_FILE,
+        )
+    }
+
+    fn user_file(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("user").join(SERVICE_FILE)).unwrap()
+    }
+
+    #[test]
+    fn with_no_files_the_defaults_stand() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(store_in(dir.path(), &[]).load(), Settings::default());
+    }
+
+    #[test]
+    fn the_user_file_keeps_only_what_the_user_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(dir.path(), &[]);
+        let mut settings = Settings::default();
+        settings.receiver.display_name = "Living room".to_owned();
+        settings.reception.interval = Interval::Minutes5;
+        store.write(&settings).unwrap();
+
+        let text = user_file(dir.path());
+        assert_eq!(
+            toml::from_str::<toml::Table>(&text).unwrap(),
+            toml::from_str::<toml::Table>(
+                "[receiver]\ndisplay_name = \"Living room\"\n[reception]\ninterval_secs = 300\n"
+            )
+            .unwrap(),
+        );
+        assert_eq!(store.load(), settings);
+    }
+
+    #[test]
+    fn system_defaults_reach_users_who_did_not_change_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let system = |name: &str| {
+            [
+                (
+                    DESKTOP_FILE,
+                    format!("[receiver]\ndisplay_name = \"{name}\"\nadvertise_miracast = false\n"),
+                ),
+                (
+                    SERVICE_FILE,
+                    "[receiver]\nconfirm_incoming = false\n".to_owned(),
+                ),
+            ]
+        };
+        let first = system("Meeting room");
+        let store = store_in(dir.path(), &first.each_ref().map(|(f, t)| (*f, t.as_str())));
+        let mut settings = store.load();
+        assert_eq!(settings.receiver.display_name, "Meeting room");
+        assert!(!settings.receiver.advertise_miracast);
+        assert!(!settings.receiver.confirm_incoming);
+
+        settings.receiver.airplay_pin = true;
+        store.write(&settings).unwrap();
+        assert!(!user_file(dir.path()).contains("display_name"));
+
+        let second = system("Board room");
+        let store = store_in(
+            dir.path(),
+            &second.each_ref().map(|(f, t)| (*f, t.as_str())),
+        );
+        let settings = store.load();
+        assert_eq!(settings.receiver.display_name, "Board room");
+        assert!(settings.receiver.airplay_pin);
+    }
+
+    #[test]
+    fn every_setting_survives_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(dir.path(), &[]);
+        let mut settings = Settings::default();
+        settings.general.theme = ThemeMode::HcDark;
+        settings.general.hotkey_cast = "Ctrl+Alt+C".to_owned();
+        settings.receiver.cast_device_cert = Some("/etc/cert.pem".to_owned());
+        settings.protocols.port_min = Some(7300);
+        settings.protocols.port_max = Some(7331);
+        settings.codecs.h265_decode_order = Some("nvdec,vaapi".to_owned());
+        settings.capture.source_kind = SourceKind::Window;
+        settings.gpu.preference = Some("nvidia".to_owned());
+        settings.diagnostics.seen_crash_ns = 1_767_000_000_000_000_000;
+        settings.reception.waiting = Waiting::Clock;
+        settings.reception.cache_size = CacheSize::Unlimited;
+        settings.reception.cache_keep = CacheKeep::Days7;
+        settings.reception.monitor = Some("DP-1".to_owned());
+        settings.reception.gallery_layout = layout::Layout::clock();
+        settings.reception.recent_colours.clear();
+        store.write(&settings).unwrap();
+        assert_eq!(store.load(), settings);
+    }
+
+    #[test]
+    fn values_a_release_does_not_know_keep_their_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(
+            dir.path(),
+            &[(
+                DESKTOP_FILE,
+                "[general]\ntheme = \"neon\"\n[reception]\nwaiting = \"aquarium\"\ninterval_secs = 7\n[future]\nknob = 1\n",
+            )],
+        );
+        assert_eq!(store.load(), Settings::default());
+    }
+
+    #[test]
+    fn a_user_file_that_does_not_parse_is_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(dir.path(), &[]);
+        let user = dir.path().join("user");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join(SERVICE_FILE), "[receiver\n").unwrap();
+        assert_eq!(store.load(), Settings::default());
+        assert!(user.join("receiver.toml.broken").exists());
+        assert!(!user.join(SERVICE_FILE).exists());
     }
 }
