@@ -408,6 +408,7 @@ impl MiracastReceiverAdvertiser {
                         .resolve_group_ifname(&group.interface_path)
                         .await
                         .map_err(|e| e.to_string())?;
+                    client.warn_if_network_manager_owns(&ifname).await;
                     let mut link = GroupLink::bring_up(&ifname, group.role)
                         .await
                         .map_err(|e| e.to_string())?;

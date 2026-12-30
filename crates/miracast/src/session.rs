@@ -925,6 +925,7 @@ impl MiracastSession {
                 .resolve_group_ifname(&joined.group.interface_path)
                 .await
                 .map_err(|e| FerricastError::Connection(format!("Wi-Fi Direct group: {e}")))?;
+            client.warn_if_network_manager_owns(&ifname).await;
             GroupLink::bring_up(&ifname, joined.group.role)
                 .await
                 .map_err(|e| FerricastError::Connection(format!("Wi-Fi Direct link: {e}")))

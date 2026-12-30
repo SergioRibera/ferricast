@@ -948,6 +948,47 @@ impl LinuxP2pClient {
             .map_err(|e| TransportError::LinuxP2p(format!("Ifname: {e}")))
     }
 
+    /// Warns when NetworkManager manages the group interface `ifname`.
+    /// It leaves interfaces of the Wi-Fi Direct kinds alone; one a
+    /// driver created as a plain station it takes, and while it does it
+    /// takes the link down to scan from random addresses. Letting go of
+    /// it at this point would not help: on the way out it removes the
+    /// interface from the supplicant, and the group with it.
+    pub async fn warn_if_network_manager_owns(&self, ifname: &str) {
+        let owned = async {
+            let device: OwnedObjectPath = Proxy::new(
+                &self.conn,
+                NETWORK_MANAGER_BUS,
+                NETWORK_MANAGER_PATH,
+                NETWORK_MANAGER_BUS,
+            )
+            .await
+            .ok()?
+            .call("GetDeviceByIpIface", &(ifname,))
+            .await
+            .ok()?;
+            Proxy::new(
+                &self.conn,
+                NETWORK_MANAGER_BUS,
+                device,
+                NETWORK_MANAGER_DEVICE_IFACE,
+            )
+            .await
+            .ok()?
+            .get_property::<bool>("Managed")
+            .await
+            .ok()
+        };
+        if owned.await == Some(true) {
+            tracing::warn!(
+                ifname,
+                "miracast: NetworkManager manages the Wi-Fi Direct group interface and will take \
+                 it down; exclude it with `unmanaged-devices=interface-name:p2p-*` in \
+                 /etc/NetworkManager/conf.d"
+            );
+        }
+    }
+
     async fn p2p_proxy(&self) -> Result<Proxy<'static>, TransportError> {
         Proxy::new(
             &self.conn,
