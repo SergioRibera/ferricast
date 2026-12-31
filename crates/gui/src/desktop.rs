@@ -37,13 +37,34 @@ fn attach_parent_console() {
     }
 }
 
+/// Makes the main thread a single-threaded COM apartment, as winit needs
+/// for drag and drop and the clipboard: it calls `OleInitialize` when it
+/// creates the event loop and panics with `RPC_E_CHANGED_MODE` if the
+/// thread joined the multithreaded apartment first. istmo's autostart
+/// plugin calls `RoInitialize(RO_INIT_MULTITHREADED)` on the thread that
+/// starts it, the main one; entering first leaves that call a no-op.
+#[cfg(windows)]
+fn enter_single_threaded_apartment() {
+    use windows_sys::Win32::System::Ole::OleInitialize;
+    // SAFETY: the reserved argument must be null. Called once, before any
+    // other COM use on this thread; the apartment lasts for the process,
+    // so it is never left with `OleUninitialize`.
+    let hr = unsafe { OleInitialize(std::ptr::null()) };
+    if hr < 0 {
+        tracing::warn!("OleInitialize failed with HRESULT {hr:#010X}");
+    }
+}
+
 /// The desktop app: main window, tray, sender and receivers.
 ///
 /// # Errors
 /// Start-up failed before the window opened.
 pub fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
-    attach_parent_console();
+    {
+        enter_single_threaded_apartment();
+        attach_parent_console();
+    }
     // istmo's per-app folders are named after this binary's app id, not
     // istmo-core's; set it before anything resolves a path.
     istmo_core::path::set_app_info(option_env!("ISTMO_APP_BUNDLE_ID"), env!("CARGO_PKG_NAME"));
